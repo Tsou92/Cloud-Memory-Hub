@@ -42,6 +42,30 @@ def failure(error):
     return {"error": "agent_operation_unavailable", "retryable": False}
 
 
+def handoff_markdown(result: dict) -> str:
+    from cloud_memory_hub.agent_access import AgentAccessError
+
+    if result.get("served_from_cache"):
+        raise AgentAccessError("handoff_export_requires_live_read", retryable=True)
+
+    handoff = result["handoff"]
+    lines = ["# Cloud Memory Hub 项目交接卡 · v1", "", f"交接编号：{result['handoff_id']}"]
+    sections = (
+        ("目标", (handoff["goal"],)),
+        ("当前进度", (handoff["state"],)),
+        ("已定决策", handoff["decisions"]),
+        ("下一步", handoff["next_steps"]),
+        ("阻碍", handoff["blockers"]),
+    )
+    for title, entries in sections:
+        lines.extend(("", f"## {title}"))
+        for entry in entries or ("（未记录）",):
+            lines.append("")
+            # Render historical text literally, including Markdown headings and links.
+            lines.extend(f"    {line}" if line.strip() else "" for line in entry.splitlines())
+    return "\n".join(lines).rstrip()
+
+
 async def invoke(service, command, payload):
     from cloud_memory_hub.agent_access import AgentAccessError
 
@@ -64,9 +88,12 @@ def main():
     parser.add_argument("command", choices=["init", "upgrade-outbox", *hooks, *COMMANDS])
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--backup-file", type=Path)
+    parser.add_argument("--format", choices=("json", "nas-markdown"), default="json")
     args = parser.parse_args()
     if (args.command == "upgrade-outbox") != (args.backup_file is not None):
         parser.error("--backup-file is required only for upgrade-outbox")
+    if args.format == "nas-markdown" and args.command != "handoff-load":
+        parser.error("--format nas-markdown requires handoff-load")
     if args.command in hooks:
         from cloud_memory_hub.agent_hook import run_hook_process
 
@@ -89,7 +116,10 @@ def main():
                     raise PrivacyError("agent_input_too_large")
                 payload = parse_json(data)
             result = asyncio.run(invoke(service, args.command, payload))
-        print(json.dumps(result, ensure_ascii=False))
+        if args.format == "nas-markdown":
+            print(handoff_markdown(result))
+        else:
+            print(json.dumps(result, ensure_ascii=False))
         return 0
     except KeyboardInterrupt:
         return 130

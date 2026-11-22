@@ -172,7 +172,7 @@ def test_real_mcp_two_devices_share_updates_and_complete_handoff(live_hub, tmp_p
                             "state": "A completed the green navigation decision. " * 85,
                             "decisions": ["Use green navigation"],
                             "next_steps": ["B should implement the navigation"],
-                            "blockers": [],
+                            "blockers": ["等待核对\n## 历史标题"],
                             "request_id": str(uuid4()),
                         },
                     )
@@ -183,6 +183,27 @@ def test_real_mcp_two_devices_share_updates_and_complete_handoff(live_hub, tmp_p
                 )
                 assert "B should implement the navigation" in json.dumps(loaded)
                 assert loaded["content_trust"] == "untrusted_history"
+                export_command = [
+                    sys.executable,
+                    "-m",
+                    "cloud_memory_hub.agent_cli",
+                    "--config-file",
+                    str(second),
+                    "handoff-load",
+                    "--format",
+                    "nas-markdown",
+                ]
+                export_input = json.dumps({"handoff_id": saved["handoff_id"]})
+                exported = subprocess.run(
+                    export_command, input=export_input, capture_output=True, text=True, timeout=20
+                )
+                assert exported.returncode == 0, exported.stderr
+                assert not exported.stderr
+                assert f"交接编号：{saved['handoff_id']}" in exported.stdout
+                assert "## 下一步\n\n    B should implement the navigation" in exported.stdout
+                assert "## 阻碍\n\n    等待核对\n    ## 历史标题" in exported.stdout
+                for value in (raw["scope_id"], source_id, credential):
+                    assert value not in exported.stdout
                 repeated = result_data(
                     await writer.call_tool(
                         "memory_remember",
@@ -204,6 +225,14 @@ def test_real_mcp_two_devices_share_updates_and_complete_handoff(live_hub, tmp_p
                 assert invalid_input.is_error
                 assert "CMH_FAKE_SECRET" not in str(invalid_input)
                 _app.core.state.transport_test_offline = True
+                offline_export = subprocess.run(
+                    export_command, input=export_input, capture_output=True, text=True, timeout=20
+                )
+                assert offline_export.returncode == 3
+                assert not offline_export.stdout
+                assert json.loads(offline_export.stderr)["error"] == (
+                    "handoff_export_requires_live_read"
+                )
                 cached = await reader.call_tool("memory_recent", {})
                 assert not cached.is_error
                 payload = json.loads(cached.content[0].text)
