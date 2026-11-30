@@ -19,7 +19,7 @@ Cloud Memory Hub 是可部署在 **NAS 或本机 Docker** 上的开源服务。�
 
 Cloud Memory Hub is an open-source, self-hosted service for sharing project memory across authorized devices and agents. Supported hosts can recall session context on the next turn. MCP tools also let agents save and load task handoffs explicitly.
 
-[产品主页](https://memoryhub.tsounas.cn) · [快速接入](#在-nas-安装发行版) · [MCP 配置](#mcp-setup) · [接入指南](docs/client-installation.md) · [问题反馈](https://github.com/Tsou92/Cloud-Memory-Hub/issues)
+[产品主页](https://memoryhub.tsounas.cn) · [开始共享记忆](#开始共享记忆) · [MCP 配置](#mcp-setup) · [接入指南](docs/client-installation.md) · [问题反馈](https://github.com/Tsou92/Cloud-Memory-Hub/issues)
 
 ## 为什么用它
 
@@ -40,6 +40,10 @@ Cloud Memory Hub is an open-source, self-hosted service for sharing project memo
 5. **显式 MCP 交接。** 需要指定交接时，A 端可独立调用 `handoff_save` 保存目标、进展和下一步，B 端用接纳后返回的 `handoff_id` 调用 `handoff_load`。
 
 > **实验版本。** 请保留独立记忆来源。完整历史自动导入目前按 `source_root` 显式支持 Claude Code／Codex／DSH 会话。附件解析目前限历史导入时可选的本地 PDF 文本层与纯文本抽取。断网时显式读取只可使用本机上次成功读到的缓存副本，跨端自动召回需要在线。外部模型的数据流向见[数据与隐私](docs/data-and-privacy.md)。
+
+## 开始共享记忆
+
+**Apple Silicon Mac 安装向导预览。** 解压后打开 `Cloud Memory Hub.command`，选择连接已有 Hub、在本机新建 Hub 或在 NAS 新建 Hub。向导自带 Python，先检查所选路径，再提示补齐环境。连接已有 Hub 的电脑无需 Docker。安装向导随源码提供构建入口，使用当前正式发行版的 Hub 和连接组件。 [构建与使用](docs/nas-installation.md#从干净电脑启动安装向导预览)
 
 <a id="在-nas-安装发行版"></a>
 

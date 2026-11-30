@@ -12,6 +12,11 @@ check:
 format:
 	uv run --locked ruff format scripts tests apps/hub/src apps/hub/tests
 
+.PHONY: build-setup-package
+build-setup-package:
+	uv tool run --from uv==0.12.5 uv python install 3.12.13 --install-dir .local/setup-python --no-bin
+	uv run --locked python -m scripts.build_setup_package --runtime .local/setup-python/cpython-3.12.13-macos-aarch64-none --output dist/cloud-memory-hub-setup-preview-macos-arm64.zip
+
 prepare-upstream:
 	uv run --locked python -m scripts.prepare_upstream
 
