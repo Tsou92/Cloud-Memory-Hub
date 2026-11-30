@@ -4,11 +4,12 @@
 
 Apple Silicon Mac 可解压预览包并打开 `Cloud Memory Hub.command`。安装包内含固定的私有 Python。在源码目录运行 `make build-setup-package` 可生成 `dist/cloud-memory-hub-setup-preview-macos-arm64.zip` 和 SHA-256 校验文件。构建需要开发环境中的 `uv`。
 
-1. 已有 Hub 时，在向导选择「连接已有 Hub」，粘贴管理员生成的一次性项目链接，再选择本机 App。这台电脑无需 Docker。
-2. 在本机新建 Hub 时，向导检查 Docker 引擎和 Compose。缺 Docker 时输入 `o` 打开 [Docker 官方安装说明](https://docs.docker.com/get-docker/)。向导等待 Docker 就绪并自动复测，也可按回车手动复测。本机服务默认绑定 `127.0.0.1:8800`。
-3. 在 NAS 新建 Hub 时，提供 SSH 地址或别名和已有 HTTPS 入口，也可使用已登录的 Tailscale。检查结果会指出 NAS 缺少的命令或权限。下次打开向导可继续上次选定的部署位置。
+1. **本机 Docker 部署。** 向导检查 Docker 引擎和 Compose。缺 Docker 时输入 `o` 打开 [Docker 官方安装说明](https://docs.docker.com/get-docker/)。向导等待 Docker 就绪并自动复测，也可按回车手动复测。本机服务默认绑定 `127.0.0.1:8800`。
+2. **NAS 部署。** 提供 SSH 地址或别名和已有 HTTPS 入口，也可使用已登录的 Tailscale。检查结果会指出 NAS 缺少的命令或权限。下次打开向导可继续上次选定的部署位置。
 
 选定 Agent 和项目后，向导可以一次部署并配对首台电脑。完成 Codex 钩子信任之后，在同项目的两段对话验证下一轮接续。可以先部署，再安装想用的 Agent。历史导入和模型设置在管理页进行。
+
+已有 Hub 使用 GitHub 上的发行制品升级原实例。新增设备从 Hub 后台发起配对。 [升级指南](development-runtime.md#已有实例升级保持配置和身份) · [设备接入](client-installation.md)
 
 ## 一条命令部署 NAS
 

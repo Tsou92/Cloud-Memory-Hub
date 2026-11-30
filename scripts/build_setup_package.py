@@ -13,7 +13,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_VERSION = "3.12.13"
-CONNECTOR = "apps/hub/src/cloud_memory_hub/onboarding/connect.py"
 INCLUDED = (
     "LICENSE",
     "NOTICE",
@@ -24,7 +23,7 @@ INCLUDED = (
     "scripts/install_release_fetch.py",
     "scripts/install_first_device.py",
     "scripts/admin_entry.py",
-    CONNECTOR,
+    "apps/hub/src/cloud_memory_hub/onboarding/connect.py",
 )
 LAUNCHER = """#!/bin/sh
 set -eu
@@ -64,14 +63,6 @@ def build(runtime, output):
             target = bundle / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, target)
-        connector = bundle / CONNECTOR
-        source = connector.read_text(encoding="utf-8")
-        placeholder = "CLIENT_RELEASE_TAG = None  # CMH_RELEASE_TAG_PLACEHOLDER"
-        if source.count(placeholder) != 1:
-            raise ValueError("连接器缺少发行版本标记。")
-        connector.write_text(
-            source.replace(placeholder, f"CLIENT_RELEASE_TAG = {tag!r}"), encoding="utf-8"
-        )
         shutil.copytree(
             runtime,
             bundle / "runtime",
@@ -86,7 +77,7 @@ def build(runtime, output):
         launcher.write_text(LAUNCHER, encoding="utf-8")
         launcher.chmod(0o755)
         (bundle / "开始使用.txt").write_text(
-            "打开 Cloud Memory Hub.command，选择连接已有 Hub、本机部署或 NAS 部署。\n"
+            "打开 Cloud Memory Hub.command，选择本机 Docker 或 NAS 进行首次部署。\n"
             f"此预览安装包使用 Cloud Memory Hub {tag} 发行制品。\n",
             encoding="utf-8",
         )

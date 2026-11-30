@@ -1,6 +1,5 @@
-"""Guide a new computer through a read-only check and the existing installers."""
+"""Check prerequisites and deploy a new Hub."""
 
-import getpass
 import platform
 import shutil
 import subprocess
@@ -25,16 +24,16 @@ def choose_location(install, connector, saved):
         print("Enter 继续上次选择的部署位置")
     else:
         saved = None
-    print("1 连接已有 Hub\n2 在本机新建 Hub\n3 在 NAS 新建 Hub\nq 退出")
+    print("1 本机 Docker 部署\n2 NAS 部署\nq 退出")
     while True:
         answer = input("请选择：").strip().lower()
         if answer == "q":
             return None
         if not answer and saved:
             return saved
-        if answer in {"1", "2"}:
-            return {"mode": "existing" if answer == "1" else "local"}
-        if answer == "3":
+        if answer == "1":
+            return {"mode": "local"}
+        if answer == "2":
             target = input("NAS 的 SSH 地址（用户名@地址，或 SSH 别名）：").strip()
             port = input("SSH 端口（回车使用默认值）：").strip()
             origin = input("已有的 HTTPS Origin（回车使用 NAS 上已登录的 Tailscale）：").strip()
@@ -56,7 +55,7 @@ def choose_location(install, connector, saved):
                     print("NAS 入口需要使用 HTTPS。")
                     continue
             return {"mode": "nas", "target": target, "port": port, "origin": origin}
-        print("请输入 1、2、3 或 q。")
+        print("请输入 1、2 或 q。")
 
 
 def deploy_options(location):
@@ -84,8 +83,11 @@ def available_agents(home):
             yield key
 
 
-def choose_agent(home, *, existing):
+def choose_agent(home):
     agents = list(available_agents(home))
+    if not agents:
+        print("暂未检测到可接入的 Agent。部署完成后，可在 Hub 后台的「设备与接入」添加。")
+        return None
     automatic = sys.platform == "darwin" and platform.machine() == "arm64"
     for index, key in enumerate(agents, start=1):
         capability = (
@@ -94,29 +96,22 @@ def choose_agent(home, *, existing):
             else "按需 MCP 读写"
         )
         print(f"{index} {AGENTS[key][0]} · {capability}")
-    print("m 生成通用 MCP 配置" if existing else "Enter 先部署 Hub")
-    if not agents:
-        print("暂未检测到可接入的 Agent。安装你使用的 Agent 后可重新打开向导接入。")
     while True:
-        selected = input("选择要接入的 Agent，输入 q 退出：").strip().lower()
+        selected = input("选择要接入的 Agent（回车跳过，q 退出）：").strip().lower()
         if selected == "q":
             return "quit"
-        if selected == "m" and existing:
-            return "generic"
-        if not selected and not existing:
+        if not selected:
             return None
         if selected in {str(index) for index in range(1, len(agents) + 1)}:
             return agents[int(selected) - 1]
         print("请从上面的选项中选择。")
 
 
-def workspace_options(connector, home, agent, *, existing):
+def workspace_options(connector, home, agent):
     if agent not in {"claude", "codex", "antigravity"}:
         return []
     while True:
         value = input("已有项目的完整目录（回车使用专用项目目录）：").strip().strip('"')
-        if not value and existing:
-            return ["--managed-workspace"]
         if not value:
             # install_hub uses its private default project when launched from HOME.
             return []
@@ -192,34 +187,6 @@ def wait_for_preflight(install, options, mode):
     return True
 
 
-def connect_existing(install, connector, home):
-    while True:
-        link = getpass.getpass("粘贴项目的一次性连接链接，按回车确认（留空退出）：").strip()
-        if not link:
-            return 1
-        try:
-            origin, _, _ = connector.parse_link(link)
-            remote = connector.Remote(origin)
-        except connector.ConnectError as error:
-            print(connector.recovery_message(str(error)))
-            continue
-        if remote.network_status["action_required"]:
-            print(connector.network_guidance(origin, "generic"))
-            continue
-        print("已验证 Hub 可达。请选择这台电脑要接入的 Agent。")
-        break
-    agent = choose_agent(home, existing=True)
-    if agent == "quit":
-        return 1
-    options = workspace_options(connector, home, agent, existing=True)
-    python = installed_python(install, connector, home)
-    return subprocess.run(
-        [str(python), "-I", str(install.CONNECTOR), "--link-stdin", "--agent", agent, *options],
-        input=(link + "\n").encode(),
-        check=False,
-    ).returncode
-
-
 def main(argv=None):
     sys.path.insert(0, str(ROOT))
     from scripts import install_hub as install
@@ -238,27 +205,25 @@ def main(argv=None):
         home = Path.home().resolve(strict=True)
         state = home / ".cloud-memory-hub/setup/last-target.json"
         saved = connector.read_file(state, private=True)
-        print(f"Cloud Memory Hub 安装向导 · {platform.system()} {platform.machine()}")
+        print(f"Cloud Memory Hub 首次部署 · {platform.system()} {platform.machine()}")
         location = choose_location(
             install, connector, connector.parse_json(saved) if saved else None
         )
         if location is None:
             return 0
-        if location["mode"] == "existing":
-            return connect_existing(install, connector, home)
         options = deploy_options(location)
         connector.ensure_dir(state.parent, private=True)
         connector.atomic_write(state, connector.json_bytes(location))
         if not wait_for_preflight(install, options, location["mode"]):
             return 1
-        agent = choose_agent(home, existing=False)
+        agent = choose_agent(home)
         if agent == "quit":
             return 1
         if agent:
             options += [
                 "--agent",
                 agent,
-                *workspace_options(connector, home, agent, existing=False),
+                *workspace_options(connector, home, agent),
             ]
         elif location["mode"] == "nas":
             options += ["--nas-only"]

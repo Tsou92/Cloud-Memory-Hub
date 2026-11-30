@@ -2,7 +2,6 @@
 
 import contextlib
 import io
-import subprocess
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,33 +11,33 @@ from scripts import install_hub, setup_wizard
 
 
 class SetupWizardTests(unittest.TestCase):
-    def test_existing_hub_passes_the_invite_on_stdin_without_docker(self):
+    def test_menu_offers_the_two_first_deployment_targets(self):
         connector = install_hub.load_connector()
-        origin = "http://127.0.0.1:8800"
-        invite = (
-            origin
-            + "/hub/connect#pairing_id=4ccdf7fb-136f-4604-acc2-941049152653&secret="
-            + "a" * 43
-        )
-        remote = SimpleNamespace(network_status={"action_required": False})
         with (
-            patch.object(setup_wizard.getpass, "getpass", return_value=invite),
-            patch.object(connector, "Remote", return_value=remote) as health,
-            patch.object(setup_wizard, "choose_agent", return_value="generic"),
-            patch.object(setup_wizard, "installed_python", return_value="/private/python"),
-            patch.object(install_hub, "load_local_installer") as docker,
-            patch.object(
-                setup_wizard.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
-            ) as launch,
+            patch("builtins.input", return_value="1"),
             contextlib.redirect_stdout(io.StringIO()) as output,
         ):
-            self.assertEqual(setup_wizard.connect_existing(install_hub, connector, Path.home()), 0)
-        self.assertNotIn(invite, output.getvalue())
-        health.assert_called_once_with(origin)
-        self.assertIn("--link-stdin", launch.call_args.args[0])
-        self.assertNotIn(invite, launch.call_args.args[0])
-        self.assertEqual(launch.call_args.kwargs["input"], (invite + "\n").encode())
-        docker.assert_not_called()
+            location = setup_wizard.choose_location(install_hub, connector, None)
+        self.assertEqual(setup_wizard.deploy_options(location), ["--local"])
+        self.assertEqual(
+            output.getvalue().splitlines(), ["1 本机 Docker 部署", "2 NAS 部署", "q 退出"]
+        )
+
+        with (
+            patch("builtins.input", side_effect=["2", "nas-alias", "", ""]),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            location = setup_wizard.choose_location(install_hub, connector, None)
+        self.assertEqual(setup_wizard.deploy_options(location), ["--nas", "nas-alias"])
+
+    def test_first_deployment_continues_without_an_installed_agent(self):
+        with (
+            patch.object(setup_wizard, "available_agents", return_value=[]),
+            patch("builtins.input") as prompt,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertIsNone(setup_wizard.choose_agent(Path.home()))
+        prompt.assert_not_called()
 
     def test_local_preflight_rechecks_after_opening_docker_guide(self):
         docker = SimpleNamespace(LocalInstallError=ValueError)
