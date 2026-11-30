@@ -23,6 +23,7 @@ INSTALL_LABEL = "io.cloud-memory-hub.install-id"
 PROJECT_LABEL = "com.docker.compose.project"
 REVISION_LABEL = "org.opencontainers.image.revision"
 VOLUMES = ("hub_data", "hub_config", "hub_governance", "hub_backups")
+UPDATER_VOLUMES = ("hub_updates", "hub_update_state")
 MAX_COMPOSE = 64 * 1024
 MAX_IMAGE_DESCRIPTOR = 2 * 1024 * 1024
 DIGEST = r"sha256:[a-f0-9]{64}"
@@ -338,12 +339,14 @@ def _compose_files(directory, state, compose_bytes):
     tag, port, owner = state["tag"], state["port"], state["owner"]
     env = f"CMH_IMAGE=cloud-memory-hub:{tag}\nCMH_PORT={port}\nCMH_PUBLIC_ORIGIN=http://127.0.0.1:{port}\n"
     labels = f'    labels:\n      {INSTALL_LABEL}: "{owner}"\n'
+    updates = b"\n  updater:\n" in compose_bytes
+    services = ("setup", "hub", "updater") if updates else ("setup", "hub")
+    volumes = VOLUMES + UPDATER_VOLUMES if updates else VOLUMES
     override = (
         "services:\n"
-        f"  setup:\n    platform: linux/amd64\n{labels}"
-        f"  hub:\n    platform: linux/amd64\n{labels}"
-        "volumes:\n"
-        + "".join(f"  {name}:\n{labels}" for name in VOLUMES)
+        + "".join(f"  {name}:\n    platform: linux/amd64\n{labels}" for name in services)
+        + "volumes:\n"
+        + "".join(f"  {name}:\n{labels}" for name in volumes)
         + f"networks:\n  default:\n{labels}"
     )
     require(
@@ -513,6 +516,26 @@ def deploy_local(args, *, home, fetcher):
             error="local_docker_start_failed",
         )
         _wait_healthy(docker, directory, args.compose_project, state, origin)
+        if b"\n  updater:\n" in _read(compose_path, MAX_COMPOSE):
+            try:
+                _compose(
+                    docker,
+                    directory,
+                    args.compose_project,
+                    "--profile",
+                    "updates",
+                    "up",
+                    "-d",
+                    "--no-build",
+                    "--no-recreate",
+                    "--no-deps",
+                    "--pull",
+                    "never",
+                    "updater",
+                    timeout=60,
+                )
+            except LocalInstallError:
+                print("Hub 已启动。后台更新执行器暂未就绪，请参考升级指南。", file=sys.stderr)
     return origin
 
 

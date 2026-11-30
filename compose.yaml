@@ -35,11 +35,13 @@ services:
       - "127.0.0.1:${CMH_PORT:-8800}:8800"
     environment:
       CMH_PUBLIC_ORIGIN: ${CMH_PUBLIC_ORIGIN:-http://localhost:8800}
+      CMH_UPDATE_DIR: /updates
     volumes:
       - hub_data:/data
       - hub_config:/config
       - hub_governance:/governance
       - ${CMH_BACKUP_PATH:-hub_backups}:/backups
+      - hub_updates:/updates
     read_only: true
     tmpfs: ["/tmp"]
     cap_drop: ["ALL"]
@@ -53,8 +55,33 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  updater:
+    image: ${CMH_IMAGE:-cloud-memory-hub:development}
+    profiles: ["updates"]
+    restart: unless-stopped
+    command: ["update-worker"]
+    user: "0:0"
+    environment:
+      CMH_UPDATE_PROJECT: ${COMPOSE_PROJECT_NAME:-cloud-memory-hub}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - .:/deployment
+      - hub_updates:/updates
+      - hub_update_state:/update-state
+    read_only: true
+    tmpfs: ["/tmp"]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      disable: true
+
 volumes:
   hub_data:
+    name: ${CMH_DATA_VOLUME:-${COMPOSE_PROJECT_NAME:-cloud-memory-hub}_hub_data}
   hub_config:
+    name: ${CMH_CONFIG_VOLUME:-${COMPOSE_PROJECT_NAME:-cloud-memory-hub}_hub_config}
   hub_governance:
+    name: ${CMH_GOVERNANCE_VOLUME:-${COMPOSE_PROJECT_NAME:-cloud-memory-hub}_hub_governance}
   hub_backups:
+    name: ${CMH_BACKUPS_VOLUME:-${COMPOSE_PROJECT_NAME:-cloud-memory-hub}_hub_backups}
+  hub_updates:
+  hub_update_state:

@@ -159,7 +159,7 @@ verify_project_resources() {
         else
             found=$("${cmh_docker[@]}" "$kind" ls --format "$format") || fail '无法读取 Compose 资源名称。'
             if [[ $kind == volume ]]; then
-                for object in hub_data hub_config hub_governance hub_backups; do
+                for object in hub_data hub_config hub_governance hub_backups hub_updates hub_update_state; do
                     if grep -Fxq -- "${compose_project}_$object" <<< "$found"; then
                         objects+=$'\n'"${compose_project}_$object"
                     fi
@@ -360,13 +360,23 @@ if [[ -z $local_image ]]; then
 fi
 verify_image
 
-cat > "$workspace/compose.override.yaml" <<YAML
+updates=no
+if grep -Fxq '  updater:' "$workspace/compose.yaml"; then
+    updates=yes
+fi
+{
+cat <<YAML
 services:
   setup:
     labels: &install_labels
       $label: "$install_id"
   hub:
     labels: *install_labels
+YAML
+if [[ $updates == yes ]]; then
+    printf '  updater:\n    labels: *install_labels\n'
+fi
+cat <<YAML
 volumes:
   hub_data:
     labels: *install_labels
@@ -376,10 +386,16 @@ volumes:
     labels: *install_labels
   hub_backups:
     labels: *install_labels
+YAML
+if [[ $updates == yes ]]; then
+    printf '  hub_updates:\n    labels: *install_labels\n  hub_update_state:\n    labels: *install_labels\n'
+fi
+cat <<YAML
 networks:
   default:
     labels: *install_labels
 YAML
+} > "$workspace/compose.override.yaml"
 printf 'CMH_IMAGE=%s\nCMH_PORT=%s\nCMH_PUBLIC_ORIGIN=%s\n' "$image_ref" "$hub_port" "$public_origin" > "$workspace/.env"
 
 for file in compose.yaml compose.override.yaml .env; do
@@ -427,6 +443,10 @@ for (( attempt=0; attempt<60; attempt++ )); do
 done
 [[ $ready == yes ]] || fail 'NAS 容器还未通过健康检查。可重试同一命令。'
 printf '%s\n' "$release_commit" > "$install_dir/.cmh-initialized"
+if [[ $updates == yes ]] && ! "${compose[@]}" --profile updates up -d --no-build --no-recreate \
+        --no-deps --pull never updater </dev/null >/dev/null 2>&1; then
+    printf 'Hub 已启动。后台更新执行器暂未就绪，请参考升级指南。\n'
+fi
 
 if [[ $requested_origin == AUTO ]]; then
     current_serve=$(serve_state) || fail '无法重新核对 Tailscale Serve 绑定。'

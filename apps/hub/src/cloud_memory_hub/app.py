@@ -40,11 +40,14 @@ def create_hub(config: HubConfig):
     from cloud_memory_hub.secret_store import EncryptedSecretStore
     from cloud_memory_hub.source_history import SourceHistory
     from cloud_memory_hub.unified_read import UnifiedReadBridge
+    from cloud_memory_hub.update_api import update_routes
+    from cloud_memory_hub.update_state import in_maintenance, root_from_environment
 
     governance = open_authority(config)
     governance.require_ready()
     internal_token = secrets.token_urlsafe(48)
     admin_credentials = AdminCredentials(config)
+    update_root = root_from_environment()
     settings = Settings(
         _env_file=None,
         data_dir=config.data_dir,
@@ -87,7 +90,7 @@ def create_hub(config: HubConfig):
     ingest.enroll_request = generation.enroll
 
     def claims_ready():
-        if not core.state.cmh_executor.ready:
+        if not core.state.cmh_executor.ready or in_maintenance(update_root):
             return False
         try:
             governance.require_writes_ready()
@@ -194,6 +197,7 @@ def create_hub(config: HubConfig):
     remote_api.routes.extend(usage_routes(core))
     remote_api.routes.extend(correct_routes(console))
     remote_api.routes.extend(backup_routes(config))
+    remote_api.routes.extend(update_routes(update_root))
     questions = ConsoleQuestions(core, console)
     core.state.cmh_questions = questions
     remote_api.routes.extend(console_question_routes(questions))
@@ -204,4 +208,5 @@ def create_hub(config: HubConfig):
         remote_api=remote_api,
         governance=governance,
         admin_credentials=admin_credentials,
+        update_root=update_root,
     )

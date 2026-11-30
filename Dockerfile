@@ -1,4 +1,6 @@
 # syntax=docker/dockerfile:1
+FROM docker:28.5.2-cli@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d AS docker-cli
+
 FROM python:3.12-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df AS source
 RUN apt-get -o Acquire::Retries=0 update \
     && apt-get -o Acquire::Retries=0 upgrade -y \
@@ -42,9 +44,14 @@ RUN apt-get -o Acquire::Retries=0 update \
     && apt-get -o Acquire::Retries=0 install -y --no-install-recommends libgomp1 ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 1000 --create-home cmh \
-    && mkdir -p /data /config /governance /backups \
+    && mkdir -p /data /config /governance /backups /updates/requests /update-state \
     && chown 1000:1000 /data /config /governance /backups \
-    && chmod 700 /data /config /governance /backups
+    && chown 1000:1000 /updates/requests \
+    && chmod 755 /updates \
+    && chmod 700 /data /config /governance /backups /updates/requests /update-state
+COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
+COPY scripts/install_release_fetch.py scripts/install_local_docker.py /opt/cmh/update-tools/
 COPY --from=python-build /opt/cmh/venv /opt/cmh/venv
 COPY --from=web /workspace/apps/console/dist /opt/cmh/web
 COPY --from=source /workspace/.local/upstream/hy-memory/memhub/LICENSE /opt/cmh/licenses/MemHub-LICENSE
@@ -59,7 +66,8 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
 ARG CMH_REVISION=development
 ENV CMH_REVISION=$CMH_REVISION
 LABEL org.opencontainers.image.title="Cloud Memory Hub" \
-    org.opencontainers.image.revision=$CMH_REVISION
+    org.opencontainers.image.revision=$CMH_REVISION \
+    io.cloud-memory-hub.update-protocol="1"
 USER 1000:1000
 # Validate model access as the runtime user, including cached asset permissions.
 RUN /opt/cmh/venv/bin/python -c "from one_memory.embedding_assets import verify_assets; verify_assets()"

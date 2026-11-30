@@ -94,13 +94,10 @@ class LocalInstallTests(unittest.TestCase):
         self.assets = self.home / "artifacts"
         self.assets.mkdir()
         _, _, archive, image = release.release_files(TAG)
+        self.archive = self.assets / archive
         self.image = self.assets / image
         self.write_image()
-        compose = b"services:\n  hub:\n    image: ${CMH_IMAGE}\n"
-        with tarfile.open(self.assets / archive, "w:gz") as stream:
-            item = tarfile.TarInfo(f"cloud-memory-hub-{TAG}/compose.yaml")
-            item.size = len(compose)
-            stream.addfile(item, io.BytesIO(compose))
+        self.write_compose(b"services:\n  hub:\n    image: ${CMH_IMAGE}\n")
         self.args = SimpleNamespace(
             tag=TAG, compose_project=PROJECT, port=18880, assets_dir=self.assets
         )
@@ -110,6 +107,12 @@ class LocalInstallTests(unittest.TestCase):
             "commit": COMMIT,
             "image": {"image_id": IMAGE, "config_digest": CONFIG},
         }
+
+    def write_compose(self, compose):
+        with tarfile.open(self.archive, "w:gz") as stream:
+            item = tarfile.TarInfo(f"cloud-memory-hub-{TAG}/compose.yaml")
+            item.size = len(compose)
+            stream.addfile(item, io.BytesIO(compose))
 
     def write_image(self, *, config=None, stored_digest=None):
         documents = {}
@@ -165,6 +168,7 @@ class LocalInstallTests(unittest.TestCase):
         commands = [command for command, _ in self.docker.commands]
         self.assertTrue(any(command[:2] == ("image", "load") for command in commands))
         self.assertTrue(any("setup" in command for command in commands))
+        self.assertFalse(any("updater" in command for command in commands))
 
         self.docker.commands.clear()
         second, verify, healthy = self.deployment()
@@ -174,6 +178,19 @@ class LocalInstallTests(unittest.TestCase):
         commands = [command for command, _ in self.docker.commands]
         self.assertFalse(any(command[:2] == ("image", "load") for command in commands))
         self.assertFalse(any("setup" in command for command in commands))
+
+    def test_local_deploy_enables_updater_from_verified_compose(self):
+        self.write_compose(
+            b"services:\n  hub:\n    image: ${CMH_IMAGE}\n  updater:\n    image: ${CMH_IMAGE}\n"
+        )
+        self.deployment()
+        override = (self.docker.workspace / "compose.override.yaml").read_text()
+        self.assertIn("  updater:\n    platform: linux/amd64\n", override)
+        self.assertIn("  hub_update_state:\n", override)
+        commands = [command for command, _ in self.docker.commands]
+        self.assertTrue(
+            any("--profile" in command and command[-1] == "updater" for command in commands)
+        )
 
     def test_foreign_volume_stops_before_release_download(self):
         self.docker.foreign_volume = True
