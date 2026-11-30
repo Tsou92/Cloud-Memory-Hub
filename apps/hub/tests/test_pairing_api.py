@@ -16,11 +16,11 @@ from httpx import ASGITransport, AsyncClient
 from starlette.applications import Starlette
 
 
-def configured(tmp_path, *, origin=True):
+def configured(tmp_path, *, origin=True, public_origin="https://memory.example.test"):
     config = HubConfig(
         tmp_path / "data",
         tmp_path / "config",
-        "https://memory.example.test",
+        public_origin,
         "synthetic-admin-" + "a" * 40,
         Fernet.generate_key(),
     )

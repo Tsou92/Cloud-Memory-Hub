@@ -268,6 +268,25 @@ class LocalInstallTests(unittest.TestCase):
         self.assertNotIn("DOCKER_HOST", run.call_args.kwargs["env"])
         self.assertNotIn("CMH_PORT", run.call_args.kwargs["env"])
 
+    def test_preflight_distinguishes_missing_cli_and_unavailable_engine(self):
+        with (
+            patch.object(local.sys, "platform", "linux"),
+            patch.object(local.shutil, "which", return_value=None),
+            self.assertRaisesRegex(local.LocalInstallError, "local_docker_missing"),
+        ):
+            local.Docker()
+        replies = [
+            subprocess.CompletedProcess([], 0, b"local\n", b""),
+            subprocess.CompletedProcess([], 0, b"unix:///var/run/docker.sock\n", b""),
+            subprocess.CompletedProcess([], 1, b"", b"engine down"),
+        ]
+        with (
+            patch.object(local.shutil, "which", return_value="docker"),
+            patch.object(local.subprocess, "run", side_effect=replies),
+            self.assertRaisesRegex(local.LocalInstallError, "local_docker_engine_unavailable"),
+        ):
+            local.Docker()
+
 
 if __name__ == "__main__":
     unittest.main()

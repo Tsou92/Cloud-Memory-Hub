@@ -6,6 +6,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -241,6 +242,88 @@ class FirstInstallTests(unittest.TestCase):
         nas.assert_not_called()
         client.assert_not_called()
         self.assertEqual(setup.call_args.args[-1], origin)
+
+    def test_local_deployment_can_pair_the_first_device(self):
+        origin = "http://127.0.0.1:8800"
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch.object(install, "load_connector", return_value=self.connector),
+            patch.object(install, "load_local_installer") as local,
+            patch.object(install, "install_client") as pair,
+            patch.object(install, "deploy") as nas,
+            patch.object(install.os, "umask"),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            home = Path(temporary).resolve()
+            workspace = home / "Synthetic project"
+            workspace.mkdir()
+            local.return_value.deploy_local.return_value = origin
+            local.return_value.directory_for.return_value = home / "local-install"
+            pair.return_value = {"status": "configured", "automation": {"status": "configured"}}
+            result = install.main(
+                ["--local", "--agent", "claude", "--workspace", str(workspace), "--home", str(home)]
+            )
+        self.assertEqual(result, 0)
+        self.assertEqual(
+            pair.call_args.args[3:], (workspace, origin, str(home / "local-install"), "local")
+        )
+        nas.assert_not_called()
+
+    def test_local_invitation_uses_the_verified_container_pipe(self):
+        self.args.local = True
+        origin = "http://127.0.0.1:8800"
+        self.pairing["link"] = self.pairing["link"].replace(ORIGIN, origin)
+        with (
+            patch.object(install, "load_local_installer") as local,
+            patch.object(install, "remote_script") as remote,
+        ):
+            entry = local.return_value.local_first_device
+            entry.return_value = json.dumps(self.pairing).encode()
+            result = install.issue_pairing(
+                self.args, "/synthetic", "local", "Project", "Device", self.connector, origin
+            )
+        self.assertEqual(result, self.pairing)
+        self.assertEqual(entry.call_args.kwargs["project"], "Project")
+        remote.assert_not_called()
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires Bash")
+    def test_nas_preflight_checks_dependencies_without_creating_installation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            binary = root / "bin"
+            binary.mkdir()
+            for name in ("curl", "sha256sum", "tar", "flock", "docker"):
+                (binary / name).symlink_to(shutil.which("true"))
+            (binary / "python3").symlink_to(Path(sys.executable).resolve())
+            uname = binary / "uname"
+            uname.write_text('#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo x86_64;; esac\n')
+            uname.chmod(0o700)
+            result = subprocess.run(
+                [
+                    shutil.which("bash"),
+                    str(FILE.with_name("install_nas.sh")),
+                    "v0.1.17",
+                    str(root / "new-install"),
+                    "cloud-memory-hub",
+                    "8800",
+                    ORIGIN,
+                    "8443",
+                    "",
+                    "",
+                    "--preflight",
+                ],
+                env={
+                    **os.environ,
+                    "PATH": str(binary) + os.pathsep + os.defpath,
+                    "HOME": str(root),
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "CMH_NAS_PREFLIGHT\t" + ORIGIN)
+            self.assertEqual(list(root.iterdir()), [binary])
 
     def test_local_admin_entry_requires_exact_loopback_origin(self):
         self.args.local = True

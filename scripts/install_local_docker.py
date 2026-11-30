@@ -10,6 +10,7 @@ import shutil
 import socket
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -83,7 +84,17 @@ def _lock(directory):
 class Docker:
     def __init__(self):
         executable = shutil.which("docker")
-        require(executable, "local_docker_unavailable")
+        if executable is None and sys.platform == "darwin":
+            home = Path.home()
+            for path in (
+                home / ".docker/bin/docker",
+                Path("/Applications/Docker.app/Contents/Resources/bin/docker"),
+                home / "Applications/Docker.app/Contents/Resources/bin/docker",
+            ):
+                if path.is_file() and os.access(path, os.X_OK):
+                    executable = str(path)
+                    break
+        require(executable, "local_docker_missing")
         self.command = [executable]
         self.env = {
             key: value
@@ -113,7 +124,9 @@ class Docker:
         self.command.extend(("--context", context))
         self.context = context
         require(
-            self.run("info", "--format", "{{.OSType}}", error="local_docker_unavailable").strip()
+            self.run(
+                "info", "--format", "{{.OSType}}", error="local_docker_engine_unavailable"
+            ).strip()
             == "linux",
             "local_docker_needs_linux",
         )
@@ -503,8 +516,8 @@ def deploy_local(args, *, home, fetcher):
     return origin
 
 
-def local_admin_entry(args, *, home, script: bytes, setup_only=False):
-    """Read private first-use information from the exact running local Hub."""
+def _run_hub_script(args, home, script, arguments, error):
+    """Run a first-use helper in the verified installer-owned container."""
     directory = _workspace(home, args.compose_project)
     require(directory.is_dir(), "local_install_not_found")
     docker = Docker()
@@ -514,16 +527,24 @@ def local_admin_entry(args, *, home, script: bytes, setup_only=False):
         _compose_files(directory, state, _read(directory / "compose.yaml", MAX_COMPOSE))
         container = _container(docker, directory, args.compose_project, state)
         require(container is not None and container[1] == "healthy", "local_docker_not_ready")
-        extra = ("--setup-only",) if setup_only else ()
         result = docker.run(
             "exec",
             "-i",
             container[0],
             "/opt/cmh/venv/bin/python",
             "-",
-            *extra,
+            *arguments,
             body=script,
             timeout=15,
-            error="local_admin_entry_unavailable",
+            error=error,
         )
         return result.encode("utf-8")
+
+
+def local_admin_entry(args, *, home, script: bytes, setup_only=False):
+    arguments = ("--setup-only",) if setup_only else ()
+    return _run_hub_script(args, home, script, arguments, "local_admin_entry_unavailable")
+
+
+def local_first_device(args, *, home, script: bytes, project, device):
+    return _run_hub_script(args, home, script, ("--local", project, device), "local_pairing_failed")

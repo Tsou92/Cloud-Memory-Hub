@@ -14,7 +14,7 @@ valid_port() {
     [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (( $1 >= 1024 && $1 <= 65535 ))
 }
 
-[[ $# -ge 5 && $# -le 8 ]] || fail '安装参数不完整。'
+[[ $# -ge 5 && $# -le 9 ]] || fail '安装参数不完整。'
 release_tag=$1
 install_path=$2
 compose_project=$3
@@ -23,6 +23,8 @@ requested_origin=$5
 serve_port=${6:-8443}
 tailscale_container=${7:-}
 release_stage=${8:-}
+mode=${9:-}
+[[ -z $mode || ( $mode == --preflight && -z $release_stage ) ]] || fail '检查参数无效。'
 [[ $release_tag =~ ^v[0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8}$ ]] || fail '请选择稳定发行版。'
 [[ $compose_project =~ ^[a-z0-9][a-z0-9_-]{0,39}$ ]] || fail 'Compose 项目名称无效。'
 valid_port "$hub_port" || fail 'NAS 回环端口必须是 1024 至 65535 的整数。'
@@ -77,6 +79,47 @@ if [[ -n $release_stage ]]; then
     [[ $release_stage == /* && ! $release_stage =~ [[:cntrl:]] && -d $release_stage && ! -L $release_stage &&
        $(stat -c '%u:%a' -- "$release_stage") == "$(id -u):700" ]] \
         || fail '传入的发行文件目录必须是此 SSH 用户所有的私有目录。'
+fi
+
+# The named Tailscale container must be running on the NAS host network so
+# its loopback actually reaches Compose's intentionally private port.
+tailscale_cmd=()
+if [[ $requested_origin == AUTO ]]; then
+    [[ $serve_port != "$hub_port" ]] || fail 'Tailscale HTTPS 端口必须与容器回环端口不同。'
+    if [[ -n $tailscale_container ]]; then
+        expected_container=$("${cmh_docker[@]}" container inspect --format \
+            '{{.Config.Image}} {{.HostConfig.NetworkMode}} {{.State.Running}}' "$tailscale_container" 2>/dev/null) \
+            || fail '找不到所选 Tailscale 容器。'
+        [[ $expected_container =~ ^$tailscale_image\ host\ true$ ]] \
+            || fail '请选择运行中的官方 Tailscale host 网络容器。'
+        tailscale_cmd=("${cmh_docker[@]}" exec "$tailscale_container" tailscale)
+    else
+        command -v tailscale >/dev/null || fail 'NAS 没有可用的 Tailscale。可指定已运行的容器或已有 HTTPS 入口。'
+        tailscale_cmd=(tailscale)
+    fi
+    tailscale_host=$("${tailscale_cmd[@]}" status --json 2>/dev/null | python3 -I -c '
+import json, re, sys
+status = json.load(sys.stdin)
+name = (status.get("Self") or {}).get("DNSName", "").rstrip(".")
+if status.get("BackendState") != "Running" or not re.fullmatch(r"[a-z0-9.-]+\.ts\.net", name):
+    sys.exit(1)
+print(name)
+' 2>/dev/null) || fail '请先在 NAS 上登录 Tailscale 并启用设备的 MagicDNS。'
+    public_origin=https://$tailscale_host
+    [[ $serve_port == 443 ]] || public_origin+=:$serve_port
+else
+    public_origin=$requested_origin
+    python3 -I -c '
+from urllib.parse import urlsplit
+import sys
+url = urlsplit(sys.argv[1])
+assert url.hostname and (url.port is None or 1 <= url.port <= 65535)
+' "$public_origin" 2>/dev/null || fail 'HTTPS 入口的主机或端口无效。'
+fi
+
+if [[ $mode == --preflight ]]; then
+    printf 'CMH_NAS_PREFLIGHT\t%s\n' "$public_origin" >&3
+    exit 0
 fi
 
 # Serialize fresh installs by this SSH account, including different paths that
@@ -165,42 +208,6 @@ workspace=$(mktemp -d "$install_dir/.download.XXXXXXXX") || fail '无法创建�
 cleanup() { rm -rf -- "$workspace"; }
 trap cleanup EXIT
 chmod 700 -- "$workspace" || fail '无法设置下载目录权限。'
-
-# The named Tailscale container must be running on the NAS host network so
-# its loopback actually reaches Compose's intentionally private port.
-tailscale_cmd=()
-if [[ $requested_origin == AUTO ]]; then
-    [[ $serve_port != "$hub_port" ]] || fail 'Tailscale HTTPS 端口必须与容器回环端口不同。'
-    if [[ -n $tailscale_container ]]; then
-        expected_container=$("${cmh_docker[@]}" container inspect --format \
-            '{{.Config.Image}} {{.HostConfig.NetworkMode}} {{.State.Running}}' "$tailscale_container" 2>/dev/null) \
-            || fail '找不到所选 Tailscale 容器。'
-        [[ $expected_container =~ ^$tailscale_image\ host\ true$ ]] \
-            || fail '请选择运行中的官方 Tailscale host 网络容器。'
-        tailscale_cmd=("${cmh_docker[@]}" exec "$tailscale_container" tailscale)
-    else
-        command -v tailscale >/dev/null || fail 'NAS 没有可用的 Tailscale。可指定已运行的容器或已有 HTTPS 入口。'
-        tailscale_cmd=(tailscale)
-    fi
-    tailscale_host=$("${tailscale_cmd[@]}" status --json 2>/dev/null | python3 -I -c '
-import json, re, sys
-status = json.load(sys.stdin)
-name = (status.get("Self") or {}).get("DNSName", "").rstrip(".")
-if status.get("BackendState") != "Running" or not re.fullmatch(r"[a-z0-9.-]+\.ts\.net", name):
-    sys.exit(1)
-print(name)
-' 2>/dev/null) || fail '请先在 NAS 上登录 Tailscale 并启用设备的 MagicDNS。'
-    public_origin=https://$tailscale_host
-    [[ $serve_port == 443 ]] || public_origin+=:$serve_port
-else
-    public_origin=$requested_origin
-    python3 -I -c '
-from urllib.parse import urlsplit
-import sys
-url = urlsplit(sys.argv[1])
-assert url.hostname and (url.port is None or 1 <= url.port <= 65535)
-' "$public_origin" 2>/dev/null || fail 'HTTPS 入口的主机或端口无效。'
-fi
 
 serve_state() {
     "${tailscale_cmd[@]}" serve status --json 2>/dev/null | python3 -I -c '
