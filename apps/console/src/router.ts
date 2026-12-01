@@ -6,7 +6,7 @@ export type ConsoleView =
   | "devices"
   | "settings";
 
-export type SettingsTab = "model" | "usage" | "backups" | "security";
+export type SettingsTab = "model" | "usage" | "backups" | "security" | "updates";
 
 export interface RouteState {
   view: ConsoleView;
@@ -28,7 +28,7 @@ const LEGACY_VIEW_ALIASES: Record<string, ConsoleView> = {
   connections: "devices",
 };
 
-const TABS = new Set<SettingsTab>(["model", "usage", "backups", "security"]);
+const TABS = new Set<SettingsTab>(["model", "usage", "backups", "security", "updates"]);
 
 export function parseRoute(search: string): RouteState {
   const params = new URLSearchParams(search);

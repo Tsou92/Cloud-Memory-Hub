@@ -88,6 +88,7 @@ def _main() -> None:
             "migrate-originals",
             "diagnostic-preview",
             "activate-file-coverage",
+            "update-worker",
         ],
         nargs="?",
         default="serve",
@@ -97,6 +98,11 @@ def _main() -> None:
     parser.add_argument("--writers-stopped", action="store_true")
     parser.add_argument("--operation-id")
     args = parser.parse_args()
+    if args.command == "update-worker":
+        from cloud_memory_hub.update_worker import run_worker
+
+        run_worker()
+        return
     config_dir = args.config_dir or Path(os.environ.get("CMH_CONFIG_DIR", "/config"))
     governance_dir = args.governance_dir or Path(
         os.environ.get("CMH_GOVERNANCE_DIR", "/governance")

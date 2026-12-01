@@ -14,6 +14,7 @@ import { HistoryView } from "./views/HistoryView";
 import { MemoriesView } from "./views/MemoriesView";
 import { OverviewView } from "./views/OverviewView";
 import { SettingsView } from "./views/SettingsView";
+import { useUpdateStatus } from "./views/settings/UpdatesSettingsTab";
 
 export function App() {
   return (
@@ -28,6 +29,8 @@ function ConsoleRouter() {
   const [route, setRoute] = useState<RouteState>(() =>
     parseRoute(window.location.search),
   );
+  const updates = useUpdateStatus(route.view === "settings" && route.tab === "updates");
+  const newVersion = updates.status?.update_available ? updates.status.latest : null;
 
   useEffect(() => {
     const sync = () => setRoute(parseRoute(window.location.search));
@@ -42,7 +45,7 @@ function ConsoleRouter() {
   }, []);
 
   return (
-    <Shell view={route.view} onNavigate={navigate}>
+    <Shell view={route.view} onNavigate={navigate} newVersion={newVersion}>
       {({ openCreateProject }) => {
         if (route.view === "devices") {
           return (
@@ -58,6 +61,7 @@ function ConsoleRouter() {
           return (
             <SettingsView
               tab={route.tab}
+              updates={updates}
               onSelectTab={(nextTab) => navigate("settings", nextTab)}
             />
           );

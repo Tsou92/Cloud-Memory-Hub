@@ -55,9 +55,13 @@ def first_device_lock():
         os.close(descriptor)
 
 
-def provision(project_name, device_name, origin, admin_token):
+def provision(project_name, device_name, origin, admin_token, *, local=False):
     valid_origin(origin)
-    if not origin.startswith("https://"):
+    if local:
+        port = urlsplit(origin).port
+        if port is None or port < 1024 or origin != f"http://127.0.0.1:{port}":
+            raise InstallError("first_device_loopback_required")
+    elif not origin.startswith("https://"):
         raise InstallError("first_device_https_required")
     if any(
         not (1 <= len(name) <= 80 and name.strip() == name and name.isprintable())
@@ -117,13 +121,17 @@ def provision(project_name, device_name, origin, admin_token):
 
 def main():
     try:
-        if len(sys.argv) != 3:
+        arguments = sys.argv[1:]
+        local = arguments[:1] == ["--local"] and len(arguments) == 3
+        if local:
+            arguments = arguments[1:]
+        if len(arguments) != 2:
             raise InstallError("first_device_arguments_invalid")
         origin = os.environ["CMH_PUBLIC_ORIGIN"]
         config_dir = Path(os.environ.get("CMH_CONFIG_DIR", "/config"))
         token = read_private_file(config_dir / "admin-token").decode("ascii").strip()
         with first_device_lock():
-            result = provision(sys.argv[1], sys.argv[2], origin, token)
+            result = provision(*arguments, origin, token, local=local)
         print(json.dumps(result))
     except InstallError as error:
         print(str(error), file=sys.stderr)

@@ -19,7 +19,7 @@ Cloud Memory Hub 是可部署在 **NAS 或本机 Docker** 上的开源服务。�
 
 Cloud Memory Hub is an open-source, self-hosted service for sharing project memory across authorized devices and agents. Supported hosts can recall session context on the next turn. MCP tools also let agents save and load task handoffs explicitly.
 
-[产品主页](https://memoryhub.tsounas.cn) · [快速接入](#在-nas-安装发行版) · [MCP 配置](#mcp-setup) · [接入指南](docs/client-installation.md) · [问题反馈](https://github.com/Tsou92/Cloud-Memory-Hub/issues)
+[产品主页](https://memoryhub.tsounas.cn) · [首次部署](#首次部署) · [MCP 配置](#mcp-setup) · [接入指南](docs/client-installation.md) · [问题反馈](https://github.com/Tsou92/Cloud-Memory-Hub/issues)
 
 ## 为什么用它
 
@@ -41,26 +41,32 @@ Cloud Memory Hub is an open-source, self-hosted service for sharing project memo
 
 > **实验版本。** 请保留独立记忆来源。完整历史自动导入目前按 `source_root` 显式支持 Claude Code／Codex／DSH 会话。附件解析目前限历史导入时可选的本地 PDF 文本层与纯文本抽取。断网时显式读取只可使用本机上次成功读到的缓存副本，跨端自动召回需要在线。外部模型的数据流向见[数据与隐私](docs/data-and-privacy.md)。
 
+## 首次部署
+
+**Apple Silicon Mac 安装向导预览。** 可从 v0.1.18 源码构建预览包。解压后打开 `Cloud Memory Hub.command`，选择本机 Docker 或 NAS 进行首次部署。向导自带 Python，先检查所选路径，再提示补齐环境。 [构建与使用](docs/nas-installation.md#从干净电脑启动安装向导预览)
+
+已有 Hub 可在原实例上升级。支持后台更新的发行版在「系统设置 → 版本更新」显示可用版本。 [GitHub Releases](https://github.com/Tsou92/Cloud-Memory-Hub/releases) · [升级指南](docs/development-runtime.md#已有实例升级保持配置和身份)
+
 <a id="在-nas-安装发行版"></a>
 
 ## 🚀 一条命令部署 NAS
 
 在 NAS 开启 Docker Compose 和 SSH，并准备已登录的 Tailscale 或可访问的 HTTPS 入口。NAS 上还需要 `curl`、`sha256sum`、`tar`、`flock` 和 `python3`，安装器只检查、不代装。在任意目录运行对应电脑系统的命令，把 `USER@NAS` 换成 NAS 的 SSH 用户名与地址，或已有的 SSH 别名。
 
-命令使用 [v0.1.17 的正式附件](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.17)。
+命令使用 [v0.1.18 的正式附件](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.18)。
 
 <!-- website-install:nas -->
 
 **Mac / Linux 终端**
 
 ```sh
-(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.17/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --nas USER@NAS --nas-only)
+(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.18/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --nas USER@NAS --nas-only)
 ```
 
 **Windows PowerShell**
 
 ```powershell
-& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.17/scripts/bootstrap-install.ps1').Content)) -Nas 'USER@NAS'
+& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.18/scripts/bootstrap-install.ps1').Content)) -Nas 'USER@NAS'
 ```
 
 <!-- /website-install -->
@@ -83,13 +89,13 @@ Cloud Memory Hub is an open-source, self-hosted service for sharing project memo
 **Mac / Linux 终端**
 
 ```sh
-(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.17/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --local)
+(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.18/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --local)
 ```
 
 **Windows PowerShell**
 
 ```powershell
-& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.17/scripts/bootstrap-install.ps1').Content)) -Local
+& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.18/scripts/bootstrap-install.ps1').Content)) -Local
 ```
 
 <!-- /website-install -->

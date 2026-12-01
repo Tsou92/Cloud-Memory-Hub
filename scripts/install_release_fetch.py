@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import math
 import os
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
 import time
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 REPOSITORY = "Tsou92/Cloud-Memory-Hub"
 RELEASE_API = f"https://api.github.com/repos/{REPOSITORY}/releases"
@@ -257,12 +261,53 @@ def curl_fetch(url, target, maximum, deadline_seconds, *, direct, accept):
     raise ReleaseFetchError("release_redirect_refused")
 
 
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def python_fetch(url, target, maximum, deadline_seconds, *, direct, accept):
+    """Use the bundled runtime on machines without curl."""
+    opener = build_opener(ProxyHandler({} if direct else None), NoRedirect())
+    deadline = time.monotonic() + deadline_seconds
+    for _ in range(5):
+        require_official_url(url)
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, "release_download_timeout")
+        request = Request(url, headers={"Accept": accept, "User-Agent": "Cloud-Memory-Hub-Setup"})
+        try:
+            with opener.open(request, timeout=min(12, remaining)) as response:
+                require(response.status == 200, "release_download_failed")
+                require_official_url(response.geturl())
+                total = 0
+                with target.open("xb") as output:
+                    while chunk := response.read1(128 * 1024):
+                        total += len(chunk)
+                        require(total <= maximum, "release_asset_size_invalid")
+                        require(time.monotonic() < deadline, "release_download_timeout")
+                        output.write(chunk)
+                regular_size(target, maximum)
+                return
+        except HTTPError as error:
+            with error:
+                redirect = error.headers.get("Location")
+                require(
+                    error.code in {301, 302, 303, 307, 308} and redirect,
+                    "release_download_failed",
+                )
+                url = urljoin(url, redirect)
+        except (OSError, http.client.HTTPException):
+            raise ReleaseFetchError("release_download_failed") from None
+    raise ReleaseFetchError("release_redirect_refused")
+
+
 def download(url, target, *, accept="application/octet-stream", expected=None):
     maximum, timeout = release_bounds(target.name)
+    fetch = curl_fetch if shutil.which("curl") else python_fetch
     for direct in (False, True):
         target.unlink(missing_ok=True)
         try:
-            curl_fetch(url, target, maximum, timeout, direct=direct, accept=accept)
+            fetch(url, target, maximum, timeout, direct=direct, accept=accept)
             if expected is not None:
                 size, checksum = expected
                 require(

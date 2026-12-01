@@ -333,6 +333,9 @@ def _perform(config, root, plan, state, request_id, backup):
 
 
 def supervise(config, root, *, child_command=None, stop_event=None, poll_seconds=1, backup=None):
+    from cloud_memory_hub.update_state import in_maintenance, root_from_environment
+
+    update_root = root_from_environment()
     require_separate_directory(root, config.data_dir, config.config_dir, config.governance_dir)
     prepare_root(root)
     stopped = stop_event or threading.Event()
@@ -376,7 +379,7 @@ def supervise(config, root, *, child_command=None, stop_event=None, poll_seconds
             while not stopped.is_set():
                 if child is not None and child.poll() is not None:
                     raise BackupRuntimeError("backup_service_exited")
-                if time.monotonic() >= control_retry_at:
+                if time.monotonic() >= control_retry_at and not in_maintenance(update_root):
                     try:
                         if pending_status is not None:
                             _store_status(root, pending_status)
@@ -416,7 +419,9 @@ def supervise(config, root, *, child_command=None, stop_event=None, poll_seconds
                 stopped.wait(poll_seconds)
         finally:
             if child is not None:
-                _stop_child(child)
+                clean_shutdown = _stop_child(child)
+                if not clean_shutdown and in_maintenance(update_root):
+                    raise BackupRuntimeError("update_service_stop_failed")
 
 
 def serve_supervised(config, root):

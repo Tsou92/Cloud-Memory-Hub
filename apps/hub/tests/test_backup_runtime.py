@@ -233,6 +233,27 @@ def test_unexpected_child_exit_does_not_loop(tmp_path):
         )
 
 
+def test_update_rejects_snapshot_after_unclean_service_shutdown(tmp_path, monkeypatch):
+    updates = tmp_path / "updates"
+    updates.mkdir()
+    monkeypatch.setenv("CMH_UPDATE_DIR", str(updates))
+    stop_child = runtime._stop_child
+
+    def unclean(child):
+        stop_child(child)
+        return False
+
+    monkeypatch.setattr(runtime, "_stop_child", unclean)
+    stopped, thread, failures, log = start(tmp_path, monkeypatch, lambda *a, **kw: pytest.fail())
+    try:
+        (updates / "maintenance").touch()
+    finally:
+        stopped.set()
+        thread.join(10)
+    assert not thread.is_alive() and log.read_text().splitlines() == ["start", "stop"]
+    assert [str(error) for error in failures] == ["update_service_stop_failed"]
+
+
 def test_forced_stop_is_never_successful():
     class Child:
         def __init__(self):

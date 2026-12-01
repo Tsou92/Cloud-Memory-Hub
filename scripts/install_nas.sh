@@ -14,7 +14,7 @@ valid_port() {
     [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (( $1 >= 1024 && $1 <= 65535 ))
 }
 
-[[ $# -ge 5 && $# -le 8 ]] || fail '安装参数不完整。'
+[[ $# -ge 5 && $# -le 9 ]] || fail '安装参数不完整。'
 release_tag=$1
 install_path=$2
 compose_project=$3
@@ -23,6 +23,8 @@ requested_origin=$5
 serve_port=${6:-8443}
 tailscale_container=${7:-}
 release_stage=${8:-}
+mode=${9:-}
+[[ -z $mode || ( $mode == --preflight && -z $release_stage ) ]] || fail '检查参数无效。'
 [[ $release_tag =~ ^v[0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8}$ ]] || fail '请选择稳定发行版。'
 [[ $compose_project =~ ^[a-z0-9][a-z0-9_-]{0,39}$ ]] || fail 'Compose 项目名称无效。'
 valid_port "$hub_port" || fail 'NAS 回环端口必须是 1024 至 65535 的整数。'
@@ -43,6 +45,7 @@ done
 # Use the NAS Docker daemon and the files written by this install only.
 unset DOCKER_CONTEXT DOCKER_HOST COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROFILES
 unset COMPOSE_REMOVE_ORPHANS CMH_IMAGE CMH_PUBLIC_ORIGIN CMH_PORT CMH_BACKUP_PATH
+unset CMH_DATA_VOLUME CMH_CONFIG_VOLUME CMH_GOVERNANCE_VOLUME CMH_BACKUPS_VOLUME
 cmh_docker=(docker --context default)
 docker_access=docker
 if ! "${cmh_docker[@]}" info >/dev/null 2>&1; then
@@ -77,6 +80,47 @@ if [[ -n $release_stage ]]; then
     [[ $release_stage == /* && ! $release_stage =~ [[:cntrl:]] && -d $release_stage && ! -L $release_stage &&
        $(stat -c '%u:%a' -- "$release_stage") == "$(id -u):700" ]] \
         || fail '传入的发行文件目录必须是此 SSH 用户所有的私有目录。'
+fi
+
+# The named Tailscale container must be running on the NAS host network so
+# its loopback actually reaches Compose's intentionally private port.
+tailscale_cmd=()
+if [[ $requested_origin == AUTO ]]; then
+    [[ $serve_port != "$hub_port" ]] || fail 'Tailscale HTTPS 端口必须与容器回环端口不同。'
+    if [[ -n $tailscale_container ]]; then
+        expected_container=$("${cmh_docker[@]}" container inspect --format \
+            '{{.Config.Image}} {{.HostConfig.NetworkMode}} {{.State.Running}}' "$tailscale_container" 2>/dev/null) \
+            || fail '找不到所选 Tailscale 容器。'
+        [[ $expected_container =~ ^$tailscale_image\ host\ true$ ]] \
+            || fail '请选择运行中的官方 Tailscale host 网络容器。'
+        tailscale_cmd=("${cmh_docker[@]}" exec "$tailscale_container" tailscale)
+    else
+        command -v tailscale >/dev/null || fail 'NAS 没有可用的 Tailscale。可指定已运行的容器或已有 HTTPS 入口。'
+        tailscale_cmd=(tailscale)
+    fi
+    tailscale_host=$("${tailscale_cmd[@]}" status --json 2>/dev/null | python3 -I -c '
+import json, re, sys
+status = json.load(sys.stdin)
+name = (status.get("Self") or {}).get("DNSName", "").rstrip(".")
+if status.get("BackendState") != "Running" or not re.fullmatch(r"[a-z0-9.-]+\.ts\.net", name):
+    sys.exit(1)
+print(name)
+' 2>/dev/null) || fail '请先在 NAS 上登录 Tailscale 并启用设备的 MagicDNS。'
+    public_origin=https://$tailscale_host
+    [[ $serve_port == 443 ]] || public_origin+=:$serve_port
+else
+    public_origin=$requested_origin
+    python3 -I -c '
+from urllib.parse import urlsplit
+import sys
+url = urlsplit(sys.argv[1])
+assert url.hostname and (url.port is None or 1 <= url.port <= 65535)
+' "$public_origin" 2>/dev/null || fail 'HTTPS 入口的主机或端口无效。'
+fi
+
+if [[ $mode == --preflight ]]; then
+    printf 'CMH_NAS_PREFLIGHT\t%s\n' "$public_origin" >&3
+    exit 0
 fi
 
 # Serialize fresh installs by this SSH account, including different paths that
@@ -116,7 +160,7 @@ verify_project_resources() {
         else
             found=$("${cmh_docker[@]}" "$kind" ls --format "$format") || fail '无法读取 Compose 资源名称。'
             if [[ $kind == volume ]]; then
-                for object in hub_data hub_config hub_governance hub_backups; do
+                for object in hub_data hub_config hub_governance hub_backups hub_updates hub_update_state; do
                     if grep -Fxq -- "${compose_project}_$object" <<< "$found"; then
                         objects+=$'\n'"${compose_project}_$object"
                     fi
@@ -165,42 +209,6 @@ workspace=$(mktemp -d "$install_dir/.download.XXXXXXXX") || fail '无法创建�
 cleanup() { rm -rf -- "$workspace"; }
 trap cleanup EXIT
 chmod 700 -- "$workspace" || fail '无法设置下载目录权限。'
-
-# The named Tailscale container must be running on the NAS host network so
-# its loopback actually reaches Compose's intentionally private port.
-tailscale_cmd=()
-if [[ $requested_origin == AUTO ]]; then
-    [[ $serve_port != "$hub_port" ]] || fail 'Tailscale HTTPS 端口必须与容器回环端口不同。'
-    if [[ -n $tailscale_container ]]; then
-        expected_container=$("${cmh_docker[@]}" container inspect --format \
-            '{{.Config.Image}} {{.HostConfig.NetworkMode}} {{.State.Running}}' "$tailscale_container" 2>/dev/null) \
-            || fail '找不到所选 Tailscale 容器。'
-        [[ $expected_container =~ ^$tailscale_image\ host\ true$ ]] \
-            || fail '请选择运行中的官方 Tailscale host 网络容器。'
-        tailscale_cmd=("${cmh_docker[@]}" exec "$tailscale_container" tailscale)
-    else
-        command -v tailscale >/dev/null || fail 'NAS 没有可用的 Tailscale。可指定已运行的容器或已有 HTTPS 入口。'
-        tailscale_cmd=(tailscale)
-    fi
-    tailscale_host=$("${tailscale_cmd[@]}" status --json 2>/dev/null | python3 -I -c '
-import json, re, sys
-status = json.load(sys.stdin)
-name = (status.get("Self") or {}).get("DNSName", "").rstrip(".")
-if status.get("BackendState") != "Running" or not re.fullmatch(r"[a-z0-9.-]+\.ts\.net", name):
-    sys.exit(1)
-print(name)
-' 2>/dev/null) || fail '请先在 NAS 上登录 Tailscale 并启用设备的 MagicDNS。'
-    public_origin=https://$tailscale_host
-    [[ $serve_port == 443 ]] || public_origin+=:$serve_port
-else
-    public_origin=$requested_origin
-    python3 -I -c '
-from urllib.parse import urlsplit
-import sys
-url = urlsplit(sys.argv[1])
-assert url.hostname and (url.port is None or 1 <= url.port <= 65535)
-' "$public_origin" 2>/dev/null || fail 'HTTPS 入口的主机或端口无效。'
-fi
 
 serve_state() {
     "${tailscale_cmd[@]}" serve status --json 2>/dev/null | python3 -I -c '
@@ -353,13 +361,23 @@ if [[ -z $local_image ]]; then
 fi
 verify_image
 
-cat > "$workspace/compose.override.yaml" <<YAML
+updates=no
+if grep -Fxq '  updater:' "$workspace/compose.yaml"; then
+    updates=yes
+fi
+{
+cat <<YAML
 services:
   setup:
     labels: &install_labels
       $label: "$install_id"
   hub:
     labels: *install_labels
+YAML
+if [[ $updates == yes ]]; then
+    printf '  updater:\n    labels: *install_labels\n'
+fi
+cat <<YAML
 volumes:
   hub_data:
     labels: *install_labels
@@ -369,10 +387,16 @@ volumes:
     labels: *install_labels
   hub_backups:
     labels: *install_labels
+YAML
+if [[ $updates == yes ]]; then
+    printf '  hub_updates:\n    labels: *install_labels\n  hub_update_state:\n    labels: *install_labels\n'
+fi
+cat <<YAML
 networks:
   default:
     labels: *install_labels
 YAML
+} > "$workspace/compose.override.yaml"
 printf 'CMH_IMAGE=%s\nCMH_PORT=%s\nCMH_PUBLIC_ORIGIN=%s\n' "$image_ref" "$hub_port" "$public_origin" > "$workspace/.env"
 
 for file in compose.yaml compose.override.yaml .env; do
@@ -420,6 +444,10 @@ for (( attempt=0; attempt<60; attempt++ )); do
 done
 [[ $ready == yes ]] || fail 'NAS 容器还未通过健康检查。可重试同一命令。'
 printf '%s\n' "$release_commit" > "$install_dir/.cmh-initialized"
+if [[ $updates == yes ]] && ! "${compose[@]}" --profile updates up -d --no-build --no-recreate \
+        --no-deps --pull never updater </dev/null >/dev/null 2>&1; then
+    printf 'Hub 已启动。后台更新执行器暂未就绪，请参考升级指南。\n'
+fi
 
 if [[ $requested_origin == AUTO ]]; then
     current_serve=$(serve_state) || fail '无法重新核对 Tailscale Serve 绑定。'

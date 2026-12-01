@@ -13,3 +13,8 @@ upstream/manifest.json and upstream/patches/. Upstream copyright notices and
 licenses are retained in distribution packages. Third-party dependencies and
 model assets remain under their respective licenses; this notice does not
 relicense them or imply endorsement by their authors.
+
+The Docker updater includes Docker CLI 28.5.2 and Docker Compose 2.40.3 from
+the pinned official Docker image. Both projects are distributed under the
+Apache License, Version 2.0. Sources: https://github.com/docker/cli and
+https://github.com/docker/compose.

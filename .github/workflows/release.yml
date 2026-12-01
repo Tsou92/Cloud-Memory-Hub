@@ -77,6 +77,8 @@ jobs:
           docker build --platform linux/amd64 --build-arg "CMH_REVISION=$SOURCE_COMMIT" --tag "$CMH_IMAGE" .
       - name: Run existing installed-image smoke and restart checks
         run: python -m scripts.smoke_container
+      - name: Verify managed upgrade and rollback using disposable copies
+        run: python -m scripts.smoke_managed_updates
       - name: Save exact tested image and bind its receipt
         run: |
           mkdir "$RUNNER_TEMP/linux-artifact"

@@ -10,6 +10,7 @@ import shutil
 import socket
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -22,6 +23,7 @@ INSTALL_LABEL = "io.cloud-memory-hub.install-id"
 PROJECT_LABEL = "com.docker.compose.project"
 REVISION_LABEL = "org.opencontainers.image.revision"
 VOLUMES = ("hub_data", "hub_config", "hub_governance", "hub_backups")
+UPDATER_VOLUMES = ("hub_updates", "hub_update_state")
 MAX_COMPOSE = 64 * 1024
 MAX_IMAGE_DESCRIPTOR = 2 * 1024 * 1024
 DIGEST = r"sha256:[a-f0-9]{64}"
@@ -83,7 +85,17 @@ def _lock(directory):
 class Docker:
     def __init__(self):
         executable = shutil.which("docker")
-        require(executable, "local_docker_unavailable")
+        if executable is None and sys.platform == "darwin":
+            home = Path.home()
+            for path in (
+                home / ".docker/bin/docker",
+                Path("/Applications/Docker.app/Contents/Resources/bin/docker"),
+                home / "Applications/Docker.app/Contents/Resources/bin/docker",
+            ):
+                if path.is_file() and os.access(path, os.X_OK):
+                    executable = str(path)
+                    break
+        require(executable, "local_docker_missing")
         self.command = [executable]
         self.env = {
             key: value
@@ -113,7 +125,9 @@ class Docker:
         self.command.extend(("--context", context))
         self.context = context
         require(
-            self.run("info", "--format", "{{.OSType}}", error="local_docker_unavailable").strip()
+            self.run(
+                "info", "--format", "{{.OSType}}", error="local_docker_engine_unavailable"
+            ).strip()
             == "linux",
             "local_docker_needs_linux",
         )
@@ -325,12 +339,14 @@ def _compose_files(directory, state, compose_bytes):
     tag, port, owner = state["tag"], state["port"], state["owner"]
     env = f"CMH_IMAGE=cloud-memory-hub:{tag}\nCMH_PORT={port}\nCMH_PUBLIC_ORIGIN=http://127.0.0.1:{port}\n"
     labels = f'    labels:\n      {INSTALL_LABEL}: "{owner}"\n'
+    updates = b"\n  updater:\n" in compose_bytes
+    services = ("setup", "hub", "updater") if updates else ("setup", "hub")
+    volumes = VOLUMES + UPDATER_VOLUMES if updates else VOLUMES
     override = (
         "services:\n"
-        f"  setup:\n    platform: linux/amd64\n{labels}"
-        f"  hub:\n    platform: linux/amd64\n{labels}"
-        "volumes:\n"
-        + "".join(f"  {name}:\n{labels}" for name in VOLUMES)
+        + "".join(f"  {name}:\n    platform: linux/amd64\n{labels}" for name in services)
+        + "volumes:\n"
+        + "".join(f"  {name}:\n{labels}" for name in volumes)
         + f"networks:\n  default:\n{labels}"
     )
     require(
@@ -500,11 +516,31 @@ def deploy_local(args, *, home, fetcher):
             error="local_docker_start_failed",
         )
         _wait_healthy(docker, directory, args.compose_project, state, origin)
+        if b"\n  updater:\n" in _read(compose_path, MAX_COMPOSE):
+            try:
+                _compose(
+                    docker,
+                    directory,
+                    args.compose_project,
+                    "--profile",
+                    "updates",
+                    "up",
+                    "-d",
+                    "--no-build",
+                    "--no-recreate",
+                    "--no-deps",
+                    "--pull",
+                    "never",
+                    "updater",
+                    timeout=60,
+                )
+            except LocalInstallError:
+                print("Hub 已启动。后台更新执行器暂未就绪，请参考升级指南。", file=sys.stderr)
     return origin
 
 
-def local_admin_entry(args, *, home, script: bytes, setup_only=False):
-    """Read private first-use information from the exact running local Hub."""
+def _run_hub_script(args, home, script, arguments, error):
+    """Run a first-use helper in the verified installer-owned container."""
     directory = _workspace(home, args.compose_project)
     require(directory.is_dir(), "local_install_not_found")
     docker = Docker()
@@ -514,16 +550,24 @@ def local_admin_entry(args, *, home, script: bytes, setup_only=False):
         _compose_files(directory, state, _read(directory / "compose.yaml", MAX_COMPOSE))
         container = _container(docker, directory, args.compose_project, state)
         require(container is not None and container[1] == "healthy", "local_docker_not_ready")
-        extra = ("--setup-only",) if setup_only else ()
         result = docker.run(
             "exec",
             "-i",
             container[0],
             "/opt/cmh/venv/bin/python",
             "-",
-            *extra,
+            *arguments,
             body=script,
             timeout=15,
-            error="local_admin_entry_unavailable",
+            error=error,
         )
         return result.encode("utf-8")
+
+
+def local_admin_entry(args, *, home, script: bytes, setup_only=False):
+    arguments = ("--setup-only",) if setup_only else ()
+    return _run_hub_script(args, home, script, arguments, "local_admin_entry_unavailable")
+
+
+def local_first_device(args, *, home, script: bytes, project, device):
+    return _run_hub_script(args, home, script, ("--local", project, device), "local_pairing_failed")

@@ -4,8 +4,10 @@ import hashlib
 import json
 import tempfile
 import unittest
+from email.message import Message
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from scripts import install_release_fetch as fetcher
 
@@ -137,3 +139,16 @@ class ReleaseFetchTests(unittest.TestCase):
                     accept="application/octet-stream",
                 )
         self.assertEqual(run.call_count, 1)
+
+    def test_python_transport_refuses_offsite_redirect_before_following(self):
+        headers = Message()
+        headers["Location"] = "https://example.invalid/file"
+        redirect = HTTPError(fetcher.DOWNLOAD_BASE, 302, "Found", headers, None)
+        with (
+            patch.object(fetcher.shutil, "which", return_value=None),
+            patch.object(fetcher, "build_opener") as opener,
+            self.assertRaisesRegex(fetcher.ReleaseFetchError, "release_redirect_refused"),
+        ):
+            opener.return_value.open.side_effect = redirect
+            fetcher.download(fetcher.DOWNLOAD_BASE, Path("synthetic-file"))
+        opener.return_value.open.assert_called_once()
