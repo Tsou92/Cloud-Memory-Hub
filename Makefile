@@ -126,6 +126,7 @@ check-upstream: prepare-upstream
 check-container:
 	docker build --platform linux/amd64 --tag cloud-memory-hub:development .
 	uv run --locked python -m scripts.smoke_container
+	uv run --locked python -m scripts.smoke_managed_updates
 
 check-web:
 	docker build --platform linux/amd64 --target web-tests .

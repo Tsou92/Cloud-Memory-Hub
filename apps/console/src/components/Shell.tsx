@@ -92,10 +92,12 @@ export function Shell({
   view,
   onNavigate,
   children,
+  newVersion,
 }: {
   view: ConsoleView;
   onNavigate(next: ConsoleView, tab?: SettingsTab): void;
   children(props: { openCreateProject(): void }): ReactNode;
+  newVersion?: string | null;
 }) {
   const {
     bootstrap,
@@ -407,6 +409,18 @@ export function Shell({
           </div>
 
           <div className="cmh-sidebar__links">
+            {newVersion ? (
+              <button
+                type="button"
+                className="cmh-sidebar__link"
+                onClick={() => {
+                  onNavigate("settings", "updates");
+                  setMobileMenuOpen(false);
+                }}
+              >
+                发现新版 {newVersion}
+              </button>
+            ) : null}
             <a
               href="https://github.com/Tsou92/Cloud-Memory-Hub#readme"
               target="_blank"

@@ -45,7 +45,7 @@ Cloud Memory Hub is an open-source, self-hosted service for sharing project memo
 
 **Apple Silicon Mac 安装向导预览。** 解压后打开 `Cloud Memory Hub.command`，选择本机 Docker 或 NAS 进行首次部署。向导自带 Python，先检查所选路径，再提示补齐环境。 [构建与使用](docs/nas-installation.md#从干净电脑启动安装向导预览)
 
-已有 Hub 可在原实例上升级。 [GitHub Releases](https://github.com/Tsou92/Cloud-Memory-Hub/releases) · [升级指南](docs/development-runtime.md#已有实例升级保持配置和身份)
+已有 Hub 可在原实例上升级。支持后台更新的发行版在「系统设置 → 版本更新」显示可用版本。 [GitHub Releases](https://github.com/Tsou92/Cloud-Memory-Hub/releases) · [升级指南](docs/development-runtime.md#已有实例升级保持配置和身份)
 
 <a id="在-nas-安装发行版"></a>
 
