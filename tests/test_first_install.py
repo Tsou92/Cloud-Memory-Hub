@@ -292,9 +292,15 @@ class FirstInstallTests(unittest.TestCase):
             root = Path(temporary)
             binary = root / "bin"
             binary.mkdir()
-            for name in ("curl", "sha256sum", "tar", "flock", "docker"):
+            for name in ("curl", "sha256sum", "tar", "flock"):
                 (binary / name).symlink_to(shutil.which("true"))
             (binary / "python3").symlink_to(Path(sys.executable).resolve())
+            docker = binary / "docker"
+            docker.write_text(
+                '#!/bin/sh\n[ -z "${CMH_DATA_VOLUME}${CMH_CONFIG_VOLUME}'
+                '${CMH_BACKUPS_VOLUME}${CMH_GOVERNANCE_VOLUME}" ]\n'
+            )
+            docker.chmod(0o700)
             uname = binary / "uname"
             uname.write_text('#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo x86_64;; esac\n')
             uname.chmod(0o700)
@@ -316,6 +322,10 @@ class FirstInstallTests(unittest.TestCase):
                     **os.environ,
                     "PATH": str(binary) + os.pathsep + os.defpath,
                     "HOME": str(root),
+                    **{
+                        "CMH_" + name + "_VOLUME": "synthetic_foreign_volume"
+                        for name in ("DATA", "CONFIG", "BACKUPS", "GOVERNANCE")
+                    },
                 },
                 capture_output=True,
                 text=True,

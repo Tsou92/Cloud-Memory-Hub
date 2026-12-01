@@ -4,11 +4,14 @@ import fcntl
 import http.client
 import os
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from cloud_memory_hub import update_state as state
 from cloud_memory_hub.update_docker import Deployment, UpdateError, require
 from cloud_memory_hub.update_release import fetch_latest
+
+JOURNAL_LIMIT = 192 * 1024
 
 
 class Worker:
@@ -39,9 +42,14 @@ class Worker:
             state.remove(self.gate)
             self.finish(request, "updated")
             return
-        self.report({**request, "phase": "restoring", "error": transaction.get("error")})
-        self.deployment.restore(transaction["original"])
+        original = transaction["original"]
+        # A failed copy can exhaust disk space. The existing transaction is
+        # enough to restore service without writing fresh progress first.
+        with suppress(OSError):
+            self.report({**request, "phase": "restoring", "error": transaction.get("error")})
+        self.deployment.restore(original)
         state.remove(self.gate)
+        self.deployment.write_env(original, original)
         self.finish(request, "rolled_back", transaction.get("error"))
 
     def perform(self, request):
@@ -71,7 +79,7 @@ class Worker:
                 "candidate": candidate,
                 "committed": False,
             }
-            state.write_json(self.journal, transaction)
+            state.write_json(self.journal, transaction, limit=JOURNAL_LIMIT - 256)
             state.write_bytes(self.gate, b"maintenance\n", mode=0o644)
             self.report({**request, "phase": "switching"})
             self.deployment.stop()
@@ -82,18 +90,19 @@ class Worker:
             state.write_json(self.journal, {**transaction, "committed": True})
         except Exception as error:
             reason = str(error) if isinstance(error, UpdateError) else "update_preparation_failed"
-            durable = state.read_json(self.journal, limit=196608) if transaction else None
+            durable = state.read_json(self.journal, limit=JOURNAL_LIMIT) if transaction else None
             if durable is None:
                 self.finish(request, "failed", reason)
                 return
             durable["error"] = reason
-            state.write_json(self.journal, durable)
+            with suppress(OSError):
+                state.write_json(self.journal, durable)
             self.recover(durable)
             return
         self.recover({**transaction, "committed": True})
 
     def tick(self):
-        transaction = state.read_json(self.journal, limit=196608)
+        transaction = state.read_json(self.journal, limit=JOURNAL_LIMIT)
         if transaction is not None:
             self.recover(transaction)
             return

@@ -45,6 +45,7 @@ done
 # Use the NAS Docker daemon and the files written by this install only.
 unset DOCKER_CONTEXT DOCKER_HOST COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROFILES
 unset COMPOSE_REMOVE_ORPHANS CMH_IMAGE CMH_PUBLIC_ORIGIN CMH_PORT CMH_BACKUP_PATH
+unset CMH_DATA_VOLUME CMH_CONFIG_VOLUME CMH_GOVERNANCE_VOLUME CMH_BACKUPS_VOLUME
 cmh_docker=(docker --context default)
 docker_access=docker
 if ! "${cmh_docker[@]}" info >/dev/null 2>&1; then

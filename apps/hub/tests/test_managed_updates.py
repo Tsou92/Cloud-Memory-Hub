@@ -1,6 +1,7 @@
 """Failure injection for the browser request and independent update transaction."""
 
 import asyncio
+import errno
 import http.client
 import json
 import time
@@ -96,6 +97,9 @@ class SimulatedDeployment:
         self.image = original["image"]
         self.running = True
 
+    def write_env(self, target, original):
+        assert target == original == self.original
+
 
 @pytest.fixture
 def transaction(tmp_path, monkeypatch):
@@ -150,6 +154,23 @@ def test_interrupted_cutover_resumes_rollback_when_docker_recovers(transaction):
     assert deployment.image == "old" and deployment.running and not worker.gate.exists()
 
 
+def test_full_disk_cannot_block_restore_before_recording_rollback(transaction, monkeypatch):
+    worker, deployment, job = transaction
+    real_write = update_state.write_json
+
+    def fail_after_stop(*args, **kwargs):
+        if not deployment.running:
+            raise OSError(errno.ENOSPC, "synthetic full disk")
+        return real_write(*args, **kwargs)
+
+    deployment.fail_at = "copy"
+    monkeypatch.setattr(update_state, "write_json", fail_after_stop)
+    worker.tick()
+    result = update_state.public_status(worker.root)[1]
+    assert result["id"] == job["id"] and result["phase"] == "rolled_back"
+    assert deployment.running and deployment.image == "old" and not worker.gate.exists()
+
+
 def test_committed_version_is_never_rolled_back_after_supervisor_restart(transaction):
     worker, deployment, job = transaction
     worker.recover = Mock(side_effect=Interrupted)
@@ -174,15 +195,64 @@ def test_target_changes_never_trigger_a_downgrade_or_switch(transaction, monkeyp
 
 def test_candidate_names_keep_original_storage_separate(tmp_path):
     deployment = Deployment("cmh-test", tmp_path, tmp_path)
-    original = {"env": "# comment\nCMH_IMAGE=cloud-memory-hub:v0.1.17\nCMH_PORT=8800\n"}
+    original = {
+        "env": "# comment\nCMH_IMAGE=cloud-memory-hub:v0.1.17\nCMH_PORT=8800\n",
+        "access": {"port": "8800", "origin": "http://localhost:8800"},
+    }
     candidate = deployment.candidate(original, TARGET, {"image": "test-id"}, "a" * 32)
     assert "CMH_IMAGE=cloud-memory-hub:v0.2.0\n" in candidate["env"]
     assert "# comment\n" in candidate["env"] and "CMH_PORT=8800\n" in candidate["env"]
+    assert candidate["access"] == original["access"]
     assert set(candidate["volumes"]) == set(VOLUMES)
     assert all(
         name.startswith("cmh-test_") and name.endswith("a" * 12)
         for name in candidate["volumes"].values()
     )
+
+
+def test_hub_configuration_rejects_an_unapplied_compose_port_change(tmp_path, monkeypatch):
+    deployment = Deployment("cmh-test", tmp_path, tmp_path)
+    access = {"port": "8800", "origin": "http://localhost:8800"}
+    sources = {name: "cmh-test_" + name for name in VOLUMES}
+    image = "cloud-memory-hub:" + PREVIOUS
+    config = {
+        "name": "cmh-test",
+        "services": {
+            "hub": {
+                "image": image,
+                "environment": {
+                    "CMH_PUBLIC_ORIGIN": access["origin"],
+                    "CMH_UPDATE_DIR": "/updates",
+                },
+                "ports": [
+                    {"host_ip": "127.0.0.1", "published": "8801", "target": 8800, "protocol": "tcp"}
+                ],
+            },
+        },
+        "networks": {},
+        "volumes": {},
+    }
+    monkeypatch.setattr(deployment, "compose", lambda *_: json.dumps(config))
+    with pytest.raises(UpdateError, match="deployment_changed"):
+        deployment.configuration(image, access, sources)
+
+
+def test_cutover_rejects_a_healthy_container_on_the_wrong_host_port(tmp_path, monkeypatch):
+    deployment = Deployment("cmh-test", tmp_path, tmp_path)
+    target = {
+        "image_ids": ["expected"],
+        "access": {"port": "8800", "origin": "http://localhost:8800"},
+    }
+    container = {
+        "Image": "expected",
+        "HostConfig": {"PortBindings": {"8800/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8801"}]}},
+        "Config": {"Env": ["CMH_PUBLIC_ORIGIN=http://localhost:8800"]},
+        "State": {"Running": True, "Health": {"Status": "healthy"}},
+    }
+    monkeypatch.setattr(deployment, "container", lambda: container)
+    monkeypatch.setattr(deployment, "_same_mounts", lambda *_: True)
+    with pytest.raises(UpdateError, match="unexpected_candidate"):
+        deployment.wait(target)
 
 
 def test_release_api_fallback_only_accepts_the_official_stable_redirect(monkeypatch):

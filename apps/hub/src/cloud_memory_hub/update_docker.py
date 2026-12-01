@@ -8,6 +8,7 @@ import stat
 import subprocess
 import tempfile
 import time
+from copy import deepcopy
 from pathlib import Path
 
 from cloud_memory_hub import update_state as state
@@ -115,19 +116,18 @@ class Deployment:
         self.work = work
         self.env_path = directory / ".env"
 
-    def docker(self, *args, timeout=30, image=None):
+    def docker(self, *args, timeout=30, definition=None):
         environment = {
             "PATH": "/usr/local/bin:/usr/bin:/bin",
             "HOME": "/tmp",
             "DOCKER_HOST": "unix:///var/run/docker.sock",
         }
-        if image is not None:
-            environment["CMH_IMAGE"] = image
         try:
             result = subprocess.run(
                 ["docker", *args],
                 env=environment,
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL if definition is None else None,
+                input=definition,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 check=False,
@@ -139,11 +139,13 @@ class Deployment:
         require(result.returncode == 0, "docker_action_failed")
         return result.stdout.strip()
 
-    def compose(self, *args, timeout=45, image=None):
+    def compose(self, *args, timeout=45, configuration=None):
         options = ["-f", str(self.directory / "compose.yaml")]
         override = self.directory / "compose.override.yaml"
         if override.exists():
             options += ["-f", str(override)]
+        if configuration is not None:
+            options = ["-f", "-"]
         return self.docker(
             "compose",
             "--project-name",
@@ -151,11 +153,11 @@ class Deployment:
             "--project-directory",
             str(self.directory),
             "--env-file",
-            str(self.env_path),
+            str(self.env_path) if configuration is None else "/dev/null",
             *options,
             *args,
             timeout=timeout,
-            image=image,
+            definition=None if configuration is None else json.dumps(configuration),
         )
 
     def inspect(self, kind, name):
@@ -164,7 +166,17 @@ class Deployment:
         return result[0]
 
     def container(self):
-        identifier = self.compose("ps", "--all", "--quiet", "hub")
+        identifier = self.docker(
+            "ps",
+            "--all",
+            "--quiet",
+            "--filter",
+            f"label={PROJECT_LABEL}={self.project}",
+            "--filter",
+            "label=com.docker.compose.service=hub",
+            "--filter",
+            "label=com.docker.compose.oneoff=False",
+        )
         require(CONTAINER.fullmatch(identifier))
         info = self.inspect("container", identifier)
         labels = info["Config"]["Labels"]
@@ -173,6 +185,57 @@ class Deployment:
             and labels.get("com.docker.compose.service") == "hub"
         )
         return info
+
+    @staticmethod
+    def _same_access(info, access):
+        return (
+            info["HostConfig"]["PortBindings"]
+            == {"8800/tcp": [{"HostIp": "127.0.0.1", "HostPort": access["port"]}]}
+            and f"CMH_PUBLIC_ORIGIN={access['origin']}" in info["Config"]["Env"]
+        )
+
+    def configuration(self, image, access, sources):
+        raw = self.compose("config", "--format", "json", "hub")
+        require(len(raw.encode()) <= 32768)
+        configuration = json.loads(raw)
+        require(
+            set(configuration) == {"name", "services", "networks", "volumes"}
+            and configuration["name"] == self.project
+            and set(configuration["services"]) == {"hub"}
+        )
+        hub = configuration["services"]["hub"]
+        ports = hub["ports"]
+        require(
+            hub["image"] == image
+            and hub["environment"]
+            == {"CMH_PUBLIC_ORIGIN": access["origin"], "CMH_UPDATE_DIR": "/updates"}
+            and len(ports) == 1
+            and ports[0]["host_ip"] == "127.0.0.1"
+            and str(ports[0]["published"]) == access["port"]
+            and ports[0]["target"] == 8800
+            and ports[0]["protocol"] == "tcp",
+            "deployment_changed",
+        )
+        mounts = {item["target"]: item for item in hub["volumes"]}
+        expected = {path: name for name, (path, _) in VOLUMES.items()}
+        expected["/updates"] = "hub_updates"
+        names = {**sources, "hub_updates": f"{self.project}_hub_updates"}
+        require(set(mounts) == set(expected) and set(configuration["volumes"]) == set(names))
+        for path, name in expected.items():
+            volume = configuration["volumes"][name]
+            mount = mounts[path]
+            require(
+                mount["source"] == name
+                and mount["type"] == "volume"
+                and not mount.get("read_only")
+                and volume["name"] == names[name]
+                and not volume.get("external")
+                and not volume.get("driver_opts"),
+                "deployment_changed",
+            )
+        # The immutable definition is used with --no-build for cutover and recovery.
+        hub.pop("build", None)
+        return configuration
 
     def source(self):
         raw = state.read_bytes(self.env_path, 65536).decode("ascii")
@@ -187,14 +250,11 @@ class Deployment:
             and self.healthy(info)
         )
         require("CMH_UPDATE_DIR=/updates" in info["Config"]["Env"])
-        require(
-            info["HostConfig"]["PortBindings"]
-            == {
-                "8800/tcp": [
-                    {"HostIp": "127.0.0.1", "HostPort": environment.get("CMH_PORT", "8800")}
-                ]
-            }
-        )
+        access = {
+            "port": environment.get("CMH_PORT", "8800"),
+            "origin": environment.get("CMH_PUBLIC_ORIGIN", "http://localhost:8800"),
+        }
+        require(self._same_access(info, access), "deployment_changed")
         owner = info["Config"]["Labels"].get(state.INSTALL_ID)
         mounts = {item["Destination"]: item for item in info["Mounts"]}
         require(set(mounts) == {path for path, _ in VOLUMES.values()} | {"/updates"})
@@ -218,6 +278,7 @@ class Deployment:
         require(
             updates.get("Type") == "volume" and updates.get("Name") == f"{self.project}_hub_updates"
         )
+        configuration = self.configuration(environment["CMH_IMAGE"], access, sources)
         permissions = self.env_path.stat()
         require(stat.S_ISREG(permissions.st_mode))
         # Check the bind-mounted installation directory is writable before cutover.
@@ -233,6 +294,8 @@ class Deployment:
             "mode": stat.S_IMODE(permissions.st_mode),
             "identity": [permissions.st_uid, permissions.st_gid],
             "volumes": sources,
+            "access": access,
+            "configuration": configuration,
         }
 
     @staticmethod
@@ -332,12 +395,15 @@ class Deployment:
         result = self._isolated_helper(
             original["image"],
             mounts,
-            "du -sk --apparent-size /old[0-3]; df -Pk /old0 | tail -n 1",
+            "du -sk /old[0-3]; du -sk --apparent-size /old[0-3]; df -Pk /old0 | tail -n 1",
             180,
         ).splitlines()
-        require(len(result) == 5, "copy_space_unknown")
-        required = sum(int(line.split()[0]) for line in result[:4])
-        available = int(result[4].split()[3])
+        require(len(result) == 9, "copy_space_unknown")
+        sizes = [int(line.split()[0]) for line in result[:8]]
+        required = sum(
+            max(allocated, logical) for allocated, logical in zip(sizes[:4], sizes[4:], strict=True)
+        )
+        available = int(result[8].split()[3])
         require(available > required + DISK_HEADROOM // 1024, "insufficient_copy_space")
 
     def candidate(self, original, target, image, job_id):
@@ -353,7 +419,12 @@ class Deployment:
                 line = f"{key}={rewrite.pop(key)}"
             lines.append(line)
         lines.extend(f"{key}={value}" for key, value in rewrite.items())
-        return {**image, "volumes": names, "env": "\n".join(lines) + "\n"}
+        return {
+            **image,
+            "volumes": names,
+            "env": "\n".join(lines) + "\n",
+            "access": original["access"],
+        }
 
     def _same_mounts(self, info, target):
         mounts = {item["Destination"]: item.get("Name") for item in info["Mounts"]}
@@ -362,7 +433,8 @@ class Deployment:
         )
 
     def stop(self):
-        self.compose("stop", "hub", timeout=75)
+        info = self.container()
+        self.docker("stop", "--time", "45", info["Id"], timeout=75)
 
     def copy(self, original, candidate):
         info = self.container()
@@ -400,8 +472,13 @@ class Deployment:
                 self.env_path, raw, mode=original["mode"], identity=tuple(original["identity"])
             )
 
-    def start(self, target, original):
-        self.write_env(target, original)
+    def start(self, target, original, *, write_environment=True):
+        configuration = deepcopy(original["configuration"])
+        configuration["services"]["hub"]["image"] = target["image"]
+        for name, volume in target["volumes"].items():
+            configuration["volumes"][name]["name"] = volume
+        if write_environment:
+            self.write_env(target, original)
         self.compose(
             "up",
             "-d",
@@ -412,7 +489,7 @@ class Deployment:
             "--force-recreate",
             "hub",
             timeout=90,
-            image=target["image"],
+            configuration=configuration,
         )
 
     def wait(self, target, *, timeout=150):
@@ -420,7 +497,9 @@ class Deployment:
         while time.monotonic() < deadline:
             info = self.container()
             require(
-                info["Image"] in target["image_ids"] and self._same_mounts(info, target),
+                info["Image"] in target["image_ids"]
+                and self._same_mounts(info, target)
+                and self._same_access(info, target["access"]),
                 "unexpected_candidate",
             )
             runtime = info["State"]
@@ -452,14 +531,18 @@ class Deployment:
             info = self.container()
         except UpdateError:
             info = None
-        if not (
+        if (
             info
             and info["Image"] in original["image_ids"]
             and self._same_mounts(info, original)
-            and self.healthy(info)
+            and self._same_access(info, original["access"])
         ):
-            self.stop()
-            self.start(original, original)
+            if not info["State"]["Running"]:
+                self.docker("start", info["Id"], timeout=60)
+            elif (info["State"].get("Health") or {}).get("Status") == "unhealthy":
+                self.docker("restart", "--time", "45", info["Id"], timeout=75)
         else:
-            self.write_env(original, original)
+            if info:
+                self.stop()
+            self.start(original, original, write_environment=False)
         self.wait(original)

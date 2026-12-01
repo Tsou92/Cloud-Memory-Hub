@@ -81,8 +81,11 @@ def write_bytes(path, data, *, mode=0o600, identity=None):
         temporary.unlink(missing_ok=True)
 
 
-def write_json(path, payload, *, mode=0o600):
-    write_bytes(path, json.dumps(payload).encode(), mode=mode)
+def write_json(path, payload, *, mode=0o600, limit=None):
+    body = json.dumps(payload).encode()
+    if limit is not None and len(body) > limit:
+        raise ValueError("invalid_update_state")
+    write_bytes(path, body, mode=mode)
 
 
 def remove(path):
