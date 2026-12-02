@@ -25,6 +25,8 @@ Cloud Memory Hub 主体运行在 NAS Docker。电脑只需为已有的 AI 应用
 
 页面的「已配对」表示设备身份已签发。安装结果会区分 MCP 已配置和项目自动化已配置；只有宿主加载钩子后才能自动收发。自动采集覆盖接入后的可见提示和最终回答。完整旧历史导入及其他宿主按各自适配验证；通用 MCP 仍可用 `session_briefs`、`session_markdown`、`handoff_save` 和 `handoff_load`。
 
+「设备与接入」中的「已收到会话」来自该来源在当前项目的可见会话回执。按「验证第一次接续」的提示发起新对话，到「历史原文」核对本轮，再在另一已打开的同项目对话确认下一轮用上了该信息。「确认已接续」记录本次页面检查中的用户确认。
+
 ## DeepSeek Harness 自动采集
 
 DSH 通过 MCP 连接时只能在模型主动调用工具时写入。要每轮自动采集和召回，再加装 [DSH 插件](../packages/dsh-plugin)，设计见 [ADR-0072](adr/0072-deepseek-harness-capture.md)：

@@ -12,6 +12,10 @@
 
 首期放出本地构建的 Apple Silicon Mac 安装包。已有 CLI 与发行容器继续作为其下层制品。安装后的钩子使用用户目录里的固定私有运行时，安装包解压目录可以移动。
 
+正式发行在 arm64 Mac 构建同一向导，将最终 ZIP 及其 SHA-256 文件随 GitHub Release 发布。发布器核对 ZIP 中的启动器、版本说明和随带源码，并把 ZIP 摘要写入 `release.json`。原 `SHA256SUMS` 的六个条目继续供 v0.1.18 的首装器和后台更新器使用。正式下载入口应指向已有附件的发行版。
+
+后台「设备与接入」沿用项目和设备授权。项目摘要可附带 `conversation_received`，仅表示该来源已有可见会话回执。没有证据时等待验证，旧版响应可以省略该字段。用户在另一个 Agent 的已有对话中验证接续后，可在当前页面确认结果。此确认留在本次检查，不写入设备、项目或用户记忆。
+
 ## 上游复用与验证
 
 固定上游 `b7d9f0e0f417eae30b192882f848b432484c20a6` 的 `memhub/apps/core/src/one_memory/onboarding.py` 管理导入状态，`memhub/packages/host-bridge/src/installer-cli.ts` 管理宿主配置。电脑角色选择、NAS SSH 预检与发行容器绑定由 Hub 的 [ADR-0070](0070-first-install.md) 脚本承担。沿用现有连接器、发行校验、Docker 所有权检查和 Pipe 配对，保留原有客户端／服务器契约。

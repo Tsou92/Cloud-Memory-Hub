@@ -124,10 +124,41 @@ jobs:
           python -m scripts.release_artifacts client --tag "$RELEASE_TAG" --commit "$SOURCE_COMMIT" --directory "$RUNNER_TEMP/mac-artifact" --unpack-to "$RUNNER_TEMP/client-final"
           python -I "$RUNNER_TEMP/client-final/cloud-memory-hub-client-$RELEASE_TAG-macos-arm64/install.py" --verify-only
           python -I "$RUNNER_TEMP/client-final/cloud-memory-hub-client-$RELEASE_TAG-macos-arm64/install.py" --target "$RUNNER_TEMP/client-installed"
+      - name: Build and launch the standalone first-install ZIP
+        run: |
+          python - <<'PY'
+          import os
+          from scripts.install_hub import DEFAULT_TAG, STABLE_TAG
+
+          tag = os.environ["RELEASE_TAG"]
+          if STABLE_TAG.fullmatch(tag) and DEFAULT_TAG != tag:
+              raise SystemExit("Update the setup download tag before releasing")
+          PY
+          SETUP_PYTHON=$(python -c 'from scripts.build_setup_package import RUNTIME_VERSION; print(RUNTIME_VERSION)')
+          uv python install "$SETUP_PYTHON" --install-dir "$RUNNER_TEMP/setup-python" --no-bin
+          mkdir "$RUNNER_TEMP/setup-artifact" "$RUNNER_TEMP/setup-home"
+          SETUP_ZIP="cloud-memory-hub-setup-$RELEASE_TAG-macos-arm64.zip"
+          python -m scripts.build_setup_package \
+            --runtime "$RUNNER_TEMP/setup-python/cpython-$SETUP_PYTHON-macos-aarch64-none" \
+            --output "$RUNNER_TEMP/build/$SETUP_ZIP"
+          cp "$RUNNER_TEMP/build/$SETUP_ZIP" "$RUNNER_TEMP/setup-artifact/"
+          python -m scripts.release_artifacts setup --tag "$RELEASE_TAG" --commit "$SOURCE_COMMIT" --directory "$RUNNER_TEMP/setup-artifact"
+          /usr/bin/ditto -x -k "$RUNNER_TEMP/setup-artifact/$SETUP_ZIP" "$RUNNER_TEMP/setup-final"
+          LAUNCHER="$RUNNER_TEMP/setup-final/Cloud Memory Hub Setup/Cloud Memory Hub.command"
+          /usr/bin/env -i HOME="$RUNNER_TEMP/setup-home" PATH="" "$LAUNCHER" --help |
+            grep -F -- --preflight
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: release-mac
           path: ${{ runner.temp }}/mac-artifact/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-setup
+          path: ${{ runner.temp }}/setup-artifact/
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

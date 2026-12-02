@@ -8,7 +8,7 @@
 ## 触发条件
 
 `.github/workflows/release.yml` 只允许手动 `workflow_dispatch`，不会因推送代码或标签自动发布。
-`publish` 默认关闭：流程执行完整检查和构建，保留 `verified-release` 七附件，暂不创建
+`publish` 默认关闭：流程执行完整检查和构建，保留 `verified-release` 九附件，暂不创建
 GitHub Release。首版 NAS 验收使用此模式，先验证最终将公开的同一批制品。
 先完成候选版本真实验收、更新产品版本、提交并准备已有标签；本流程不会创建、移动标签。
 运行时选择该标签作为 workflow ref，并在 `tag` 输入同一标签。
@@ -38,19 +38,27 @@ GitHub 要求手动工作流已存在于默认分支，标签指向的提交也�
 - macOS 15 arm64 使用原生 Python 3.12 和现有锁定构建器生成客户端包；
   对最终 tar 安全解压、核对清单、commit、平台和版本，再从最终包安装到全新私有目录。
   安装器执行依赖校验及 CLI 启动检查，不安装 launchd，也不修改日常 Agent 配置。
-- 汇总任务从固定提交执行 `git archive`，只收集上述两个已验证二进制包和公开许可证／来源信息。
+- macOS 同一任务用现有向导构建器打包固定 Python 3.12.13。在空 PATH 和独立 HOME 中从最终 ZIP
+  启动帮助命令，核对启动器、版本说明和随带源码。稳定版要求向导的默认部署标签与制品标签一致。
+  预发行的向导仍使用源码固定的正式部署标签。
+- 汇总任务从固定提交执行 `git archive`，收集上述已验证制品和公开许可证／来源信息。
 
-每次 release 恰好包含以下七个附件，`<tag>` 包含前导 `v`：
+每次 release 恰好包含以下九个附件，`<tag>` 包含前导 `v`：
 
 | 附件 | 内容 |
 | --- | --- |
 | `cloud-memory-hub-<tag>-source.tar.gz` | 固定提交的源码快照 |
 | `cloud-memory-hub-<tag>-linux-amd64.tar.gz` | 已通过 smoke 的 docker-save 镜像 |
 | `cloud-memory-hub-client-<tag>-macos-arm64.tar.gz` | 已对最终包执行全新安装的客户端 |
+| `cloud-memory-hub-setup-<tag>-macos-arm64.zip` | 含私有 Python 的 Apple Silicon Mac 首装向导 |
+| `cloud-memory-hub-setup-<tag>-macos-arm64.zip.sha256` | 首装 ZIP 的 SHA-256 |
 | `cloud-memory-hub-<tag>-provenance.tar.gz` | 产品／上游许可证、固定上游清单、补丁、锁文件及构建来源 |
 | `release.json` | tag、产品版本、源码 commit、平台、镜像 ID 与二进制摘要 |
 | `RELEASE_NOTES.md` | 安装说明、已声明平台与 CHANGELOG |
-| `SHA256SUMS` | 上述六个附件的 SHA-256 |
+| `SHA256SUMS` | 原有六个发行附件的 SHA-256 |
+
+首装 ZIP 摘要同时写入 `release.json`，发布前重新下载并校验。旧版安装器和更新器继续按原六条
+`SHA256SUMS` 验证部署所需文件，原有元数据版本与字段保持兼容。
 
 每个附件必须为普通文件且严格小于 2 GiB。上游 SBOM 仅覆盖复用来源，不能称为完整产品 SBOM。
 源码和 provenance 的 gzip 头不包含本机文件名或当前时间；不承诺第三方依赖和整套镜像逐字可重复构建。
@@ -78,10 +86,14 @@ manifest 使用相同的配置绑定检查。平台、源码 revision 和发行�
 按已有标签触发 `release.yml`，保持 `publish=false`。成功后，从该次运行下载
 `verified-release` 到新的空目录，核对 `release.json` 的 tag／commit 与本次运行一致，
 再校验 `SHA256SUMS`。NAS 导入其中的 Linux 镜像归档，使用同一镜像完成安装／升级验收；
-Mac 验收使用其中的最终客户端包。保留运行 ID、附件摘要、镜像配置摘要及实际验收结果。
+Mac 验收使用其中的最终首装 ZIP 和客户端包。保留运行 ID、附件摘要、镜像配置摘要及实际验收结果。
+
+在独立 NAS Compose 项目中，用上一个支持后台更新的正式版建立合成项目、会话和设备授权，再演练
+候选版接管和候选启动失败后的回退。记录健康请求中断时长，使用原设备凭证读回同一会话，
+并核对实例身份、版本及数据卷。实际 GitHub 发行附件的下载校验与切换结果需要分别记录。
 
 验收通过后，在该标签对应的干净源码 checkout 中调用既有发布器，`RELEASE_DIRECTORY`
-指向刚才下载并验收的原七附件目录：
+指向刚才下载并验收的原九附件目录：
 
 ```sh
 python -m scripts.release_artifacts verify --tag v0.1.2 --commit "$(git rev-parse HEAD)" --directory RELEASE_DIRECTORY
@@ -92,7 +104,8 @@ python -m scripts.release_artifacts publish --tag v0.1.2 --commit "$(git rev-par
 此时不要重新触发构建、重新打包或仅改文件名，否则制品已不再是 NAS 验收的原对象。
 工作流显式选择 `publish=true` 会在构建后自动公开，因此不用于上述需要先做 NAS 验收的路径。
 
-下载到独立目录后，可运行 `shasum -a 256 -c SHA256SUMS` 校验六个附件。
+下载到独立目录后，可运行 `shasum -a 256 -c SHA256SUMS` 校验原六个附件，
+并用 ZIP 同名的 `.sha256` 文件单独校验首装向导。
 镜像使用 `gzip -dc cloud-memory-hub-<tag>-linux-amd64.tar.gz | docker load` 导入，
 再将 Compose `.env` 的 `CMH_IMAGE` 设置为 `cloud-memory-hub:<tag>`。
 部署入口见源码 README；客户端见 [安装文档](client-installation.md)，
@@ -104,7 +117,7 @@ python -m scripts.release_artifacts publish --tag v0.1.2 --commit "$(git rev-par
 工作流与 publish 任务各自按标签串行，不取消正在进行的同标签任务。
 publish 使用可见草稿的完整分页列表确认远端没有同名 release；只有成功遍历完的列表
 才能判定不存在，404、网络、鉴权和限流错误均中止。不会用只查已发布版本的 by-tag 接口查询草稿。
-创建草稿后固定其 release ID，再上传明确的七个附件。完整分页检查远端附件集合、大小和状态后，
+创建草稿后固定其 release ID，再上传明确的九个附件。完整分页检查远端附件集合、大小和状态后，
 下载到新的空目录，重新验证全部摘要与元数据，最后才将草稿改为公开。
 额外、缺失、重名、损坏附件和标签移动均拒绝发布。
 

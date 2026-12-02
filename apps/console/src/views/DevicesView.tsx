@@ -14,11 +14,12 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  getHubSummary,
+  getAllHubSources,
   type HubProject,
 } from "../api/hub-api";
 import {
   type Agent,
+  agentSharing,
   agents,
   createInvitation,
   type Invitation,
@@ -71,6 +72,43 @@ function formatUploadStatus(seconds: number | null | undefined): string {
   return `最近上传：${formatFullTimestamp(seconds)}`;
 }
 
+function FirstConversationCheck({ received }: { received: boolean }) {
+  const [confirmed, setConfirmed] = useState(false);
+  return (
+    <section className="cmh-callout" aria-label="验证第一次接续">
+      <div className="cmh-callout__body">
+        <strong>验证第一次接续</strong>
+        <p>
+          在已接入的项目里，正常聊一轮包含独特测试信息的对话。在这里刷新，
+          并到「历史原文」核对这条新会话。
+        </p>
+        <p>
+          在另一个已接入同项目的 Agent 会话中继续原任务，确认下一轮能用上那条信息。
+        </p>
+        <div className="cmh-inline-actions">
+          {received && confirmed ? (
+            <Badge tone="emerald">接续已由你确认（本次检查）</Badge>
+          ) : (
+            <>
+              <Badge tone={received ? "emerald" : "neutral"}>
+                {received ? "Hub 已收到会话，等待确认接续" : "等待核验会话"}
+              </Badge>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!received}
+                onClick={() => setConfirmed(true)}
+              >
+                确认已接续
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export function DevicesView({
   instance,
   project,
@@ -86,9 +124,13 @@ export function DevicesView({
 
   const [devices, setDevices] = useState<PairDevice[]>([]);
   const [sources, setSources] = useState<PairSource[]>([]);
-  const [acceptedAt, setAcceptedAt] = useState<Record<string, number | null>>(
-    {},
-  );
+  const uploadKey = `${instance}:${scope}`;
+  const [uploads, setUploads] = useState<{
+    key: string;
+    times: Record<string, number | null>;
+    conversations: Set<string>;
+  } | null>(null);
+  const currentUploads = uploads?.key === uploadKey ? uploads : null;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -119,11 +161,13 @@ export function DevicesView({
       setSources(nextSrcs);
 
       if (scope && !isGlobal) {
-        void getHubSummary(instance, scope, 0, ctrl.signal).then(
-          (summary) => {
+        void getAllHubSources(instance, scope, ctrl.signal).then(
+          (rows) => {
             if (ctrl.signal.aborted) return;
             const times: Record<string, number | null> = {};
-            for (const row of summary.sources) {
+            const conversations = new Set<string>();
+            for (const row of rows) {
+              if (row.conversation_received) conversations.add(row.source_id);
               const stamp = row.last_accepted_at ?? null;
               if (stamp === null) {
                 if (times[row.device_id] === undefined)
@@ -135,10 +179,10 @@ export function DevicesView({
                 times[row.device_id] = stamp;
               }
             }
-            setAcceptedAt(times);
+            setUploads({ key: uploadKey, times, conversations });
           },
           () => {
-            if (!ctrl.signal.aborted) setAcceptedAt({});
+            if (!ctrl.signal.aborted) setUploads(null);
           },
         );
       }
@@ -147,7 +191,7 @@ export function DevicesView({
     } finally {
       if (!ctrl.signal.aborted) setLoading(false);
     }
-  }, [instance, scope, isGlobal]);
+  }, [instance, scope, isGlobal, uploadKey]);
 
   useEffect(() => {
     void refreshLists();
@@ -328,7 +372,7 @@ export function DevicesView({
                         <h3>{dev.display_name}</h3>
                         <span className="cmh-mono">
                           {hasValidProject
-                            ? formatUploadStatus(acceptedAt[dev.device_id])
+                            ? formatUploadStatus(currentUploads?.times[dev.device_id])
                             : `创建于 ${formatFullTimestamp(dev.created_at)}`}
                         </span>
                       </div>
@@ -358,6 +402,9 @@ export function DevicesView({
                               <Bot size={15} />
                               <strong>{src.display_name}</strong>
                               <code className="cmh-mono">{src.adapter_id}</code>
+                              {currentUploads?.conversations.has(src.source_id) ? (
+                                <Badge tone="emerald">已收到会话</Badge>
+                              ) : null}
                             </div>
                             <Button
                               variant="ghost"
@@ -401,6 +448,18 @@ export function DevicesView({
           </details>
         ) : null}
       </section>
+
+      {hasValidProject && projectDevices.length ? (
+        <FirstConversationCheck
+          key={uploadKey}
+          received={sources.some(
+            (source) =>
+              source.scope_id === scope &&
+              source.status === "active" &&
+              currentUploads?.conversations.has(source.source_id),
+          )}
+        />
+      ) : null}
 
       {/* Collapsible Advanced Manual JSON Pairing */}
       {hasValidProject && project ? (
@@ -677,6 +736,7 @@ function ConnectAgentModal({
               </button>
             ))}
           </div>
+          <p className="cmh-muted">{agentSharing[agent]}</p>
         </div>
 
         {!progress ? (
@@ -739,7 +799,7 @@ function ConnectAgentModal({
               <div>
                 <strong>
                   {status?.state === "claimed"
-                    ? "配对成功！设备凭证已签发。"
+                    ? "已配对。设备凭证已签发。"
                     : status?.state === "expired"
                       ? "该一次性连接链接已过期。"
                       : status?.state === "cancelled"
@@ -755,7 +815,7 @@ function ConnectAgentModal({
                 ) : null}
                 {status?.state === "claimed" ? (
                   <p>
-                    请按安装输出重新加载 Agent 的 MCP 或打开专用共享目录开始对话。
+                    请按安装提示加载 Agent 配置，再回到「设备与接入」验证第一次接续。
                   </p>
                 ) : null}
               </div>

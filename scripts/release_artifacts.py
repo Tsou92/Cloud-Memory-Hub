@@ -19,8 +19,10 @@ import tarfile
 import tempfile
 import time
 import tomllib
+import zipfile
 from pathlib import Path, PurePosixPath
 
+from scripts import build_setup_package
 from scripts.check_repository import REPOSITORY
 from scripts.client_distribution.install import digest
 from scripts.client_distribution.install import verify as verify_client
@@ -85,6 +87,7 @@ def names(identity):
         "source": f"cloud-memory-hub-{tag}-source.tar.gz",
         "image": f"cloud-memory-hub-{tag}-linux-amd64.tar.gz",
         "client": f"cloud-memory-hub-client-{tag}-macos-arm64.tar.gz",
+        "setup": f"cloud-memory-hub-setup-{tag}-macos-arm64.zip",
         "provenance": f"cloud-memory-hub-{tag}-provenance.tar.gz",
     }
 
@@ -320,6 +323,38 @@ def client_receipt(directory, target, identity):
     return receipt
 
 
+def setup_receipt(root, directory, identity):
+    package = build_setup_package
+    path = directory / names(identity)["setup"]
+    record = file_record(path)
+    files = {relative: (root / relative).read_bytes() for relative in package.INCLUDED}
+    files[package.LAUNCHER_NAME] = package.LAUNCHER.encode("utf-8")
+    files[package.README_NAME] = package.setup_readme(identity["tag"]).encode("utf-8")
+    # ditto records the UTF-8 README name without necessarily setting the ZIP flag.
+    with zipfile.ZipFile(path, metadata_encoding="utf-8") as archive:
+        members = archive.namelist()
+        for relative, content in files.items():
+            member = f"{package.BUNDLE_NAME}/{relative}"
+            require(members.count(member) == 1, "release_setup_member_invalid")
+            info = archive.getinfo(member)
+            require(
+                info.file_size == len(content)
+                and stat.S_ISREG(info.external_attr >> 16)
+                and archive.read(info) == content,
+                "release_setup_source_mismatch",
+            )
+            if relative == package.LAUNCHER_NAME:
+                require(info.external_attr >> 16 & stat.S_IXUSR, "release_setup_not_executable")
+    receipt = {
+        **identity,
+        "artifact": record,
+        "platform": "macos/arm64",
+        "python": package.RUNTIME_VERSION,
+    }
+    write_json(directory / "setup-receipt.json", receipt)
+    return receipt
+
+
 def source_archive(root, output, identity):
     with (
         output.open("xb") as raw,
@@ -379,14 +414,20 @@ def verify_receipt(directory, kind, identity):
 def assemble(root, inputs, output, identity):
     image = verify_receipt(inputs / "release-linux", "image", identity)
     client = verify_receipt(inputs / "release-mac", "client", identity)
+    setup = verify_receipt(inputs / "release-setup", "setup", identity)
     require(not output.exists() and not output.is_symlink(), "release_output_exists")
     output.mkdir(mode=0o700, parents=True)
     filenames = names(identity)
-    for kind, directory in (("image", "release-linux"), ("client", "release-mac")):
+    for kind, directory in (
+        ("image", "release-linux"),
+        ("client", "release-mac"),
+        ("setup", "release-setup"),
+    ):
         shutil.copyfile(inputs / directory / filenames[kind], output / filenames[kind])
     source_archive(root, output / filenames["source"], identity)
     write_json(
-        output / "release.json", {"schema_version": 1, **identity, "image": image, "client": client}
+        output / "release.json",
+        {"schema_version": 1, **identity, "image": image, "client": client, "setup": setup},
     )
     with tempfile.TemporaryDirectory(prefix="cmh-release-provenance-") as temporary:
         package = unpack_client(output / filenames["client"], Path(temporary) / "client", identity)
@@ -412,12 +453,21 @@ def assemble(root, inputs, output, identity):
         "本次制品：NAS Linux amd64、Mac arm64 / Python 3.12。先核对 SHA256SUMS。\n\n"
         "镜像使用 `gzip -dc <linux-amd64.tar.gz> | docker load` 导入；在 Compose 的 .env 中将 "
         f"CMH_IMAGE 设置为 `{image['image_ref']}`。Mac 包解压后按包内 README 安装。\n\n"
+        f"Apple Silicon Mac 首次部署下载 `{filenames['setup']}`。"
+        "使用同名 `.sha256` 文件核对后解压，打开 `Cloud Memory Hub.command` "
+        "选择本机 Docker 或 NAS。\n\n"
         "安装、升级与备份恢复请阅读源码包中的 README.md、docs/client-installation.md "
         "和 docs/backup-and-recovery.md。许可证与依赖来源见 provenance 包；其中上游 SBOM "
         "只代表复用来源，不能当作完整产品 SBOM。\n\n" + (root / "CHANGELOG.md").read_text()
     )
     (output / "RELEASE_NOTES.md").write_text(notes)
-    records = [file_record(path) for path in sorted(output.iterdir())]
+    # v0.1.18's updater requires exactly the six original checksum entries.
+    # The setup digest is bound by release.json in that same list.
+    setup_file = filenames["setup"]
+    records = [file_record(path) for path in sorted(output.iterdir()) if path.name != setup_file]
+    (output / (setup_file + ".sha256")).write_text(
+        f"{setup['artifact']['sha256']}  {setup_file}\n", encoding="ascii"
+    )
     (output / "SHA256SUMS").write_text(
         "".join(f"{r['sha256']}  {r['filename']}\n" for r in records)
     )
@@ -425,7 +475,11 @@ def assemble(root, inputs, output, identity):
 
 
 def verify_bundle(directory, identity):
-    expected = {*names(identity).values(), "release.json", "RELEASE_NOTES.md"}
+    filenames = names(identity)
+    setup_file = filenames["setup"]
+    setup_checksum = setup_file + ".sha256"
+    legacy_checked = {*filenames.values(), "release.json", "RELEASE_NOTES.md"} - {setup_file}
+    expected = legacy_checked | {setup_file, setup_checksum}
     require(
         {path.name for path in directory.iterdir()} == expected | {"SHA256SUMS"},
         "release_assets_mismatch",
@@ -436,10 +490,16 @@ def verify_bundle(directory, identity):
         match = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9_.-]+)", line)
         require(match is not None and match[2] not in entries, "release_checksums_invalid")
         entries[match[2]] = match[1]
-    require(set(entries) == expected, "release_checksums_invalid")
+    require(set(entries) == legacy_checked, "release_checksums_invalid")
     require(
-        all(entries[name] == records[name]["sha256"] for name in expected),
+        all(entries[name] == records[name]["sha256"] for name in legacy_checked),
         "release_checksum_mismatch",
+    )
+    setup_line = f"{records[setup_file]['sha256']}  {setup_file}\n".encode("ascii")
+    require(
+        records[setup_checksum]["bytes"] == len(setup_line)
+        and (directory / setup_checksum).read_bytes() == setup_line,
+        "release_setup_checksum_mismatch",
     )
     metadata = read_json(directory / "release.json")
     require(
@@ -447,11 +507,12 @@ def verify_bundle(directory, identity):
         and all(metadata.get(k) == v for k, v in identity.items()),
         "release_bundle_identity_mismatch",
     )
-    for kind in ("image", "client"):
-        receipt = metadata[kind]
+    for kind in ("image", "client", "setup"):
+        receipt = metadata.get(kind)
         require(
-            all(receipt.get(k) == v for k, v in identity.items())
-            and receipt.get("artifact") == records[names(identity)[kind]],
+            isinstance(receipt, dict)
+            and all(receipt.get(k) == v for k, v in identity.items())
+            and receipt.get("artifact") == records[filenames[kind]],
             "release_receipt_checksum_mismatch",
         )
     return records
@@ -639,7 +700,7 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "command", choices=["validate", "image", "client", "assemble", "verify", "publish"]
+        "command", choices=["validate", "image", "client", "setup", "assemble", "verify", "publish"]
     )
     parser.add_argument("--tag", required=True)
     parser.add_argument("--commit", required=True)
@@ -663,6 +724,8 @@ def main():
             result = image_receipt(args.directory, identity, read_json(args.inspect))
         elif args.command == "client":
             result = client_receipt(args.directory, args.unpack_to, identity)
+        elif args.command == "setup":
+            result = setup_receipt(REPOSITORY, args.directory, identity)
         elif args.command == "assemble":
             result = assemble(REPOSITORY, args.directory, args.output, identity)
         elif args.command == "verify":

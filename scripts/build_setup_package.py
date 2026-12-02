@@ -13,6 +13,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_VERSION = "3.12.13"
+BUNDLE_NAME = "Cloud Memory Hub Setup"
+LAUNCHER_NAME = "Cloud Memory Hub.command"
+README_NAME = "开始使用.txt"
 INCLUDED = (
     "LICENSE",
     "NOTICE",
@@ -36,6 +39,13 @@ exec "$cmh_dir/runtime/bin/python3.12" -I -B "$cmh_dir/scripts/setup_wizard.py" 
 """
 
 
+def setup_readme(tag):
+    return (
+        f"打开 {LAUNCHER_NAME}，选择本机 Docker 或 NAS 进行首次部署。\n"
+        f"安装向导版本：{tag}。安装时下载固定的 GitHub 正式发行制品。\n"
+    )
+
+
 def build(runtime, output):
     if sys.platform != "darwin" or platform.machine() != "arm64":
         raise ValueError("此安装包需要在 Apple Silicon Mac 上构建。")
@@ -57,7 +67,7 @@ def build(runtime, output):
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".setup-package-", dir=output.parent) as temporary:
         stage = Path(temporary)
-        bundle = stage / "Cloud Memory Hub Setup"
+        bundle = stage / BUNDLE_NAME
         bundle.mkdir()
         for relative in INCLUDED:
             target = bundle / relative
@@ -73,14 +83,10 @@ def build(runtime, output):
         # embedded pip module and ensurepip wheels remain usable through Python.
         for path in (bundle / "runtime/bin").glob("pip*"):
             path.unlink()
-        launcher = bundle / "Cloud Memory Hub.command"
+        launcher = bundle / LAUNCHER_NAME
         launcher.write_text(LAUNCHER, encoding="utf-8")
         launcher.chmod(0o755)
-        (bundle / "开始使用.txt").write_text(
-            "打开 Cloud Memory Hub.command，选择本机 Docker 或 NAS 进行首次部署。\n"
-            f"此预览安装包使用 Cloud Memory Hub {tag} 发行制品。\n",
-            encoding="utf-8",
-        )
+        (bundle / README_NAME).write_text(setup_readme(tag), encoding="utf-8")
         artifact = stage / output.name
         subprocess.run(
             ["/usr/bin/ditto", "-c", "-k", "--norsrc", "--keepParent", str(bundle), str(artifact)],

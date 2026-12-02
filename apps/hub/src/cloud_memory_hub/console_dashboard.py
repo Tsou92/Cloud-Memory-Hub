@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from collections import deque
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 
@@ -56,7 +57,7 @@ def _connections(db, scope_id):
 def _receipt_cursor(db, scope_id, instance_id):
     # SQLite projects classification only; payload text never leaves the database.
     return db.execute(
-        "SELECT device_id,event_id,receipt_id,request_id,CASE "
+        "SELECT device_id,source_id,event_id,receipt_id,request_id,CASE "
         "WHEN NOT json_valid(payload_json) THEN NULL "
         "WHEN json_extract(payload_json,'$.scope_id') IS NOT scope_id "
         "OR json_extract(payload_json,'$.instance_id') IS NOT ? "
@@ -90,37 +91,33 @@ def _queue_times(queue, rows, deadline):
     return {row["idempotency_key"]: (row["job_id"], row["created_at"]) for row in records}
 
 
-def last_accepted_times(console, scope_id, *, deadline=None):
-    """Most recent accepted upload per device in this scope.
-
-    Derived from receipts plus the write queue's acceptance time, the same
-    pair the dashboard trend already trusts. It is deliberately "last accepted
-    upload", not "online": no heartbeat is written, so a device that is
-    running but idle is indistinguishable from one that is off. Callers must
-    label it that way rather than inventing a presence state.
-    """
+def accepted_uploads(console, scope_id, *, deadline=None):
+    """Return last upload times by device and sources with visible conversation receipts."""
     deadline = deadline or monotonic() + _READ_SECONDS
     latest = {}
     by_device = {}
+    conversations = set()
     try:
         with console.ingest._database() as db:
-            cursor = db.execute(
-                "SELECT device_id,receipt_id,request_id FROM cmh_event_receipts "
-                "WHERE scope_id=? ORDER BY rowid",
-                (scope_id,),
-            )
+            cursor = _receipt_cursor(db, scope_id, console.access.instance_id)
             while batch := cursor.fetchmany(_BATCH_SIZE):
                 if monotonic() > deadline:
-                    return latest
+                    return latest, conversations
                 hidden = console.reads.suppressed(scope_id)
                 for row in batch:
                     if "cmhe:" + row["receipt_id"] in hidden:
                         continue
-                    by_device.setdefault(row["device_id"], []).append(dict(row))
+                    if row["record_type"] == "conversation":
+                        conversations.add(row["source_id"])
+                    rows = by_device.get(row["device_id"])
+                    if rows is None:
+                        rows = by_device[row["device_id"]] = deque(maxlen=_BATCH_SIZE)
+                    rows.append(row)
     except (sqlite3.Error, OSError, AttributeError, AccessError):
-        return latest
+        return latest, conversations
     for device_id, rows in by_device.items():
-        rows = rows[-_BATCH_SIZE:]
+        if monotonic() > deadline:
+            break
         try:
             times = _queue_times(console.ingest._queue(), rows, deadline)
         except (sqlite3.Error, OSError, AttributeError, AccessError):
@@ -138,7 +135,7 @@ def last_accepted_times(console, scope_id, *, deadline=None):
             stamp = int(created.timestamp())
             if stamp > latest.get(device_id, 0):
                 latest[device_id] = stamp
-    return latest
+    return latest, conversations
 
 
 def dashboard(console, scope_id, privacy, *, now=None):
