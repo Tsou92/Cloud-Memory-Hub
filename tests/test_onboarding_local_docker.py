@@ -5,8 +5,10 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import socket
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -97,7 +99,7 @@ class LocalInstallTests(unittest.TestCase):
         self.archive = self.assets / archive
         self.image = self.assets / image
         self.write_image()
-        self.write_compose(b"services:\n  hub:\n    image: ${CMH_IMAGE}\n")
+        self.write_source_archive(b"services:\n  hub:\n    image: ${CMH_IMAGE}\n")
         self.args = SimpleNamespace(
             tag=TAG, compose_project=PROJECT, port=18880, assets_dir=self.assets
         )
@@ -108,11 +110,12 @@ class LocalInstallTests(unittest.TestCase):
             "image": {"image_id": IMAGE, "config_digest": CONFIG},
         }
 
-    def write_compose(self, compose):
+    def write_source_archive(self, compose):
         with tarfile.open(self.archive, "w:gz") as stream:
             item = tarfile.TarInfo(f"cloud-memory-hub-{TAG}/compose.yaml")
             item.size = len(compose)
             stream.addfile(item, io.BytesIO(compose))
+            stream.add(local.__file__, f"cloud-memory-hub-{TAG}/scripts/install_local_docker.py")
 
     def write_image(self, *, config=None, stored_digest=None):
         documents = {}
@@ -180,7 +183,7 @@ class LocalInstallTests(unittest.TestCase):
         self.assertFalse(any("setup" in command for command in commands))
 
     def test_local_deploy_enables_updater_from_verified_compose(self):
-        self.write_compose(
+        self.write_source_archive(
             b"services:\n  hub:\n    image: ${CMH_IMAGE}\n  updater:\n    image: ${CMH_IMAGE}\n"
         )
         self.deployment()
@@ -252,6 +255,124 @@ class LocalInstallTests(unittest.TestCase):
                 self.write_image(config=config, stored_digest=digest)
                 with self.assertRaisesRegex(local.LocalInstallError, "local_image_archive_invalid"):
                     local._platform_manifest_id(self.image, TAG, CONFIG)
+
+    @unittest.skipUnless(
+        sys.platform == "linux"
+        and os.uname().machine == "x86_64"
+        and all(shutil.which(name) for name in ("bash", "sha256sum", "flock")),
+        "requires the Linux amd64 NAS shell",
+    )
+    def test_nas_verifies_containerd_manifest_without_replacing_a_cached_image(self):
+        manifest = self.write_image(config=CONFIG)
+        receipt = self.assets / "release.json"
+        receipt.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "tag": TAG,
+                    "version": TAG[1:],
+                    "commit": COMMIT,
+                    "image": {
+                        **self.receipt["image"],
+                        "commit": COMMIT,
+                        "tag": TAG,
+                        "platform": "linux/amd64",
+                        "image_ref": f"cloud-memory-hub:{TAG}",
+                        "artifact": {"filename": self.image.name},
+                    },
+                }
+            )
+        )
+        files = (receipt, self.archive, self.image)
+        sums = self.assets / "SHA256SUMS"
+        sums.write_text(
+            "".join(
+                f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n" for path in files
+            )
+        )
+        for path in (*files, sums):
+            path.chmod(0o600)
+        self.assets.chmod(0o700)
+        bin_dir = self.home / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "curl").symlink_to(shutil.which("true"))
+        docker = bin_dir / "docker"
+        docker.write_text(
+            """#!/bin/sh
+[ "$1:$2" = --context:default ] || exit 2
+shift 2
+case "$1:${2:-}" in
+    info:|compose:version|ps:*|volume:ls|network:ls) exit 0 ;;
+    image:ls) printf '%s\n' "$CMH_TEST_IMAGE" ;;
+    image:inspect) printf '%s linux/amd64 %s\n' "$CMH_TEST_IMAGE" "$CMH_TEST_COMMIT" ;;
+    image:load) touch "$CMH_TEST_LOAD"; exit 2 ;;
+    container:inspect) printf 'healthy\n' ;;
+    compose:--project-directory)
+        while [ "$#" -gt 0 ] && [ "$1" != -p ]; do shift; done
+        [ "$#" -ge 3 ] || exit 2
+        shift 2
+        case "$1" in
+            config|run|up) exit 0 ;;
+            ps) printf 'fixture-hub\n' ;;
+            *) exit 2 ;;
+        esac
+        ;;
+    *) exit 2 ;;
+esac
+"""
+        )
+        docker.chmod(0o700)
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = str(listener.getsockname()[1])
+        script = Path(local.__file__).with_name("install_nas.sh")
+        origin = "https://hub.example.invalid"
+        load_marker = self.home / "image-load"
+        for kind, image_id in (
+            ("manifest", manifest),
+            ("foreign", "sha256:" + "f" * 64),
+            ("classic", CONFIG),
+        ):
+            with self.subTest(kind=kind):
+                if kind == "classic":
+                    self.image.unlink()
+                directory = self.home / kind
+                result = subprocess.run(
+                    [
+                        "bash",
+                        str(script),
+                        TAG,
+                        str(directory),
+                        "fixture",
+                        port,
+                        origin,
+                        "8443",
+                        "",
+                        str(self.assets),
+                    ],
+                    env={
+                        **os.environ,
+                        "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+                        "CMH_TEST_IMAGE": image_id,
+                        "CMH_TEST_COMMIT": COMMIT,
+                        "CMH_TEST_LOAD": str(load_marker),
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=10,
+                )
+                if kind == "foreign":
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("同名镜像与官方发行不符", result.stderr)
+                    self.assertFalse((directory / "compose.yaml").exists())
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(
+                        result.stdout.strip(),
+                        f"CMH_NAS_READY\t{origin}\t{directory}\tfixture\tdocker",
+                    )
+                self.assertFalse(load_marker.exists())
 
     def test_local_admin_pipe_accepts_only_owned_loopback_container(self):
         self.deployment()
