@@ -5,13 +5,16 @@ import hashlib
 import io
 import json
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
+from scripts import build_setup_package, install_release_fetch
 from scripts import release_artifacts as release
 from scripts.client_distribution.install import inventory
 
@@ -30,6 +33,11 @@ class ReleaseFixture(unittest.TestCase):
         )
         for name in ("LICENSE", "NOTICE"):
             (self.source / name).write_text("Synthetic public fixture\n")
+        for name in build_setup_package.INCLUDED:
+            path = self.source / name
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("Synthetic fixture: " + name)
         (self.source / "CHANGELOG.md").write_text(
             f"## 未发布\n\n- Synthetic work in progress\n\n"
             f"## {self.release_version}\n\n- Synthetic fixture\n"
@@ -205,6 +213,22 @@ class ReleaseFixture(unittest.TestCase):
         ]
         return inspection, entries, config["digest"]
 
+    def setup_archive(self, directory, *, tag=None, executable=True):
+        directory.mkdir(parents=True)
+        package = build_setup_package
+        path = directory / release.names(self.identity)["setup"]
+        with zipfile.ZipFile(path, "w") as archive:
+            for name in package.INCLUDED:
+                archive.write(self.source / name, f"{package.BUNDLE_NAME}/{name}")
+            readme = self.root / "开始使用.txt"
+            readme.write_text(package.setup_readme(tag or self.identity["tag"]))
+            archive.write(readme, f"{package.BUNDLE_NAME}/{package.README_NAME}")
+            launcher = zipfile.ZipInfo(f"{package.BUNDLE_NAME}/{package.LAUNCHER_NAME}")
+            launcher.create_system = 3
+            launcher.external_attr = (stat.S_IFREG | (0o755 if executable else 0o644)) << 16
+            archive.writestr(launcher, package.LAUNCHER)
+        return path
+
     def bundle(self):
         inputs = self.root / "inputs"
         image = inputs / "release-linux"
@@ -213,6 +237,9 @@ class ReleaseFixture(unittest.TestCase):
         client = inputs / "release-mac"
         self.client(client)
         release.client_receipt(client, self.root / "verified-client", self.identity)
+        setup = inputs / "release-setup"
+        self.setup_archive(setup)
+        release.setup_receipt(self.source, setup, self.identity)
         output = self.root / "release"
         release.assemble(self.source, inputs, output, self.identity)
         return output
@@ -476,11 +503,18 @@ class ArtifactTests(ReleaseFixture):
         with self.assertRaisesRegex(ValueError, "checksum_mismatch"):
             release.unpack_client(path, self.root / "unsafe-stage", self.identity)
 
-    def test_bundle_binds_source_binaries_licenses_and_six_checksums(self):
+    def test_bundle_binds_source_binaries_licenses_and_setup_checksum(self):
         output = self.bundle()
         records = release.verify_bundle(output, self.identity)
-        self.assertEqual(len(records), 7)
+        self.assertEqual(len(records), 9)
         self.assertEqual(len((output / "SHA256SUMS").read_text().splitlines()), 6)
+        setup = release.names(self.identity)["setup"]
+        metadata = release.read_json(output / "release.json")
+        self.assertEqual(metadata["setup"]["artifact"], records[setup])
+        checksum = output / (setup + ".sha256")
+        checksum.write_text("0" * 64 + f"  {setup}\n")
+        with self.assertRaisesRegex(release.ReleaseError, "setup_checksum_mismatch"):
+            release.verify_bundle(output, self.identity)
         with tarfile.open(output / release.names(self.identity)["source"], "r:gz") as archive:
             self.assertIn("cloud-memory-hub-v1.2.3rc1/LICENSE", archive.getnames())
         with tarfile.open(output / release.names(self.identity)["provenance"], "r:gz") as archive:
@@ -494,6 +528,16 @@ class ArtifactTests(ReleaseFixture):
         self.assertEqual(first.read_bytes(), second.read_bytes())
         with gzip.open(first) as stream:
             self.assertTrue(stream.read())
+
+    def test_setup_rejects_wrong_version_and_non_executable_launcher(self):
+        wrong_version = self.root / "wrong-version"
+        self.setup_archive(wrong_version, tag="v9.9.9")
+        with self.assertRaisesRegex(release.ReleaseError, "setup_source_mismatch"):
+            release.setup_receipt(self.source, wrong_version, self.identity)
+        non_executable = self.root / "non-executable"
+        self.setup_archive(non_executable, executable=False)
+        with self.assertRaisesRegex(release.ReleaseError, "setup_not_executable"):
+            release.setup_receipt(self.source, non_executable, self.identity)
 
     def test_bundle_rejects_tamper_extra_missing_and_duplicate_checksum(self):
         output = self.bundle()
@@ -526,6 +570,21 @@ class ArtifactTests(ReleaseFixture):
         linked.symlink_to(path)
         with self.assertRaisesRegex(release.ReleaseError, "not_regular"):
             release.file_record(linked)
+
+
+class StableInstallationCompatibilityTests(ReleaseFixture):
+    release_version = "1.2.3"
+
+    def test_existing_install_and_update_fetcher_accepts_bundle_with_setup_zip(self):
+        output = self.bundle()
+        setup = release.names(self.identity)["setup"]
+        staged = self.root / "staged"
+        staged.mkdir()
+        for filename in install_release_fetch.release_files(self.identity["tag"]):
+            shutil.copyfile(output / filename, staged / filename)
+        result = install_release_fetch.validate_release(self.identity["tag"], staged)
+        self.assertEqual(result["setup"]["artifact"]["filename"], setup)
+        self.assertEqual(result["tag"], self.identity["tag"])
 
 
 class PublicationTests(ReleaseFixture):
@@ -609,7 +668,7 @@ class PublicationTests(ReleaseFixture):
         self.draft["target_commitish"] = "main"
         result = self.publish()
         self.assertEqual(result["state"], "published")
-        self.assertEqual(result["asset_count"], 7)
+        self.assertEqual(result["asset_count"], 9)
         self.assertEqual(
             [args[2] for args in self.commands], ["create", "upload", "download", "edit"]
         )

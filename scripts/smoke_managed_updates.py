@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import time
 import uuid
+from operator import itemgetter
 from pathlib import Path
 from urllib.request import ProxyHandler, build_opener
 
@@ -213,7 +214,11 @@ print(hashlib.sha256(credential).hexdigest())
                 raise RuntimeError(f"The candidate failed in the wrong stage: {result}")
             readiness()
             restored = container()
-            assert restored["Image"] == before["Image"] and restored["Mounts"] == before["Mounts"]
+            assert restored["Image"] == before["Image"], "Rollback changed the image"
+            destination = itemgetter("Destination")
+            assert sorted(restored["Mounts"], key=destination) == sorted(
+                before["Mounts"], key=destination
+            ), "Rollback changed the mount configuration"
             assert env.read_text() == original_env and identity() == credentials
             assert (
                 execute("hub", f"from pathlib import Path; print(Path({MARKER!r}).read_text())")

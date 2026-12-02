@@ -29,6 +29,8 @@ export interface HubSource {
   device_status: string;
   /** Unix seconds of the last accepted upload; absent when it cannot be proven. */
   last_accepted_at?: number | null;
+  /** True when Hub has a visible conversation receipt for this source. */
+  conversation_received?: boolean;
 }
 
 export interface HubSummary {
@@ -249,6 +251,11 @@ export async function getHubSummary(
       row.last_accepted_at !== undefined &&
       row.last_accepted_at !== null &&
       !Number.isSafeInteger(row.last_accepted_at)
+    )
+      invalid();
+    if (
+      row.conversation_received !== undefined &&
+      typeof row.conversation_received !== "boolean"
     )
       invalid();
   }

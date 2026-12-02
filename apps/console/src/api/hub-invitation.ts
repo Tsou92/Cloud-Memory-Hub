@@ -12,6 +12,15 @@ export const agents = {
 
 export type Agent = keyof typeof agents;
 
+export const agentSharing = {
+  claude: "Apple Silicon Mac 上加载项目钩子后，可自动采集会话和在下一轮召回。",
+  codex: "Apple Silicon Mac 上信任项目钩子后，可自动采集会话和在下一轮召回。",
+  antigravity: "Apple Silicon Mac 的 Antigravity 线程加载项目钩子后，可自动采集会话和在下一轮召回。",
+  opencode: "可按需调用 MCP 读写和保存任务交接。",
+  hermes: "可按需调用 MCP 读写和保存任务交接。",
+  generic: "可按需调用 MCP 读写和保存任务交接。自动化取决于宿主支持和已启用的配置。",
+} satisfies Record<Agent, string>;
+
 export interface Invitation {
   pairing_id: string;
   invitation_secret: string;

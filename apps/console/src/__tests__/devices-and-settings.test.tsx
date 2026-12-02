@@ -26,6 +26,7 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
 
   it("displays connected devices directly and generates a 10-minute pairing link in a modal", async () => {
     window.history.replaceState({}, "", "/?view=devices");
+    let conversationReceived = false;
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
@@ -93,6 +94,7 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
               device_display_name: "办公室 Mac mini",
               device_status: "active",
               last_accepted_at: null,
+              conversation_received: conversationReceived,
             },
           ],
           sources_total: 1,
@@ -130,6 +132,25 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
       await screen.findByRole("heading", { level: 3, name: "办公室 Mac mini" }),
     ).toBeTruthy();
     expect(await screen.findByText("最近上传：尚无记录")).toBeTruthy();
+    expect(screen.getByText("等待核验会话")).toBeTruthy();
+    const confirmReadback = screen.getByRole<HTMLButtonElement>("button", {
+      name: "确认已接续",
+    });
+    expect(confirmReadback.disabled).toBe(true);
+    conversationReceived = true;
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    expect(await screen.findByText("已收到会话")).toBeTruthy();
+    expect(screen.getByText("Hub 已收到会话，等待确认接续")).toBeTruthy();
+    expect(screen.queryByText("接续已由你确认（本次检查）")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "确认已接续" }));
+    expect(screen.getByText("接续已由你确认（本次检查）")).toBeTruthy();
+    conversationReceived = false;
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    expect(await screen.findByText("等待核验会话")).toBeTruthy();
+    conversationReceived = true;
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    expect(await screen.findByText("Hub 已收到会话，等待确认接续")).toBeTruthy();
+    expect(screen.queryByText("接续已由你确认（本次检查）")).toBeNull();
 
     // Open Connect New Agent modal
     await user.click(screen.getByRole("button", { name: /连接新 Agent/ }));
@@ -137,6 +158,7 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
       name: "T3 Code (Antigravity)",
     });
     await user.click(agyRadio);
+    expect(screen.getByText(/Antigravity 线程加载项目钩子后/)).toBeTruthy();
     const devInput = await screen.findByLabelText(/为这台电脑起一个易识别的设备名/);
     await user.type(devInput, "家里 MacBook Pro");
     await user.click(

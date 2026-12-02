@@ -4,6 +4,8 @@
 
 2026-11-30 干净系统首装（FR-01、FR-02、FR-03、FR-07、FR-12、ENG-01）：分别验收本机 Docker 和 NAS 两条部署路径。Apple Silicon Mac 预览包应在去掉系统 Python、Git、curl 和 tar 的环境中运行。Docker 缺失、引擎不可用、异常 SSH、预检不部署、回环首台配对和续跑使用隔离数据验证。全新系统真实 Docker 安装和真实 Agent 下一轮接续独立记录。见 [ADR-0080](adr/0080-clean-first-run.md) 与 [预览验收记录](reviews/2026-11-30-clean-first-run.md)。
 
+正式首装制品复用上述流程。验收新增 ZIP 的源码、启动器、下载标签和双重摘要绑定，使用 v0.1.18 的下载合同回归升级兼容。接入页以对应来源的可见会话回执更新状态，测试配对、上传、来源隔离和用户确认；真实 Agent 下一轮读回在独立项目中验收。NAS 更新沿用 [ADR-0081](adr/0081-managed-release-updates.md) 的隔离项目，测量服务切换时间，核对旧授权和原数据读回。
+
 2026-11-24 T3 Code / Antigravity 适配（FR-01、FR-02、FR-03、FR-05、FR-07、FR-12、ENG-01）：新增 `antigravity` 适配器（别名 `t3-code`），覆盖 `antigravity-hook`（`PreInvocation` 召回注入与工具循环防重、`Stop` 安全读取当前轮 `transcript.jsonl`/`transcript_full.jsonl` 最终回复）、`client_setup` 合并 `.agents/hooks.json`、`connect.py` 写入 `~/.gemini/config/mcp_config.json` 与 `~/.gemini/config/skills/` 并提供无凭证 `mcp-stdio` 桥接，以及控制台/引导页 `T3 Code (Antigravity)` 入口；同日补充 `t3-code` 统一线程采集器（[source_capture](adr/0079-t3code-unified-source-capture.md)），覆盖 `~/.t3/userdata/statev2.sqlite` + `-wal` 的跨 Provider（`codex`/`claudeAgent`/`antigravity`）与 worktree 历史导入和流式增量采集。真实 T3 Code 客户端多轮实测另列待验，见 [ADR-0078](adr/0078-t3code-antigravity-capture.md) 与 [ADR-0079](adr/0079-t3code-unified-source-capture.md)。
 
 2026-11-19 DSH 历史导入（FR-08、FR-14、FR-15）：新增 `deepseek-harness` 来源，读取 `~/.dsh/sessions/<编码 cwd>/session-*/session.v3.jsonl.zstd`；按会话头 `cwd` 绑定项目、`id` 作为会话，映射 `user/message`、`assistant/message`（文本 + 工具调用）与 `tool/result`，跳过插件消息、推理和未知事件。zstd 流按解压后的记录序号续读；含图片等不支持媒体的会话保持 fail-closed。见 [ADR-0077](adr/0077-dsh-history-import.md)。
