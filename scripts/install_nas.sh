@@ -338,19 +338,45 @@ inspect_image() {
         '{{.Id}} {{.Os}}/{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$image_ref" 2>/dev/null
 }
 
+image_archive_verified=no
+prepare_image_archive() {
+    if [[ $image_archive_verified == no ]]; then
+        fetch_release "$image_file"
+        verify_file "$image_file"
+        image_archive_verified=yes
+    fi
+}
+
 verify_image() {
-    local inspection actual_id platform revision
+    local inspection actual_id platform revision manifest_id
+    local conflict='NAS 上的同名镜像与官方发行不符，请保留原实例并处理冲突。'
     inspection=$(inspect_image) || fail '无法读取已导入镜像。'
     read -r actual_id platform revision <<< "$inspection"
-    [[ $platform == linux/amd64 && $revision == "$release_commit" &&
-       ( $actual_id == "$image_config_digest" || $actual_id == "$release_image_id" ) ]] \
-        || fail 'NAS 上的同名镜像与官方发行不符，请保留原实例并处理冲突。'
+    [[ $platform == linux/amd64 && $revision == "$release_commit" && $actual_id =~ ^sha256:[a-f0-9]{64}$ ]] \
+        || fail "$conflict"
+    if [[ $actual_id == "$image_config_digest" || $actual_id == "$release_image_id" ]]; then
+        return
+    fi
+
+    # Containerd can report the platform manifest digest instead of the config digest.
+    prepare_image_archive
+    tar -xOzf "$workspace/$source_file" "cloud-memory-hub-$release_tag/scripts/install_local_docker.py" \
+        > "$workspace/install_local_docker.py" 2>/dev/null || fail "$conflict"
+    manifest_id=$(python3 -I -c '
+from pathlib import Path
+from runpy import run_path
+import sys
+
+verify = run_path(sys.argv[1])["_platform_manifest_id"]
+print(verify(Path(sys.argv[2]), sys.argv[3], sys.argv[4]) or "")
+' "$workspace/install_local_docker.py" "$workspace/$image_file" "$release_tag" "$image_config_digest" 2>/dev/null) \
+        || fail "$conflict"
+    [[ $actual_id == "$manifest_id" ]] || fail "$conflict"
 }
 
 local_image=$("${cmh_docker[@]}" image ls --no-trunc --quiet "$image_ref") || fail '无法读取 Docker 镜像目录。'
 if [[ -z $local_image ]]; then
-    fetch_release "$image_file"
-    verify_file "$image_file"
+    prepare_image_archive
     # Check again after downloading before docker load can update a tag.
     local_image=$("${cmh_docker[@]}" image ls --no-trunc --quiet "$image_ref") || fail '无法重新核对 Docker 镜像目录。'
     if [[ -z $local_image ]]; then

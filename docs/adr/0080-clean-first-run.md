@@ -22,4 +22,5 @@
 
 - 在隔离的空 PATH 和 HOME 中启动解压后的安装包，确认不依赖系统 Python、curl、tar 或 Git，Docker 缺失时得到具体提示。
 - 用合成 Docker 和 SSH 验证检查先于安装和配对、Docker 缺失和引擎未启动分开，以及 NAS 检查在创建部署状态之前完成。
+- 在 Linux amd64 上验证 NAS 安装器接受经典 Docker 的配置摘要，以及经官方镜像归档和配置摘要核对的 containerd 平台清单摘要。测试覆盖已有同名镜像的复用和不同摘要的拒绝。
 - 用实际 Hub 的本机和 HTTPS 配对契约检查回环授权及重试。正式制品验收还需干净目标系统、Docker 官方安装流程和真实 Agent 普通对话接续。
