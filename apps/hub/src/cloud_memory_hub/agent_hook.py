@@ -49,12 +49,20 @@ def visible_message(raw, workspace, *, adapter="claude-code"):
     if workspace is None:
         raise AgentAccessError("hook_workspace_required")
     workspace = Path(workspace)
+    reported_cwd = raw.get("cwd")
     if (
         not workspace.is_absolute()
-        or str(workspace.resolve()) != str(workspace)
-        or str(Path.cwd()) != str(workspace)
-        or raw.get("cwd") != str(workspace)
+        or workspace.resolve() != workspace
+        or Path.cwd() != workspace
+        or type(reported_cwd) is not str
+        or not Path(reported_cwd).is_absolute()
     ):
+        raise AgentAccessError("hook_workspace_mismatch")
+    try:
+        reported_workspace = Path(reported_cwd).resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        raise AgentAccessError("hook_workspace_mismatch") from None
+    if reported_workspace != workspace:
         raise AgentAccessError("hook_workspace_mismatch")
     session = _identifier(raw.get("session_id"))
     turn_field = TURN_FIELDS[adapter]

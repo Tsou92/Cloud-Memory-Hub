@@ -147,6 +147,23 @@ def test_workspace_is_required_and_both_actual_and_payload_paths_must_match(tmp_
         assert str(tmp_path) not in result.stdout + result.stderr
 
 
+def test_codex_accepts_absolute_alias_only_for_the_bound_directory(tmp_path, monkeypatch):
+    workspace = tmp_path.resolve() / "workspace"
+    workspace.mkdir()
+    alias = tmp_path / "workspace-alias"
+    alias.symlink_to(workspace, target_is_directory=True)
+    monkeypatch.chdir(workspace)
+    raw = payload(alias)
+    raw["turn_id"] = raw.pop("prompt_id")
+
+    assert visible_message(raw, workspace, adapter="codex")[:2] == ("UserPromptSubmit", "user")
+    for wrong in (alias.name, tmp_path, tmp_path / "missing"):
+        with pytest.raises(AgentAccessError, match="hook_workspace_mismatch"):
+            visible_message({**raw, "cwd": str(wrong)}, workspace, adapter="codex")
+    with pytest.raises(AgentAccessError, match="hook_workspace_mismatch"):
+        visible_message(raw, alias, adapter="codex")
+
+
 def test_stop_failure_stays_silent_and_does_not_echo_text(tmp_path):
     result = run_hook(
         tmp_path,
