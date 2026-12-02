@@ -241,6 +241,15 @@ export function DevicesView({
     : activeDevices;
 
   const revokedDevices = devices.filter((d) => d.status === "revoked");
+  const conversationSources = sources
+    .filter(
+      (source) =>
+        source.scope_id === scope &&
+        source.status === "active" &&
+        currentUploads?.conversations.has(source.source_id),
+    )
+    .map((source) => source.source_id)
+    .sort();
 
   return (
     <div className="cmh-page">
@@ -451,13 +460,8 @@ export function DevicesView({
 
       {hasValidProject && projectDevices.length ? (
         <FirstConversationCheck
-          key={uploadKey}
-          received={sources.some(
-            (source) =>
-              source.scope_id === scope &&
-              source.status === "active" &&
-              currentUploads?.conversations.has(source.source_id),
-          )}
+          key={JSON.stringify([uploadKey, conversationSources])}
+          received={conversationSources.length > 0}
         />
       ) : null}
 

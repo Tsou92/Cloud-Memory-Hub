@@ -144,6 +144,13 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
     expect(screen.queryByText("接续已由你确认（本次检查）")).toBeNull();
     await user.click(screen.getByRole("button", { name: "确认已接续" }));
     expect(screen.getByText("接续已由你确认（本次检查）")).toBeTruthy();
+    conversationReceived = false;
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    expect(await screen.findByText("等待核验会话")).toBeTruthy();
+    conversationReceived = true;
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    expect(await screen.findByText("Hub 已收到会话，等待确认接续")).toBeTruthy();
+    expect(screen.queryByText("接续已由你确认（本次检查）")).toBeNull();
 
     // Open Connect New Agent modal
     await user.click(screen.getByRole("button", { name: /连接新 Agent/ }));
