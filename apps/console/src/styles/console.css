@@ -1185,6 +1185,40 @@ a:hover {
   color: var(--cmh-text-muted);
 }
 
+.cmh-latest-handoff {
+  overflow-wrap: anywhere;
+}
+
+.cmh-latest-handoff > small {
+  display: block;
+  margin-top: 4px;
+}
+
+.cmh-latest-handoff > p {
+  margin: 8px 0 14px;
+  white-space: pre-wrap;
+}
+
+.cmh-latest-handoff__groups button {
+  display: flex;
+  width: 100%;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+  overflow-wrap: anywhere;
+  text-align: left;
+  white-space: pre-wrap;
+}
+
+.cmh-latest-handoff__groups button:hover {
+  text-decoration: underline;
+}
+
+.cmh-latest-handoff__groups button svg {
+  flex: none;
+}
+
 .cmh-overview-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.65fr) minmax(300px, 1fr);
@@ -2585,6 +2619,7 @@ a:hover {
   border: 1px solid var(--cmh-border-subtle);
 }
 
+.cmh-latest-handoff__groups h3,
 .cmh-handoff-section h4,
 .cmh-handoff-group h5 {
   margin: 0 0 6px;
@@ -2602,6 +2637,11 @@ a:hover {
   margin: 0;
   padding-left: 16px;
   font-size: 13px;
+}
+
+.cmh-latest-handoff__groups ul {
+  list-style: none;
+  padding: 0;
 }
 
 /* Empty & Onboarding States */

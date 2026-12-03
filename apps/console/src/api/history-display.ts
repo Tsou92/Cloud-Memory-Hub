@@ -66,19 +66,21 @@ function text(value: unknown, maxLength: number): value is string {
 function metadata(value: unknown) {
   return value === undefined || object(value);
 }
-function handoff(value: unknown): value is HandoffDocument {
+export function isHandoffDocument(value: unknown): value is HandoffDocument {
+  const handoffText = (value: unknown, max: number): value is string =>
+    typeof value === "string" &&
+    !!value.trim() &&
+    (value.length <= max || Array.from(value).length <= max);
   return (
     object(value) &&
     onlyKeys(value, ["goal", "state", "decisions", "next_steps", "blockers"]) &&
-    text(value.goal, 4096) &&
-    !!value.goal.trim() &&
-    text(value.state, 4096) &&
-    !!value.state.trim() &&
+    handoffText(value.goal, 4096) &&
+    handoffText(value.state, 4096) &&
     [value.decisions, value.next_steps, value.blockers].every(
       (items) =>
         Array.isArray(items) &&
         items.length <= 8 &&
-        items.every((item) => text(item, 1024) && !!item.trim()),
+        items.every((item) => handoffText(item, 1024)),
     )
   );
 }
@@ -174,7 +176,7 @@ export function historyDisplay(item: HistoryPayload): HistoryDisplay | null {
       }
       if (content.metadata.agent_access_kind === "handoff") {
         const document: unknown = JSON.parse(content.text);
-        if (handoff(document)) return { kind: "handoff", handoff: document };
+        if (isHandoffDocument(document)) return { kind: "handoff", handoff: document };
       }
     }
     if (

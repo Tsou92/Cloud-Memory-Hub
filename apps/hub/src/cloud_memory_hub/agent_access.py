@@ -68,6 +68,17 @@ def _handoff(value: object) -> _Handoff:
         raise AgentAccessError("handoff_invalid") from None
 
 
+def decode_handoff(event: EventEnvelope) -> _Handoff:
+    if (
+        event.kind != "operation"
+        or set(event.content) != {"text", "metadata"}
+        or event.content["metadata"] != HANDOFF_METADATA
+        or type(event.content["metadata"]["agent_access_version"]) is not int
+    ):
+        raise AgentAccessError("handoff_original_invalid")
+    return _handoff(parse_json(event.content["text"]))
+
+
 def _identity(value: str | None) -> str:
     try:
         return str(uuid4()) if value is None else canonical_uuid(value)
@@ -255,15 +266,11 @@ class AgentOperations:
             if (
                 event.instance_id != self.connection.instance_id
                 or event.scope_id != self.scope_id
-                or event.kind != "operation"
-                or set(event.content) != {"text", "metadata"}
-                or event.content["metadata"] != HANDOFF_METADATA
-                or type(event.content["metadata"]["agent_access_version"]) is not int
                 or item.agent_id != "cmh:" + event.source_id
                 or item.session_id != event.conversation_id
             ):
                 raise ValueError("invalid_handoff_original")
-            document = _handoff(parse_json(event.content["text"]))
+            document = decode_handoff(event)
         except (ValueError, TypeError, PrivacyError, AgentAccessError):
             raise AgentAccessError("handoff_original_invalid") from None
         result = {
