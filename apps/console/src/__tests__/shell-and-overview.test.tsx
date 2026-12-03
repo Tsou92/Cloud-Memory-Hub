@@ -57,6 +57,7 @@ describe("Shell switcher, project creation fence, and Overview drawer", () => {
       revision: 1,
       last_accepted_at: null,
     }));
+    let visibleSources = sources;
     const envelope = JSON.stringify({
       protocol_version: 1,
       event_id: "11111111-1111-4111-8111-111111111111",
@@ -129,8 +130,8 @@ describe("Shell switcher, project creation fence, and Overview drawer", () => {
           scope_id: PROJECT_A,
           generated_at: "2026-11-18T02:00:00Z",
           statistics: {
-            device_connections: 6,
-            agent_connections: 6,
+            device_connections: visibleSources.length,
+            agent_connections: visibleSources.length,
             shared_records: 18,
             handoffs: 4,
           },
@@ -160,8 +161,8 @@ describe("Shell switcher, project creation fence, and Overview drawer", () => {
           schema_version: 1,
           instance_id: INSTANCE,
           scope: { scope_id: PROJECT_A, display_name: "合成项目 Alpha" },
-          sources,
-          sources_total: sources.length,
+          sources: visibleSources,
+          sources_total: visibleSources.length,
           next_offset: null,
           visible_memory_total: null,
           visible_history_total: null,
@@ -243,6 +244,16 @@ describe("Shell switcher, project creation fence, and Overview drawer", () => {
     await user.click(screen.getByRole("button", { name: handoffDocument.next_steps[0] }));
     expect(await screen.findByText("记录编号：" + handoffId)).toBeTruthy();
     expect(await screen.findByRole("heading", { name: "任务目标" })).toBeTruthy();
+
+    // A project can have valid computer authorizations after all Agent sources disconnect.
+    await user.keyboard("{Escape}");
+    visibleSources = [];
+    const nav = screen.getByRole("navigation", { name: "主要功能导航" });
+    await user.click(within(nav).getByRole("button", { name: "记忆库" }));
+    await user.click(within(nav).getByRole("button", { name: "总览" }));
+    const authorizedDevices = screen.getByRole("region", { name: "已连接设备概览" });
+    expect(await within(authorizedDevices).findAllByText("暂无有效来源")).toHaveLength(3);
+    expect(screen.queryByRole("region", { name: "项目接入引导" })).toBeNull();
   });
 
   it("creates a new project via the modal and remembers selection", async () => {

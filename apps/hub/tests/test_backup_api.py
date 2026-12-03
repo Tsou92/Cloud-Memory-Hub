@@ -36,7 +36,8 @@ def boundary(config):
     async def core(scope, receive, send):
         await JSONResponse({"unexpected_core_call": True})(scope, receive, send)
 
-    api = create_remote_api(None, None, None, None)
+    access = DeviceAccessStore(config.config_dir / "backup-api-test-access.sqlite3")
+    api = create_remote_api(access, None, None, None)
     api.routes.extend(backup_routes(config))
     return CloudBoundary(core, config, "synthetic-internal", remote_api=api)
 

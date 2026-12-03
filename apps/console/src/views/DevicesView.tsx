@@ -282,13 +282,13 @@ export function DevicesView({
           <div>
             <h2>
               {hasValidProject
-                ? `「${project?.display_name}」的授权连接（${projectDevices.length}）`
+                ? `「${project?.display_name}」的连接记录（${projectDevices.length}）`
                 : `全部活跃授权（${activeDevices.length}）`}
             </h2>
             <p>
               {computers
                 ? "把同一台电脑上的授权归到一起，总览按电脑计数。"
-                : "这里显示拥有访问权限的授权连接。"}
+                : "查看授权和与项目关联的来源记录。"}
             </p>
           </div>
         </div>
@@ -329,6 +329,12 @@ export function DevicesView({
               const authorized = hasValidProject
                 ? hasPermissions(dev, scope)
                 : true;
+              const projectGrant = dev.grants.some((grant) => grant.scope_id === scope);
+              const accessBadge = authorized
+                ? { tone: "emerald", text: hasValidProject ? "项目已授权" : "授权有效" } as const
+                : projectGrant
+                  ? { tone: "amber", text: "部分权限" } as const
+                  : { tone: "neutral", text: "项目未授权" } as const;
               return (
                 <article key={dev.device_id} className="cmh-device-card">
                   <header className="cmh-device-card__head">
@@ -352,8 +358,8 @@ export function DevicesView({
                       </div>
                     </div>
                     <div className="cmh-inline-actions">
-                      <Badge tone={authorized ? "emerald" : "amber"} dot>
-                        {authorized ? "项目已授权" : "部分权限"}
+                      <Badge tone={accessBadge.tone} dot>
+                        {accessBadge.text}
                       </Badge>
                       {computers ? (
                         <Button

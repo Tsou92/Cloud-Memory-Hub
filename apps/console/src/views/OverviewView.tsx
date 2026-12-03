@@ -214,7 +214,7 @@ export function OverviewView({
     !isGlobal &&
     !sources.loading &&
     !sources.error &&
-    sourceRows.length === 0;
+    deviceCards.length === 0;
 
   return (
     <div className="cmh-page">
