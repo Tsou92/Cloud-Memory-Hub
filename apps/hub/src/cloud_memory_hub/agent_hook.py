@@ -18,7 +18,12 @@ MAX_HOOK_BYTES = 64 * 1024
 HOOK_NETWORK_DEADLINE = 8.0
 EVENTS = {"UserPromptSubmit": ("prompt", "user"), "Stop": ("last_assistant_message", "assistant")}
 # DeepSeek Harness has no shell hooks; packages/dsh-plugin forwards the same events.
-TURN_FIELDS = {"claude-code": "prompt_id", "codex": "turn_id", "deepseek-harness": "turn_id"}
+TURN_FIELDS = {
+    "claude-code": "prompt_id",
+    "codex": "turn_id",
+    "deepseek-harness": "turn_id",
+    "opencode": "turn_id",
+}
 SILENT = {"continue": True, "suppressOutput": True}
 DENIED = {
     "device_authentication_required",

@@ -12,6 +12,7 @@ Cloud Memory Hub 主体运行在 NAS Docker。电脑只需为已有的 AI 应用
 
 1. 在 NAS 管理网页创建或选择项目，进入「设备与接入」点击「一键接入新设备」。项目就是要共享的事情，例如“工作计划”；另一台设备要继续同一件事，也选择这个项目。
 2. 填写易区分的设备名称，选择使用的 Agent，生成连接链接。链接有效期 10 分钟，每个链接只能首次配对一台设备。
+   - 支持 OpenCode 项目插件的版本会在 Apple Silicon Mac 上为 OpenCode 2.2 或更新的 2.x 版本配置自动采集与召回。安装后在绑定目录重启宿主。历史导入仍按各宿主的支持范围提供。见 [ADR-0069](adr/0069-automatic-session-handoff.md)。
    - 在 T3 Code 中使用 **Claude** 或 **Codex** 线程时，选择 `Claude Code` 或 `Codex`；使用 **Antigravity** 线程（或独立 Antigravity 2.0 / CLI）时，选择 `T3 Code (Antigravity)`（命令行参数 `--agent antigravity` 或 `--agent t3-code`）。
    - 若在 T3 Code 中频繁切换多种 Provider 或启用独立 git worktree，可通过 [本地来源采集](source-capture.md) 使用 `adapter_id = "t3-code"` 配合 `cloud-memory-connector collect` / `collect-watch` 统一对 `~/.t3/userdata/statev2.sqlite` 执行跨 Provider 历史导入与增量自动采集（同时按主项目 `workspace_root` 归集 worktree 线程，详见 [ADR-0079](adr/0079-t3code-unified-source-capture.md)）。
    - 若未启用统一采集而仅使用逐轮 Hook：在 T3 Code 中启用独立 git worktree 时，工作路径会偏离主仓库绑定的 `--workspace`，自动钩子不会跨 worktree 采集，请改用通用 MCP / Skill 显式读写或按需为该工作区单独绑定。

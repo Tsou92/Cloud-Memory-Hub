@@ -223,7 +223,8 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
     expect(screen.getByText("T3 Code 本地来源导入")).toBeTruthy();
     await user.click(screen.getByRole("radio", { name: "OpenCode" }));
     expect(screen.getByText("暂无内置导入")).toBeTruthy();
-    expect(screen.getAllByText("接入流程仅配置 MCP")).toHaveLength(2);
+    expect(screen.getByText(/OpenCode 2.2 或更新的 2.x 版本/)).toBeTruthy();
+    expect(screen.getAllByText("Apple Silicon Mac 项目钩子")).toHaveLength(2);
     await user.click(agyRadio);
     const devInput = await screen.findByLabelText(/为这台电脑起一个易识别的设备名/);
     await user.type(devInput, "家里 MacBook Pro");

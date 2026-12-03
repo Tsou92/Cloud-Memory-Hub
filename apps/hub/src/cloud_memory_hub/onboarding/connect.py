@@ -1358,6 +1358,9 @@ def prepare_automation_setup(home, env, *, release_assets=None):
     return installed_automation_setup(home)
 
 
+AUTOMATION_AGENTS = {"claude", "codex", "antigravity", "opencode"}
+
+
 def configure_automation(
     agent,
     home,
@@ -1370,8 +1373,19 @@ def configure_automation(
     managed_workspace=False,
     release_assets=None,
 ):
-    if agent not in {"claude", "codex", "antigravity"}:
+    if agent not in AUTOMATION_AGENTS:
         return {"status": "unsupported_agent"}
+    if agent == "opencode":
+        executable = shutil.which("opencode", path=env.get("PATH"))
+        if not executable:
+            return {"status": "unsupported_agent"}
+        try:
+            version = run_host([executable, "--version"], env, home).strip()
+        except ConnectError:
+            return {"status": "unsupported_agent"}
+        match = re.fullmatch(rb"(?:opencode\s+v?)?2\.([0-9]{1,8})\.[0-9]+", version)
+        if match is None or int(match[1]) < 2:
+            return {"status": "unsupported_agent"}
     if workspace is None and not managed_workspace:
         return {"status": "automation_workspace_required"}
     environment = env.copy()
@@ -1893,8 +1907,8 @@ def main(argv=None):
     automation = result.get("automation", {})
     automation_incomplete = (
         args.managed_workspace
-        and normalized_agent in {"claude", "codex", "antigravity"}
-        and automation.get("status") != "configured"
+        and normalized_agent in AUTOMATION_AGENTS
+        and automation.get("status") not in {"configured", "unsupported_agent"}
     )
     if args.json_status:
         write_connection_status(normalized_agent, result)
@@ -1916,7 +1930,7 @@ def main(argv=None):
             print("请在 Codex 首次审查并信任当前项目的 Cloud Memory Hub 钩子。")
         if automation["background_delivery"] == "unavailable":
             print("后台补传服务暂不可用，已配置的钩子仍会在对话时运行。")
-    elif normalized_agent in {"claude", "codex", "antigravity"}:
+    elif normalized_agent in AUTOMATION_AGENTS and automation.get("status") != "unsupported_agent":
         guidance = {
             "automation_workspace_required": "请在要共享的项目目录重试同一链接。",
             "automation_runtime_unavailable": "当前没有可用的配套自动采集客户端。",

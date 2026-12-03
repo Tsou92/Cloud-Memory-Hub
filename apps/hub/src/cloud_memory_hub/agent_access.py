@@ -335,7 +335,14 @@ class AgentAccess(AgentOperations):
             if (
                 role not in {"user", "assistant"}
                 or adapter_id
-                not in {"claude-code", "codex", "deepseek-harness", "antigravity", "t3-code"}
+                not in {
+                    "claude-code",
+                    "codex",
+                    "deepseek-harness",
+                    "antigravity",
+                    "t3-code",
+                    "opencode",
+                }
                 or not isinstance(text, str)
                 or not text.strip()
                 or len(text.encode()) > MAX_CAPTURE_BYTES

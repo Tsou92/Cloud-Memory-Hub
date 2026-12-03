@@ -92,9 +92,11 @@ def choose_agent(home):
     for index, key in enumerate(agents, start=1):
         capability = (
             "可配置自动接续"
-            if automatic and key in {"codex", "claude", "antigravity"}
+            if automatic and key in {"codex", "claude", "antigravity", "opencode"}
             else "按需 MCP 读写"
         )
+        if automatic and key == "opencode":
+            capability = "OpenCode 2.2 或更新的 2.x 版本可配置自动接续"
         print(f"{index} {AGENTS[key][0]} · {capability}")
     while True:
         selected = input("选择要接入的 Agent（回车跳过，q 退出）：").strip().lower()
@@ -108,7 +110,7 @@ def choose_agent(home):
 
 
 def workspace_options(connector, home, agent):
-    if agent not in {"claude", "codex", "antigravity"}:
+    if agent not in {"claude", "codex", "antigravity", "opencode"}:
         return []
     while True:
         value = input("已有项目的完整目录（回车使用专用项目目录）：").strip().strip('"')

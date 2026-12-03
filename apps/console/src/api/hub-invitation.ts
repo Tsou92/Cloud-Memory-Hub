@@ -30,7 +30,11 @@ export const agentCapabilities = {
     history: "T3 Code 本地来源导入",
     hint: "选择 Antigravity 线程，并在绑定的项目目录加载钩子。",
   },
-  opencode: mcpOnly,
+  opencode: {
+    ...mcpOnly,
+    projectHooks: true,
+    hint: "OpenCode 2.2 或更新的 2.x 版本可加载项目插件。请在绑定目录重启 OpenCode。",
+  },
   hermes: mcpOnly,
   generic: {
     ...mcpOnly,

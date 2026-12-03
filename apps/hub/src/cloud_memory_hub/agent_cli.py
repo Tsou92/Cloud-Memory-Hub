@@ -65,6 +65,7 @@ def main():
         "codex-hook": "codex",
         "dsh-hook": "deepseek-harness",
         "antigravity-hook": "antigravity",
+        "opencode-hook": "opencode",
     }
     parser.add_argument("command", choices=["init", "upgrade-outbox", *hooks, *COMMANDS])
     parser.add_argument("--workspace", type=Path)

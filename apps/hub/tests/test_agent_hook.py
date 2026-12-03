@@ -75,7 +75,7 @@ def test_native_helper_uses_only_visible_field_and_prompt_identity(tmp_path, mon
     assert stop[:3] == ("Stop", "assistant", "Final answer.")
 
 
-@pytest.mark.parametrize("adapter", ["codex", "deepseek-harness"])
+@pytest.mark.parametrize("adapter", ["codex", "deepseek-harness", "opencode"])
 @pytest.mark.parametrize("event,role", [("UserPromptSubmit", "user"), ("Stop", "assistant")])
 def test_turn_id_hooks_capture_under_their_adapter(tmp_path, monkeypatch, event, role, adapter):
     monkeypatch.chdir(tmp_path)

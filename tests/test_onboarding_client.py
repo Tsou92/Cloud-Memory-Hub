@@ -262,6 +262,20 @@ class ClientTests(unittest.TestCase):
         runtime.assert_not_called()
         self.assertEqual(result["automation"]["status"], "automation_workspace_required")
 
+    def test_opencode_automation_requires_a_supported_host_version(self):
+        args = ("opencode", self.home, {}, BUNDLE, "synthetic-token", None, {})
+        with patch.object(client.shutil, "which", return_value="/fixture/opencode"):
+            for version in (b"1.18.29", b"opencode v2.1.9"):
+                with (
+                    self.subTest(version=version),
+                    patch.object(client, "run_host", return_value=version),
+                ):
+                    reply = client.configure_automation(*args)
+                    self.assertEqual(reply["status"], "unsupported_agent")
+            with patch.object(client, "run_host", return_value=b"opencode v2.2.6"):
+                reply = client.configure_automation(*args)
+                self.assertEqual(reply["status"], "automation_workspace_required")
+
     def test_home_cannot_become_an_automation_workspace(self):
         with patch.object(client, "installed_automation_setup") as runtime:
             result = client.connect(

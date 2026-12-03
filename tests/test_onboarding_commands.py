@@ -135,7 +135,8 @@ class CopiedCommandTests(unittest.TestCase):
             ("Darwin", "arm64", "antigravity", True),
             ("Darwin", "x86_64", "codex", False),
             ("Linux", "aarch64", "codex", False),
-            ("Darwin", "arm64", "opencode", False),
+            ("Darwin", "arm64", "opencode", True),
+            ("Linux", "aarch64", "opencode", False),
         ):
             with (
                 self.subTest(system=system, architecture=architecture, agent=agent),

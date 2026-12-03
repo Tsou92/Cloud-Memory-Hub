@@ -229,6 +229,41 @@ def test_dsh_automation_records_an_exact_workspace_binding(tmp_path, monkeypatch
     assert not (workspace / ".claude").exists() and not (workspace / ".codex").exists()
 
 
+def test_opencode_installs_an_exact_project_plugin_and_preserves_other_files(tmp_path, monkeypatch):
+    import cloud_memory_hub.client_setup as setup
+
+    _, raw, config = install(tmp_path)
+    workspace = tmp_path / "OpenCode project"
+    target = workspace / ".opencode/plugins/cloud-memory-hub.js"
+    target.parent.mkdir(parents=True)
+    other_plugin = target.with_name("editor.js")
+    other_plugin.write_text("export default { id: 'synthetic-editor' };\n")
+    executable = tmp_path / "cloud-memory-agent"
+    executable.write_text("#!/bin/sh\nexit 0\n")
+    executable.chmod(0o700)
+    monkeypatch.setattr(setup.sys, "platform", "linux")
+    kwargs = {
+        "agent": "opencode",
+        "workspace": workspace,
+        "home": tmp_path,
+        "executable": executable,
+    }
+    original = "export default { id: 'synthetic-conflict' };\n"
+    target.write_text(original)
+    with pytest.raises(ClientSetupError, match="automation_configuration_conflict"):
+        install_automation(config, **kwargs)
+    assert target.read_text() == original
+
+    target.unlink()
+    assert install_automation(config, **kwargs)["status"] == "configured"
+    plugin = target.read_text()
+    assert raw["credential"] not in plugin
+    assert str(workspace) in plugin and '"opencode-hook"' in plugin
+    assert install_automation(config, **kwargs)["status"] == "configured"
+    assert target.read_text() == plugin
+    assert "synthetic-editor" in other_plugin.read_text()
+
+
 @pytest.mark.parametrize("agent_name", ["antigravity", "t3-code"])
 def test_antigravity_automation_merges_hooks_json_preserving_other_hooks(
     tmp_path, monkeypatch, agent_name
