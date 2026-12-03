@@ -176,6 +176,9 @@ export function Shell({
 
   const currentNav = NAV_ITEMS.find((item) => item.id === view) ?? NAV_ITEMS[0];
   const needsLogin = error ? isAuthExpiredError(error) : false;
+  const currentVersion = bootstrap.version
+    ? `v${bootstrap.version.replace(/^v/, "")}`
+    : "dev";
 
   const filteredProjects = bootstrap.projects.filter((item) =>
     item.display_name.toLowerCase().includes(projectFilter.trim().toLowerCase()),
@@ -402,25 +405,29 @@ export function Shell({
                 />
                 {error ? "无法连接 NAS" : loading ? "正在同步…" : "NAS 服务已连接"}
               </span>
-              <span className="cmh-mono cmh-service-pod__ver">
-                {bootstrap.version ? `v${bootstrap.version.replace(/^v/, "")}` : "dev"}
-              </span>
+              {newVersion ? (
+                <button
+                  type="button"
+                  className="cmh-service-pod__update"
+                  aria-label={`版本更新，当前 ${currentVersion}，新版 ${newVersion}`}
+                  title={`当前 ${currentVersion}，新版 ${newVersion}`}
+                  onClick={() => {
+                    onNavigate("settings", "updates");
+                    setMobileMenuOpen(false);
+                  }}
+                >
+                  <span className="cmh-mono cmh-service-pod__ver">{currentVersion}</span>
+                  <span className="cmh-service-pod__update-label">更新</span>
+                </button>
+              ) : (
+                <span className="cmh-mono cmh-service-pod__ver" title={currentVersion}>
+                  {currentVersion}
+                </span>
+              )}
             </div>
           </div>
 
           <div className="cmh-sidebar__links">
-            {newVersion ? (
-              <button
-                type="button"
-                className="cmh-sidebar__link"
-                onClick={() => {
-                  onNavigate("settings", "updates");
-                  setMobileMenuOpen(false);
-                }}
-              >
-                发现新版 {newVersion}
-              </button>
-            ) : null}
             <a
               href="https://github.com/Tsou92/Cloud-Memory-Hub#readme"
               target="_blank"
