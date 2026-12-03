@@ -2806,7 +2806,10 @@ a:hover {
 
 /* Responsive Breakpoints */
 @media (max-width: 1080px) {
-  .cmh-overview-grid,
+  .cmh-overview-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .cmh-split-workspace,
   .cmh-two-col,
   .cmh-usage-kpis {
