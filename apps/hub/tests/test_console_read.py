@@ -89,7 +89,11 @@ def test_real_two_project_reads_match_device_content_and_show_registered_sources
                 assert value["instance_id"] == first[4]["instance_id"]
                 assert value["global_scope"]["scope_id"] == "global"
                 assert value["build_revision"] is None
-                assert value["features"] == ["scoped_console_reads", "scoped_console_ask"]
+                assert value["features"] == [
+                    "scoped_console_reads",
+                    "scoped_console_ask",
+                    "latest_project_handoff",
+                ]
                 assert value["next_offset"] == (1 if offset == 0 else None)
                 pages.extend(value["projects"])
             assert {item["scope_id"] for item in pages} == scopes
