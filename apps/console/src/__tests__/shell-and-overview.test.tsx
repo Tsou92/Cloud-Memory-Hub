@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
@@ -31,6 +31,33 @@ describe("Shell switcher, project creation fence, and Overview drawer", () => {
       blockers: ["等待测试设备"],
       next_steps: ["验证首次接续"],
     };
+    const fixtureId = (number: number) =>
+      `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
+    const computers = ["测试 Mac mini", "测试 MacBook", "测试 PC"].map(
+      (display_name, index) => ({ computer_id: fixtureId(index + 20), display_name }),
+    );
+    const devices = Array.from({ length: 6 }, (_, index) => ({
+      device_id: fixtureId(index + 1),
+      display_name: `测试 Agent ${index + 1}`,
+      computer_id: computers[Math.floor(index / 2)].computer_id,
+      revision: 1,
+      status: "active",
+      grants: [{ scope_id: PROJECT_A, permissions: ["history:read"] }],
+      created_at: "2026-11-18T01:00:00Z",
+    }));
+    const sources = devices.map((device, index) => ({
+      source_id: fixtureId(index + 10),
+      device_id: device.device_id,
+      scope_id: PROJECT_A,
+      adapter_id: "synthetic",
+      display_name: device.display_name,
+      device_display_name: device.display_name,
+      status: "active",
+      device_status: "active",
+      revision: 1,
+      last_accepted_at: null,
+    }));
+    let visibleSources = sources;
     const envelope = JSON.stringify({
       protocol_version: 1,
       event_id: "11111111-1111-4111-8111-111111111111",
@@ -103,11 +130,12 @@ describe("Shell switcher, project creation fence, and Overview drawer", () => {
           scope_id: PROJECT_A,
           generated_at: "2026-11-18T02:00:00Z",
           statistics: {
-            device_connections: 2,
-            agent_connections: 3,
+            device_connections: visibleSources.length,
+            agent_connections: visibleSources.length,
             shared_records: 18,
             handoffs: 4,
           },
+          computers: { authorized: 3, unassigned_connections: 0 },
           record_types: [
             { kind: "conversation", label: "会话记录", count: 12 },
             { kind: "remember", label: "保存的记忆", count: 2 },
@@ -133,15 +161,15 @@ describe("Shell switcher, project creation fence, and Overview drawer", () => {
           schema_version: 1,
           instance_id: INSTANCE,
           scope: { scope_id: PROJECT_A, display_name: "合成项目 Alpha" },
-          sources: [],
-          sources_total: 0,
+          sources: visibleSources,
+          sources_total: visibleSources.length,
           next_offset: null,
           visible_memory_total: null,
           visible_history_total: null,
         });
       }
       if (url.includes("/hub/v1/devices")) {
-        return jsonResponse({ devices: [] });
+        return jsonResponse({ devices, computers });
       }
       if (url.includes("/hub/v1/console/read/history-list")) {
         return jsonResponse({
@@ -195,6 +223,11 @@ describe("Shell switcher, project creation fence, and Overview drawer", () => {
       ).toBeTruthy();
     });
     expect(await screen.findByText("18")).toBeTruthy();
+    expect(within(screen.getByRole("button", { name: /^已授权设备/ })).getByText("3")).toBeTruthy();
+    expect(within(screen.getByRole("button", { name: /^Agent 来源/ })).getByText("6")).toBeTruthy();
+    const deviceOverview = screen.getByRole("region", { name: "已连接设备概览" });
+    expect(await within(deviceOverview).findByText("测试 Mac mini")).toBeTruthy();
+    expect(within(deviceOverview).getAllByRole("listitem")).toHaveLength(3);
 
     // Click recent activity item -> opens slide-over OriginalDrawer without navigating away
     await user.click(await screen.findByText("合成验收：重构后台总览交互"));
@@ -211,6 +244,16 @@ describe("Shell switcher, project creation fence, and Overview drawer", () => {
     await user.click(screen.getByRole("button", { name: handoffDocument.next_steps[0] }));
     expect(await screen.findByText("记录编号：" + handoffId)).toBeTruthy();
     expect(await screen.findByRole("heading", { name: "任务目标" })).toBeTruthy();
+
+    // A project can have valid computer authorizations after all Agent sources disconnect.
+    await user.keyboard("{Escape}");
+    visibleSources = [];
+    const nav = screen.getByRole("navigation", { name: "主要功能导航" });
+    await user.click(within(nav).getByRole("button", { name: "记忆库" }));
+    await user.click(within(nav).getByRole("button", { name: "总览" }));
+    const authorizedDevices = screen.getByRole("region", { name: "已连接设备概览" });
+    expect(await within(authorizedDevices).findAllByText("暂无有效来源")).toHaveLength(3);
+    expect(screen.queryByRole("region", { name: "项目接入引导" })).toBeNull();
   });
 
   it("creates a new project via the modal and remembers selection", async () => {

@@ -61,6 +61,10 @@ export interface HubDashboardData {
     shared_records: number;
     handoffs: number;
   };
+  computers?: {
+    authorized: number;
+    unassigned_connections: number;
+  };
   record_types: {
     kind: "conversation" | "remember" | "handoff" | "other";
     label: string;
@@ -327,6 +331,11 @@ export async function getHubDashboard(
     !count(value.missing_timestamps)
   )
     invalid();
+  if (value.computers !== undefined) {
+    const computers = object(value.computers);
+    if (!count(computers.authorized) || !count(computers.unassigned_connections))
+      invalid();
+  }
   for (const entry of value.record_types) {
     const row = object(entry);
     if (
