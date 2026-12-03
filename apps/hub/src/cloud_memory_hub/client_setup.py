@@ -213,6 +213,14 @@ _AGENT_ALIASES = {"t3-code": "antigravity"}
 # DeepSeek Harness has no shell hooks. packages/dsh-plugin reads this home-relative
 # binding list and forwards its turn events to the same `dsh-hook` command.
 DSH_BINDINGS = ".cloud-memory-hub/dsh-capture.json"
+HERMES_PLUGIN = "cloud-memory-hub"
+HERMES_MANIFEST = b"""name: cloud-memory-hub
+version: '1.0'
+description: Share visible turns in explicitly bound Cloud Memory Hub projects.
+provides_hooks:
+  - pre_llm_call
+  - post_llm_call
+"""
 
 
 def _managed_hook_command(value):
@@ -313,7 +321,7 @@ def _merge_automation_hooks(raw, command):
     return json_bytes(document) if changed else raw
 
 
-def _merge_dsh_binding(raw, workspace, command):
+def _merge_capture_binding(raw, workspace, command):
     document = json_config(raw) or {"schema_version": 1, "bindings": []}
     bindings = document.get("bindings")
     if document.get("schema_version") != 1 or type(bindings) is not list:
@@ -328,6 +336,20 @@ def _merge_dsh_binding(raw, workspace, command):
             raise ClientSetupError("automation_configuration_conflict")
     bindings.append(entry)
     return json_bytes(document)
+
+
+def _hermes_plugin_files(directory):
+    files = (
+        (directory / "plugin.yaml", HERMES_MANIFEST),
+        (directory / "__init__.py", Path(__file__).with_name("hermes_plugin.py").read_bytes()),
+    )
+    plans = []
+    for path, data in files:
+        original = read_file(path)
+        if original is not None and original != data:
+            raise ClientSetupError("automation_configuration_conflict")
+        plans.append((path, data, original))
+    return plans
 
 
 def _automation_agent_executable():
@@ -347,7 +369,7 @@ def _automation_agent_executable():
 def install_automation(config_file, *, agent, workspace, home=None, executable=None):
     """Install the selected project's native hooks using its existing local queue."""
     agent = _AGENT_ALIASES.get(agent, agent)
-    if agent not in _HOOK_TARGETS and agent != "dsh":
+    if agent not in _HOOK_TARGETS and agent not in {"dsh", "hermes"}:
         raise ClientSetupError("automation_agent_unsupported")
     home = Path(home or Path.home()).absolute()
     try:
@@ -374,7 +396,17 @@ def install_automation(config_file, *, agent, workspace, home=None, executable=N
             str(project),
         ]
         invocation = shlex.join(argv)
-        target = home / DSH_BINDINGS if agent == "dsh" else project / _HOOK_TARGETS[agent]
+        targets = set()
+        if agent == "hermes":
+            profile = checked_path(os.environ.get("HERMES_HOME") or home / ".hermes")
+            plugin = profile / "plugins" / HERMES_PLUGIN
+            target = plugin / "bindings.json"
+            targets.update((plugin / "plugin.yaml", plugin / "__init__.py"))
+        elif agent == "dsh":
+            target = home / DSH_BINDINGS
+        else:
+            target = project / _HOOK_TARGETS[agent]
+        targets.add(target)
         directory = ensure_dir(config_file.parent / "automation", private=True)
         binding = {
             "schema_version": 1,
@@ -382,6 +414,8 @@ def install_automation(config_file, *, agent, workspace, home=None, executable=N
             "agent": agent,
             "command": invocation,
         }
+        if agent == "hermes":
+            binding["hermes_profile"] = str(profile)
         with exclusive_lock(config_file.parent.parent):
             saved = read_file(directory / "pending.json", private=True)
             state = parse_json(saved) if saved is not None else {**binding, "plans": {}}
@@ -395,16 +429,19 @@ def install_automation(config_file, *, agent, workspace, home=None, executable=N
             if agent not in state["plans"]:
                 original = read_file(target)
                 proposed = (
-                    _merge_dsh_binding(original, project, argv)
-                    if agent == "dsh"
+                    _merge_capture_binding(original, project, argv)
+                    if agent in {"dsh", "hermes"}
                     else _merge_antigravity_hooks(original, invocation)
                     if agent == "antigravity"
                     else _opencode_plugin(original, project, argv)
                     if agent == "opencode"
                     else _merge_automation_hooks(original, invocation)
                 )
-                installation.plan(agent, [(target, proposed, original)])
-            installation.apply(agent, {target})
+                plans = [(target, proposed, original)]
+                if agent == "hermes":
+                    plans = [*_hermes_plugin_files(plugin), *plans]
+                installation.plan(agent, plans)
+            installation.apply(agent, targets)
     except ConnectError as error:
         raise ClientSetupError(str(error)) from None
 
@@ -417,7 +454,10 @@ def install_automation(config_file, *, agent, workspace, home=None, executable=N
                 background = "running" if status["running"] else "waiting"
         except ClientServiceError:
             pass
-    return {"status": "configured", "background_delivery": background}
+    result = {"status": "configured", "background_delivery": background}
+    if agent == "hermes":
+        result["enable_command"] = "hermes plugins enable cloud-memory-hub"
+    return result
 
 
 async def client_status(config_file, *, check_remote=False, transport=None):

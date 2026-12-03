@@ -34,6 +34,17 @@ Cloud Memory Hub 主体运行在 NAS Docker。电脑只需为已有的 AI 应用
 
 需要回顾任务交接时，在项目总览的「继续上次任务」中查看最近一份交接，点击「查看原文」读取完整内容。
 
+## Hermes 终端自动化
+
+Hermes v0.23.6 的终端会话可按项目启用自动采集和召回。先配对取得客户端 `agent.json`，再为需要共享的工作目录安装插件。使用独立 Hermes 配置目录时，执行两条命令时选用同一个 `HERMES_HOME`。
+
+```sh
+cloud-memory-setup automation --agent hermes --config-file /path/to/private/agent.json --workspace /path/to/project
+hermes plugins enable cloud-memory-hub
+```
+
+启用后重启 Hermes 网关，从绑定目录打开终端会话，在网页「接入诊断」验证新会话回执和另一端读回。插件与已有记忆提供者共存，采集从启用后开始。见 [ADR-0069](adr/0069-automatic-session-handoff.md#hermes-终端会话插件)。
+
 ## DeepSeek Harness 自动采集
 
 DSH 通过 MCP 连接时只能在模型主动调用工具时写入。要每轮自动采集和召回，再加装 [DSH 插件](../packages/dsh-plugin)，设计见 [ADR-0072](adr/0072-deepseek-harness-capture.md)：

@@ -3,9 +3,12 @@
 import asyncio
 import json
 import os
+import runpy
 import shlex
+import subprocess
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
@@ -262,6 +265,75 @@ def test_opencode_installs_an_exact_project_plugin_and_preserves_other_files(tmp
     assert install_automation(config, **kwargs)["status"] == "configured"
     assert target.read_text() == plugin
     assert "synthetic-editor" in other_plugin.read_text()
+
+
+def test_hermes_installs_opt_in_hooks_and_forwards_only_bound_cli_turns(tmp_path, monkeypatch):
+    import cloud_memory_hub.client_setup as setup
+
+    _, raw, config = install(tmp_path)
+    workspace = tmp_path / "Hermes project"
+    workspace.mkdir()
+    profile = tmp_path / "hermes-profile"
+    profile.mkdir()
+    preferences = profile / "config.yaml"
+    preferences.write_text("memory:\n  provider: synthetic\n")
+    executable = tmp_path / "cloud-memory-agent"
+    executable.write_text("#!/bin/sh\nexit 0\n")
+    executable.chmod(0o700)
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    monkeypatch.setattr(setup.sys, "platform", "linux")
+    kwargs = {"agent": "hermes", "workspace": workspace, "home": tmp_path, "executable": executable}
+    plugin = profile / "plugins/cloud-memory-hub"
+    assert (
+        install_automation(config, **kwargs)["enable_command"]
+        == "hermes plugins enable cloud-memory-hub"
+    )
+    bindings = plugin / "bindings.json"
+    saved = bindings.read_bytes()
+    assert not bindings.stat().st_mode & 0o077
+    assert raw["credential"].encode() not in saved
+    assert install_automation(config, **kwargs)["status"] == "configured"
+    assert bindings.read_bytes() == saved
+    assert preferences.read_text() == "memory:\n  provider: synthetic\n"
+
+    callbacks = {}
+    active = {"surface": "cli", "cwd": str(workspace)}
+    context = SimpleNamespace(
+        register_hook=callbacks.__setitem__,
+        session_surface=lambda: active["surface"],
+        session_cwd=lambda: active["cwd"],
+    )
+    captured = []
+
+    def runner(argv, *, input, cwd, **_options):
+        assert argv == json.loads(saved)["bindings"][0]["command"]
+        assert cwd == workspace
+        captured.append(json.loads(input))
+        return SimpleNamespace(
+            returncode=0,
+            stdout=b'{"hookSpecificOutput":{"additionalContext":"Synthetic context"}}',
+        )
+
+    monkeypatch.setattr(subprocess, "run", runner)
+    runpy.run_path(plugin / "__init__.py")["register"](context)
+    event = {
+        "session_id": "synthetic-hermes-session",
+        "turn_id": "synthetic-hermes-turn",
+        "user_message": "Current visible question",
+        "assistant_response": "Final visible answer",
+        "conversation_history": ["Prior unrelated text"],
+    }
+    assert callbacks["pre_llm_call"](**event) == {"context": "Synthetic context"}
+    callbacks["post_llm_call"](**event)
+    assert [row["hook_event_name"] for row in captured] == ["UserPromptSubmit", "Stop"]
+    assert captured[0]["prompt"] == event["user_message"]
+    assert captured[1]["last_assistant_message"] == event["assistant_response"]
+    assert "Prior unrelated text" not in json.dumps(captured)
+    active["surface"] = "telegram"
+    assert callbacks["pre_llm_call"](**event) is None
+    active.update(surface="cli", cwd=str(tmp_path))
+    assert callbacks["post_llm_call"](**event) is None
+    assert len(captured) == 2
 
 
 @pytest.mark.parametrize("agent_name", ["antigravity", "t3-code"])
