@@ -37,8 +37,9 @@ import {
   checkPairing,
   createDevice,
   createSource,
+  type DeviceInventory,
   downloadPairing,
-  getDevices,
+  getDeviceInventory,
   getSources,
   grantProject,
   hasPermissions,
@@ -57,6 +58,7 @@ import {
   saveProgress,
   validLabel,
 } from "../api/hub-pairing";
+import { ComputerAssignmentModal } from "../components/ComputerAssignmentModal";
 import { FirstConversationCheck } from "../components/FirstConversationCheck";
 import {
   Badge,
@@ -86,7 +88,9 @@ export function DevicesView({
   const isGlobal = scope === "global";
   const hasValidProject = Boolean(project && !isGlobal);
 
-  const [devices, setDevices] = useState<PairDevice[]>([]);
+  const [inventory, setInventory] = useState<DeviceInventory>({ devices: [], computers: null });
+  const { devices, computers } = inventory;
+  const computersById = new Map(computers?.map((item) => [item.computer_id, item]));
   const [sources, setSources] = useState<PairSource[]>([]);
   const uploadKey = `${instance}:${scope}`;
   const [uploads, setUploads] = useState<{
@@ -100,6 +104,7 @@ export function DevicesView({
   const [notice, setNotice] = useState("");
 
   const [connectModalOpen, setConnectModalOpen] = useState(false);
+  const [computerTarget, setComputerTarget] = useState<PairDevice | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<
     | { kind: "device"; value: PairDevice }
     | { kind: "source"; value: PairSource }
@@ -116,12 +121,12 @@ export function DevicesView({
     setLoading(true);
     setError("");
     try {
-      const [nextDevs, nextSrcs] = await Promise.all([
-        getDevices(ctrl.signal),
+      const [nextInventory, nextSrcs] = await Promise.all([
+        getDeviceInventory(ctrl.signal),
         getSources(ctrl.signal),
       ]);
       if (ctrl.signal.aborted) return;
-      setDevices(nextDevs);
+      setInventory(nextInventory);
       setSources(nextSrcs);
 
       if (scope && !isGlobal) {
@@ -181,7 +186,7 @@ export function DevicesView({
     try {
       if (revokeTarget.kind === "device") {
         await revokeDevice(revokeTarget.value);
-        setNotice(`已撤销设备「${revokeTarget.value.display_name}」的访问权限。`);
+        setNotice(`已撤销「${revokeTarget.value.display_name}」的访问权限。`);
       } else {
         await revokeSource(revokeTarget.value);
         setNotice(`已断开来源「${revokeTarget.value.display_name}」。`);
@@ -217,9 +222,7 @@ export function DevicesView({
               </Badge>
             ) : null}
           </div>
-          <p>
-            使用 10 分钟一次性链接为电脑上的 Claude Code、Codex 等添加远程 MCP 与项目钩子，或管理已授权设备。
-          </p>
+          <p>使用一次性链接连接 Agent，也可以在这里管理授权和所属电脑。</p>
         </div>
         <div className="cmh-page-header__actions">
           <Button variant="secondary" size="sm" onClick={onOpenCreateProject}>
@@ -279,11 +282,13 @@ export function DevicesView({
           <div>
             <h2>
               {hasValidProject
-                ? `「${project?.display_name}」已关联设备 (${projectDevices.length})`
-                : `全部活跃设备 (${activeDevices.length})`}
+                ? `「${project?.display_name}」的授权连接（${projectDevices.length}）`
+                : `全部活跃授权（${activeDevices.length}）`}
             </h2>
             <p>
-              「已授权」仅代表凭证与范围有效，不代表设备此刻在线；撤销后该设备将立即无法读写。
+              {computers
+                ? "把同一台电脑上的授权归到一起，总览按电脑计数。"
+                : "这里显示拥有访问权限的授权连接。"}
             </p>
           </div>
         </div>
@@ -338,12 +343,28 @@ export function DevicesView({
                             ? formatUploadStatus(currentUploads?.times[dev.device_id])
                             : `创建于 ${formatFullTimestamp(dev.created_at)}`}
                         </span>
+                        {computers ? (
+                          <span className="cmh-device-card__computer">
+                            所属电脑：
+                            {computersById.get(dev.computer_id ?? "")?.display_name ?? "待归类"}
+                          </span>
+                        ) : null}
                       </div>
                     </div>
                     <div className="cmh-inline-actions">
                       <Badge tone={authorized ? "emerald" : "amber"} dot>
                         {authorized ? "项目已授权" : "部分权限"}
                       </Badge>
+                      {computers ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`设置「${dev.display_name}」的所属电脑`}
+                          onClick={() => setComputerTarget(dev)}
+                        >
+                          所属电脑
+                        </Button>
+                      ) : null}
                       <Button
                         variant="ghost"
                         size="sm"
@@ -351,7 +372,7 @@ export function DevicesView({
                           setRevokeTarget({ kind: "device", value: dev })
                         }
                       >
-                        <ShieldOff size={14} /> 撤销设备
+                        <ShieldOff size={14} /> {computers ? "撤销授权" : "撤销设备"}
                       </Button>
                     </div>
                   </header>
@@ -382,12 +403,12 @@ export function DevicesView({
                         ))}
                       </ul>
                     ) : (
-                      <p className="cmh-muted">该设备在此项目下暂无活跃来源。</p>
+                      <p className="cmh-muted">该授权在此项目下暂无活跃来源。</p>
                     )}
                   </div>
 
                   <footer className="cmh-device-card__foot cmh-mono">
-                    <span>设备 UUID: {dev.device_id}</span>
+                    <span>授权 UUID: {dev.device_id}</span>
                     <span>版本 r{dev.revision}</span>
                   </footer>
                 </article>
@@ -398,7 +419,7 @@ export function DevicesView({
 
         {revokedDevices.length > 0 ? (
           <details className="cmh-CleanDetails cmh-mt-4">
-            <summary>已撤销的历史设备（{revokedDevices.length}）</summary>
+            <summary>已撤销的授权（{revokedDevices.length}）</summary>
             <ul className="cmh-revoked-list">
               {revokedDevices.map((d) => (
                 <li key={d.device_id}>
@@ -452,11 +473,27 @@ export function DevicesView({
         />
       ) : null}
 
+      {computerTarget && computers ? (
+        <ComputerAssignmentModal
+          key={computerTarget.device_id}
+          device={computerTarget}
+          computers={computers}
+          onClose={() => setComputerTarget(null)}
+          onSaved={() => {
+            setComputerTarget(null);
+            setNotice("已更新所属电脑。");
+            void refreshLists();
+          }}
+        />
+      ) : null}
+
       {/* Revoke Confirmation Modal */}
       <Modal
         open={Boolean(revokeTarget)}
         title={
-          revokeTarget?.kind === "device" ? "确认撤销整台设备？" : "确认断开此来源？"
+          revokeTarget?.kind === "device"
+            ? computers ? "确认撤销这条授权？" : "确认撤销整台设备？"
+            : "确认断开此来源？"
         }
         subtitle="撤销立即在服务端生效，已被客户端读取的本地缓存不会远端抹除"
         busy={revoking}
@@ -475,7 +512,9 @@ export function DevicesView({
               loading={revoking}
               onClick={() => void confirmRevoke()}
             >
-              {revokeTarget?.kind === "device" ? "确认撤销设备" : "确认断开来源"}
+              {revokeTarget?.kind === "device"
+                ? computers ? "确认撤销授权" : "确认撤销设备"
+                : "确认断开来源"}
             </Button>
           </div>
         }
@@ -483,7 +522,7 @@ export function DevicesView({
         {revokeTarget ? (
           <p className="cmh-prose-sm">
             {revokeTarget.kind === "device"
-              ? `撤销设备「${revokeTarget.value.display_name}」后，该设备在所有项目下的凭证将立即失效，后续上传与在线读取均会被拒绝。`
+              ? `撤销「${revokeTarget.value.display_name}」后，这条连接在所有项目中的凭据将立即失效。`
               : `断开来源「${revokeTarget.value.display_name}」（${revokeTarget.value.adapter_id}）后，该来源不能再向当前项目写入或通过对应 MCP 路径访问。`}
           </p>
         ) : null}

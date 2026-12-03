@@ -2105,6 +2105,8 @@ a:hover {
   display: flex;
   align-items: center;
   gap: 11px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .cmh-device-card__icon {
@@ -2113,6 +2115,7 @@ a:hover {
   border-radius: 9px;
   display: grid;
   place-items: center;
+  flex: none;
   background: var(--cmh-accent-soft);
   color: var(--cmh-accent-hover);
 }
@@ -2125,6 +2128,11 @@ a:hover {
 .cmh-device-card__title span {
   font-size: 12px;
   color: var(--cmh-text-muted);
+}
+
+.cmh-device-card__computer {
+  display: block;
+  margin-top: 2px;
 }
 
 .cmh-source-rows {

@@ -32,7 +32,12 @@ import {
   backupErrorMessage,
   getBackupStatus,
 } from "../api/hub-backups";
-import { effectiveHubSources, getDevices } from "../api/hub-pairing";
+import {
+  type DeviceInventory,
+  effectiveHubSources,
+  getDeviceInventory,
+  hasProjectAccess,
+} from "../api/hub-pairing";
 import { getModelProfiles, type ModelProfile } from "../api/model-profiles";
 import { LatestHandoffCard } from "../components/LatestHandoffCard";
 import { OriginalDrawer } from "../components/OriginalDrawer";
@@ -46,6 +51,13 @@ import { useHub } from "../context/HubContext";
 import type { ConsoleView, SettingsTab } from "../router";
 
 type Resource<T> = { data: T | null; error: string; loading: boolean };
+type ProjectConnections = { rows: HubSource[]; inventory: DeviceInventory };
+type DeviceGroup = {
+  name: string;
+  sourceCount: number;
+  lastAccepted: number | null | undefined;
+  unassigned: boolean;
+};
 const initialResource = <T,>(): Resource<T> => ({
   data: null,
   error: "",
@@ -75,7 +87,7 @@ export function OverviewView({
   const [dashboard, setDashboard] =
     useState<Resource<HubDashboardData>>(initialResource);
   const [handoff, setHandoff] = useState<Resource<LatestHandoff | null>>(initialResource);
-  const [sources, setSources] = useState<Resource<HubSource[]>>(initialResource);
+  const [sources, setSources] = useState<Resource<ProjectConnections>>(initialResource);
   const [activity, setActivity] = useState<Resource<HubPage>>(initialResource);
   const [backups, setBackups] = useState<Resource<BackupStatus>>(initialResource);
   const [models, setModels] = useState<Resource<ModelProfile[]>>(initialResource);
@@ -114,8 +126,11 @@ export function OverviewView({
     run(
       Promise.all([
         getAllHubSources(instance, scope, signal),
-        getDevices(signal),
-      ]).then(([rows, devs]) => effectiveHubSources(rows, devs, scope)),
+        getDeviceInventory(signal),
+      ]).then(([rows, inventory]) => ({
+        rows: effectiveHubSources(rows, inventory.devices, scope),
+        inventory,
+      })),
       setSources,
     );
     run(
@@ -129,31 +144,52 @@ export function OverviewView({
   }, [instance, scope, showHandoff]);
 
   const stats = dashboard.data?.statistics;
+  const computerStats = dashboard.data?.computers;
+  const unassignedCount = computerStats?.unassigned_connections ?? 0;
+  const authorizedCount = computerStats
+    ? computerStats.authorized === 0 && unassignedCount > 0
+      ? undefined
+      : computerStats.authorized
+    : stats?.device_connections;
   const activeModel = models.data?.find((m) => m.is_active) ?? null;
-  const sourceRows = sources.data ?? [];
+  const sourceRows = sources.data?.rows ?? [];
+  const inventory = sources.data?.inventory;
+  const computersById = new Map(inventory?.computers?.map((item) => [item.computer_id, item]));
+  const computerIdsByDevice = new Map(
+    inventory?.devices.map((item) => [item.device_id, item.computer_id]),
+  );
 
-  const groupedDevices = new Map<
-    string,
-    {
-      name: string;
-      sources: HubSource[];
-      lastAccepted: number | null | undefined;
+  const groupedDevices = new Map<string, DeviceGroup>();
+  function groupFor(deviceId: string, displayName: string): DeviceGroup {
+    const computerId = computerIdsByDevice.get(deviceId);
+    const computer = computerId ? computersById.get(computerId) : undefined;
+    const key = computer ? `computer:${computer.computer_id}` : `authorization:${deviceId}`;
+    const existing = groupedDevices.get(key);
+    if (existing) return existing;
+    const group = {
+      name: computer?.display_name ?? displayName,
+      sourceCount: 0,
+      lastAccepted: undefined,
+      unassigned: Boolean(inventory?.computers && !computer),
+    };
+    groupedDevices.set(key, group);
+    return group;
+  }
+  for (const source of sourceRows) {
+    const group = groupFor(source.device_id, source.device_display_name);
+    group.sourceCount += 1;
+    const accepted = source.last_accepted_at;
+    if (
+      accepted !== undefined &&
+      (group.lastAccepted == null || (accepted !== null && accepted > group.lastAccepted))
+    ) {
+      group.lastAccepted = accepted;
     }
-  >();
-  for (const src of sourceRows) {
-    const prev = groupedDevices.get(src.device_id);
-    const prevStamp = prev?.lastAccepted;
-    const nextStamp =
-      src.last_accepted_at !== undefined && src.last_accepted_at !== null
-        ? prevStamp && src.last_accepted_at < prevStamp
-          ? prevStamp
-          : src.last_accepted_at
-        : (prevStamp ?? src.last_accepted_at);
-    groupedDevices.set(src.device_id, {
-      name: src.device_display_name,
-      sources: [...(prev?.sources ?? []), src],
-      lastAccepted: nextStamp,
-    });
+  }
+  if (inventory?.computers) {
+    for (const device of inventory.devices) {
+      if (hasProjectAccess(device, scope)) groupFor(device.device_id, device.display_name);
+    }
   }
   const deviceCards = [...groupedDevices.entries()].map(([id, info]) => ({
     id,
@@ -242,13 +278,19 @@ export function OverviewView({
           onClick={() => onNavigate("devices")}
         >
           <div className="cmh-kpi-card__top">
-            <span>已授权设备</span>
+            <span>{stats && !computerStats ? "授权连接" : "已授权设备"}</span>
             <Monitor size={17} />
           </div>
           <strong className="cmh-kpi-card__value">
-            {stats ? stats.device_connections.toLocaleString("zh-CN") : "—"}
+            {authorizedCount?.toLocaleString("zh-CN") ?? "—"}
           </strong>
-          <small>拥有当前范围读写授权的设备</small>
+          <small>
+            {unassignedCount > 0
+              ? `${unassignedCount.toLocaleString("zh-CN")} 条授权待归类`
+              : stats && !computerStats
+                ? "当前项目有效的授权连接"
+                : "当前项目已归类的电脑"}
+          </small>
         </button>
 
         <button
@@ -263,7 +305,7 @@ export function OverviewView({
           <strong className="cmh-kpi-card__value">
             {stats ? stats.agent_connections.toLocaleString("zh-CN") : "—"}
           </strong>
-          <small>当前范围处于有效状态的来源</small>
+          <small>当前项目的有效 Agent 来源</small>
         </button>
 
         <button
@@ -400,11 +442,15 @@ export function OverviewView({
 
         <div className="cmh-stack">
           {/* Connected Devices Summary */}
-          <section className="cmh-panel" aria-label="已连接设备概览">
+            <section className="cmh-panel" aria-label="已连接设备概览">
             <div className="cmh-panel__header">
               <div>
                 <h2>已授权设备</h2>
-                <p>仅展示当前范围有效授权的连接，不代表实时在线</p>
+                <p>
+                  {computerStats
+                    ? "按电脑汇总当前项目的授权与来源。"
+                    : "当前项目的有效授权与来源。"}
+                </p>
               </div>
               <Button
                 variant="ghost"
@@ -453,16 +499,20 @@ export function OverviewView({
                       <div className="cmh-compact-device__info">
                         <strong>{dev.name}</strong>
                         <span>
-                          {dev.sources.length} 个来源 ·{" "}
-                          {dev.lastAccepted
-                            ? `最近上传 ${formatTimestamp(dev.lastAccepted)}`
-                            : dev.lastAccepted === null
-                              ? "尚无上传记录"
-                              : "上传时间待确认"}
+                          {dev.sourceCount > 0 ? (
+                            <>
+                              {dev.sourceCount} 个来源 ·{" "}
+                              {dev.lastAccepted
+                                ? `最近上传 ${formatTimestamp(dev.lastAccepted)}`
+                                : dev.lastAccepted === null
+                                  ? "尚无上传记录"
+                                  : "上传时间待确认"}
+                            </>
+                          ) : "暂无有效来源"}
                         </span>
                       </div>
-                      <Badge tone="emerald" dot>
-                        已授权
+                      <Badge tone={dev.unassigned ? "neutral" : "emerald"} dot>
+                        {dev.unassigned ? "待归类" : "已授权"}
                       </Badge>
                     </li>
                   );

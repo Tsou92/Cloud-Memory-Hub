@@ -11,6 +11,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from cloud_memory_hub.computer_inventory import ComputerAssignment, ComputerInventory
 from cloud_memory_hub.events import EventEnvelope
 from cloud_memory_hub.governance_execution import ExecuteRequest
 from cloud_memory_hub.governance_plan import PreviewRequest
@@ -93,6 +94,7 @@ def create_remote_api(
     public_origin=None,
 ) -> Starlette:
     pairing_store = PairingStore(ingest, public_origin) if public_origin is not None else None
+    computers = ComputerInventory(store)
 
     def configured_pairings():
         if pairing_store is None:
@@ -140,9 +142,16 @@ def create_remote_api(
     async def devices(request: Request):
         require_admin(request)
         if request.method in {"GET", "HEAD"}:
-            return response({"devices": await run_in_threadpool(store.list_devices)})
+            return response(await run_in_threadpool(computers.list))
         body = await read_body(request, NamedResource)
         return issued_response(await run_in_threadpool(store.create_device, body), 201)
+
+    async def assign_computer(request: Request):
+        require_admin(request)
+        body = await read_body(request, ComputerAssignment)
+        return response(
+            await run_in_threadpool(computers.assign, str(request.path_params["device_id"]), body)
+        )
 
     async def grants(request: Request):
         require_admin(request)
@@ -275,6 +284,7 @@ def create_remote_api(
             Route("/hub/v1/governance/execute", governance_execute, methods=["POST"]),
             Route("/hub/v1/projects", projects, methods=["GET", "POST"]),
             Route("/hub/v1/devices", devices, methods=["GET", "POST"]),
+            Route("/hub/v1/devices/{device_id:uuid}/computer", assign_computer, methods=["PUT"]),
             Route("/hub/v1/devices/{device_id:uuid}/grants", grants, methods=["PUT"]),
             Route("/hub/v1/devices/{device_id:uuid}/rotate", rotate, methods=["POST"]),
             Route("/hub/v1/devices/{device_id:uuid}/revoke", revoke, methods=["POST"]),

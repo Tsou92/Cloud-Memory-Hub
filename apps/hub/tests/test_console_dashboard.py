@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import secrets
 import sqlite3
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
@@ -131,6 +132,151 @@ def test_network_counts_authorized_sources_and_deduplicates_devices(tmp_path):
                 stats = (await fetch(web, admin, scope)).json()["statistics"]
                 assert stats["agent_connections"] == expected
                 assert stats["device_connections"] == int(expected > 0)
+
+    asyncio.run(scenario())
+
+
+def test_three_computers_with_six_paired_agents(tmp_path):
+    config = config_for(tmp_path)
+
+    async def scenario():
+        async with fixture(config) as (_, web):
+            admin = {"Authorization": "Bearer " + config.admin_token}
+            project = await web.post(
+                "/hub/v1/projects", headers=admin, json={"display_name": "Synthetic computers"}
+            )
+            assert project.status_code == 201
+            scope = project.json()["project_id"]
+            devices = []
+            for index in range(6):
+                created = await web.post(
+                    "/hub/v1/pairings",
+                    headers=admin,
+                    json={"scope_id": scope, "display_name": f"Synthetic Agent {index}"},
+                )
+                assert created.status_code == 201
+                invitation = created.json()
+                claimant = secrets.token_urlsafe(32)
+                claim = await web.post(
+                    "/hub/v1/pairings/claim",
+                    json={
+                        "pairing_id": invitation["pairing_id"],
+                        "invitation_secret": invitation["invitation_secret"],
+                        "claimant_secret": claimant,
+                    },
+                )
+                assert claim.status_code == 200
+                pairing = claim.json()
+                device = pairing["device_id"]
+                headers = {"Authorization": f"Bearer cmhdev_v1_{device}_{claimant}"}
+                devices.append((device, pairing["source_id"], headers))
+
+            baseline = (await fetch(web, admin, scope)).json()
+            assert baseline["statistics"]["agent_connections"] == 6
+            assert baseline["computers"] == {"authorized": 0, "unassigned_connections": 6}
+
+            first, first_source, device_headers = devices[0]
+            existing_session = (await web.get("/hub/v1/session", headers=device_headers)).json()
+            path = f"/hub/v1/devices/{first}/computer"
+            create = {
+                "expected_computer_id": None,
+                "computer_id": None,
+                "new_computer": {"display_name": "Synthetic Mac mini"},
+            }
+            assert (await web.put(path, headers=device_headers, json=create)).status_code == 403
+            assert (
+                await web.put(
+                    path, headers={**admin, "Origin": "https://elsewhere.test"}, json=create
+                )
+            ).status_code == 403
+
+            computer_ids = []
+            for index, name in enumerate(
+                ("Synthetic Mac mini", "Synthetic MacBook", "Synthetic PC")
+            ):
+                primary = f"/hub/v1/devices/{devices[index * 2][0]}/computer"
+                secondary = f"/hub/v1/devices/{devices[index * 2 + 1][0]}/computer"
+                body = {**create, "new_computer": {"display_name": name}}
+                result = await web.put(primary, headers=admin, json=body)
+                assert result.status_code == 200
+                computer_id = result.json()["computer_id"]
+                computer_ids.append(computer_id)
+                assert (await web.put(primary, headers=admin, json=body)).json() == result.json()
+                assert (await web.put(secondary, headers=admin, json=body)).json() == {
+                    "detail": "computer_name_in_use"
+                }
+                linked = await web.put(
+                    secondary,
+                    headers=admin,
+                    json={"expected_computer_id": None, "computer_id": computer_id},
+                )
+                assert linked.status_code == 200
+
+            inventory = (await web.get("/hub/v1/devices", headers=admin)).json()
+            assert {row["computer_id"] for row in inventory["computers"]} == set(computer_ids)
+            assert {row["device_id"]: row["computer_id"] for row in inventory["devices"]} == {
+                device: computer_ids[index // 2] for index, (device, _, _) in enumerate(devices)
+            }
+            result = (await fetch(web, admin, scope)).json()
+            assert result["computers"] == {"authorized": 3, "unassigned_connections": 0}
+            assert result["statistics"]["device_connections"] == 6
+            assert result["statistics"]["agent_connections"] == 6
+            assert (
+                await web.get("/hub/v1/session", headers=device_headers)
+            ).json() == existing_session
+            assert (
+                await web.get(f"/hub/v1/sources/{first_source}/access", headers=device_headers)
+            ).status_code == 200
+
+            conflict = await web.put(
+                path,
+                headers=admin,
+                json={"expected_computer_id": None, "computer_id": computer_ids[1]},
+            )
+            assert conflict.status_code == 409
+            assert conflict.json() == {"detail": "computer_assignment_changed"}
+
+            cleared = await web.put(
+                path,
+                headers=admin,
+                json={"expected_computer_id": computer_ids[0], "computer_id": None},
+            )
+            assert cleared.json()["computer_id"] is None
+            result = (await fetch(web, admin, scope)).json()
+            assert result["computers"] == {"authorized": 3, "unassigned_connections": 1}
+            assert result["statistics"]["agent_connections"] == 6
+            linked_again = await web.put(
+                path,
+                headers=admin,
+                json={"expected_computer_id": None, "computer_id": computer_ids[0]},
+            )
+            assert linked_again.json()["computer_id"] == computer_ids[0]
+
+            for index in (0, 1):
+                revoked = await web.post(
+                    f"/hub/v1/sources/{devices[index][1]}/revoke",
+                    headers=admin,
+                    json={"expected_revision": 1},
+                )
+                assert revoked.status_code == 200
+                result = (await fetch(web, admin, scope)).json()
+                assert result["statistics"]["agent_connections"] == 5 - index
+                assert result["computers"]["authorized"] == 3
+
+            for index, expected_computers in ((0, 3), (1, 2)):
+                device_id = devices[index][0]
+                authorization = next(
+                    row for row in inventory["devices"] if row["device_id"] == device_id
+                )
+                revoked = await web.post(
+                    f"/hub/v1/devices/{device_id}/revoke",
+                    headers=admin,
+                    json={"expected_revision": authorization["revision"]},
+                )
+                assert revoked.status_code == 200
+                result = (await fetch(web, admin, scope)).json()
+                assert result["statistics"]["agent_connections"] == 4
+                assert result["computers"]["authorized"] == expected_computers
 
     asyncio.run(scenario())
 
