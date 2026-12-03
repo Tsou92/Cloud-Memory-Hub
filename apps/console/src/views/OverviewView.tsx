@@ -34,6 +34,7 @@ import {
 } from "../api/hub-backups";
 import { effectiveHubSources, getDevices } from "../api/hub-pairing";
 import { getModelProfiles, type ModelProfile } from "../api/model-profiles";
+import { LatestHandoffCard } from "../components/LatestHandoffCard";
 import { OriginalDrawer } from "../components/OriginalDrawer";
 import {
   Badge,
@@ -230,7 +231,7 @@ export function OverviewView({
       ) : null}
 
       {showHandoff ? (
-        <LatestHandoffCard resource={handoff} onOpen={(id) => setDrawer({ id })} />
+        <LatestHandoffCard {...handoff} onOpen={(id) => setDrawer({ id })} />
       ) : null}
 
       {/* Metric Strip */}
@@ -562,76 +563,6 @@ export function OverviewView({
         onClose={() => setDrawer(null)}
       />
     </div>
-  );
-}
-
-function LatestHandoffCard({
-  resource,
-  onOpen,
-}: {
-  resource: Resource<LatestHandoff | null>;
-  onOpen(id: string): void;
-}) {
-  const { data, error, loading } = resource;
-  const document = data?.document;
-  const groups = document
-    ? [
-        { name: "已做决定", entries: document.decisions },
-        { name: "当前阻塞", entries: document.blockers },
-        { name: "下一步", entries: document.next_steps },
-      ]
-    : [];
-
-  return (
-    <section className="cmh-panel" aria-labelledby="cmh-latest-handoff">
-      <div className="cmh-panel__header">
-        <h2 id="cmh-latest-handoff">继续上次任务</h2>
-        {data ? (
-          <Button size="sm" variant="secondary" onClick={() => onOpen(data.record_id)}>
-            查看原文
-          </Button>
-        ) : null}
-      </div>
-      {loading ? (
-        <p className="cmh-muted" role="status">正在读取任务交接…</p>
-      ) : null}
-      {error ? (
-        <p className="cmh-alert cmh-alert--danger" role="alert">{error}</p>
-      ) : null}
-      {!loading && !error && !data ? (
-        <p className="cmh-muted">当前项目还没有任务交接。</p>
-      ) : null}
-      {data && document ? (
-        <div className="cmh-latest-handoff">
-          <strong>{document.goal}</strong>
-          {data.accepted_at !== null ? (
-            <small className="cmh-muted">{formatTimestamp(data.accepted_at)}</small>
-          ) : null}
-          <p>{document.state}</p>
-          <div className="cmh-handoff-cols cmh-latest-handoff__groups">
-            {groups.filter(({ entries }) => entries.length > 0).map(({ name, entries }) => (
-              <div key={name} className="cmh-handoff-group">
-                <h3>{name}</h3>
-                <ul>
-                  {entries.map((entry, index) => (
-                    <li key={index}>
-                      <button
-                        type="button"
-                        title="查看原文"
-                        onClick={() => onOpen(data.record_id)}
-                      >
-                        {entry}
-                        <ArrowRight size={13} aria-hidden="true" />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : null}
-    </section>
   );
 }
 
