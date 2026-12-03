@@ -158,8 +158,8 @@ export function FirstConversationCheck({
                 </div>
                 {upload === "waiting" ? (
                   <p className="cmh-muted">
-                    发出测试句后点击「检查本次上传」。若一直等待，请确认刚才的对话在配对时绑定的目录里，
-                    Codex 已按宿主提示信任项目钩子，并且发送电脑能访问 Hub。
+                    发出测试句后点击「检查本次上传」。若一直等待，请在配对时绑定的项目目录重新打开 Agent。
+                    使用 Codex 时，请先按宿主提示审查并信任项目钩子。确认发送电脑能访问 Hub 后，重发测试句再检查。
                   </p>
                 ) : null}
                 {upload === "received" ? (

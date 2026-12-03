@@ -204,6 +204,8 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
     expect(await screen.findByRole("button", { name: "检查本次上传" })).toBeTruthy();
     expect(uploadQueries).toEqual([firstCode]);
     expect(confirmButton()).toBeNull();
+    expect(screen.getByText(/在配对时绑定的项目目录重新打开 Agent/)).toBeTruthy();
+    expect(screen.getByText(/使用 Codex 时，请先按宿主提示审查并信任项目钩子/)).toBeTruthy();
     matchingUpload = true;
     await user.click(screen.getByRole("button", { name: "检查本次上传" }));
     expect(await screen.findByText("Hub 已收到本次测试会话")).toBeTruthy();
