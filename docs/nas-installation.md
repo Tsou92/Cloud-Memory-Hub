@@ -15,6 +15,16 @@
 
 已有 Hub 使用 GitHub 上的发行制品升级原实例。新增设备从 Hub 后台发起配对。 [升级指南](development-runtime.md#已有实例升级保持配置和身份) · [设备接入](client-installation.md)
 
+### Windows NAS 安装向导（源码预览）
+
+从本项目源码目录打开 Windows PowerShell，运行下列命令。向导先检查 OpenSSH，按需准备经过校验的临时 Python，然后通过 SSH 部署 NAS。电脑端无需安装 Docker、Python 或 Agent。
+
+```powershell
+& ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $PWD 'scripts/bootstrap-install.ps1')))) -Wizard
+```
+
+输入 NAS 的 SSH 地址或别名。SSH 端口留空会沿用电脑的 SSH 配置，HTTPS 入口留空会使用 NAS 上已登录的 Tailscale。若缺少 OpenSSH 客户端，向导会指引你在 Windows 的「可选功能」中安装。其余预检问题可处理后按回车复测，或输入 `e` 修改参数。预检通过后按回车开始部署，输入 `q` 可退出。安装完成后在打开的后台设置管理员密码，再接入需要的 Agent。
+
 ## 一条命令部署 NAS
 
 选择电脑对应的终端。把 `USER@NAS` 换成 NAS 的 SSH 用户名与地址，或已有的 SSH 别名。可以在任意目录运行。

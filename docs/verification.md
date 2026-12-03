@@ -1,5 +1,7 @@
 # 验证计划与需求追踪
 
+2026-12-03 Windows NAS 首装向导（FR-01、FR-02、FR-03、FR-12、ENG-01）。PowerShell 7 回归覆盖缺少 OpenSSH 时在下载前停止、预检失败后重试、修改 NAS 后重新预检、成功后主动确认安装和预检后取消。回归在 macOS 隔离测试中模拟 Windows 平台检测。真实 Windows PowerShell 5.1、无 Python 的运行时准备和空白 Windows 到 NAS 的首装另行验收。见 [ADR-0080](adr/0080-clean-first-run.md)。
+
 2026-12-03 首次接续检查（FR-01、FR-02、FR-07、FR-12）。控制台回归验证旧会话、其他来源、助手内容和历史导入均不能满足本次钩子回执，重新生成测试码会结束前一次检查。用两台独立的 Apple Silicon macOS 虚拟机、同项目的真实 Hub、Claude Code 和 Codex CLI 验证网页生成测试码、接受钩子上传、Codex 已有会话下一轮收到测试码及用户确认。模型端使用本地测试替身。真实浏览器在 390 px 下复测通过。见 [ADR-0080](adr/0080-clean-first-run.md)。
 
 2026-11-30 后台更新和回退（FR-11、FR-12、FR-13、ENG-01）。检查正式发行版、管理员发起和状态恢复，验证准备失败时原服务继续处理请求，以及候选改写数据副本后启动失败时原镜像、原卷和实例身份恢复。`make check-container` 和发行流水线包含隔离 Compose 演练。见 [ADR-0081](adr/0081-managed-release-updates.md) 和[验收记录](reviews/2026-11-30-managed-release-updates.md)。

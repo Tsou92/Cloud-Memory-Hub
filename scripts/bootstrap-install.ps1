@@ -7,6 +7,7 @@
     [string]$Origin,
     [string]$TailscaleContainer,
     [switch]$OpenAdmin,
+    [switch]$Wizard,
     [switch]$VerifyOnly
 )
 
@@ -16,6 +17,9 @@ $cmhRelease = "https://github.com/Tsou92/Cloud-Memory-Hub/releases/download/$cmh
 $cmhArchiveName = "cloud-memory-hub-$cmhTag-source.tar.gz"
 $cmhTemp = Join-Path ([IO.Path]::GetTempPath()) ('cmh-release-' + [Guid]::NewGuid().ToString('N'))
 $cmhIsWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+if ($Wizard -and $PSBoundParameters.Count -ne 1) {
+    throw '请单独使用 -Wizard，向导会询问 NAS 连接参数。'
+}
 if (-not $cmhIsWindows -and -not $VerifyOnly) {
     throw 'Mac 和 Linux 请使用对应的终端安装命令。'
 }
@@ -27,12 +31,72 @@ if (-not $cmhCurl) {
 }
 if (-not $VerifyOnly) {
     if ($Local -and $Nas) { throw '请选择 -Local 或 -Nas，分别部署到本机或 NAS。' }
-    if (-not $Local -and ([string]::IsNullOrWhiteSpace($Nas) -or $Nas -ceq 'USER@NAS')) {
+    if (-not $Wizard -and -not $Local -and ([string]::IsNullOrWhiteSpace($Nas) -or $Nas -ceq 'USER@NAS')) {
         throw '请把 USER@NAS 换成 NAS 的 SSH 用户名和地址，或填写已有的 SSH 别名。'
     }
     if (-not $Local -and -not (Get-Command ssh.exe -CommandType Application -ErrorAction SilentlyContinue)) {
         throw '请在 Windows「设置 → 可选功能」安装 OpenSSH 客户端，然后重新运行同一条命令。'
     }
+}
+
+function Read-CmhNasOptions {
+    while ($true) {
+        $target = (Read-Host 'NAS 的 SSH 地址（用户名@地址、SSH 别名，或 q 退出）').Trim()
+        if ($target -eq 'q') { return }
+        if ($target -ceq 'USER@NAS' -or $target -cnotmatch '\A(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?(?:[A-Za-z0-9][A-Za-z0-9_.-]*|\[[0-9A-Fa-f:]+\])\z') {
+            Write-Host '请输入实际的 SSH 地址或别名。'
+            continue
+        }
+        $sshPortText = (Read-Host 'SSH 端口（回车沿用 SSH 配置）').Trim()
+        if ($sshPortText -and
+            ($sshPortText -cnotmatch '\A[0-9]{1,5}\z' -or [int]$sshPortText -lt 1 -or [int]$sshPortText -gt 65535)) {
+            Write-Host 'SSH 端口须是 1 到 65535 的整数。'
+            continue
+        }
+        $publicOrigin = (Read-Host '已有 HTTPS 入口（回车使用 NAS 上已登录的 Tailscale）').Trim()
+        $originMatch = [regex]::Match($publicOrigin, '\Ahttps://[A-Za-z0-9.-]+(?::([1-9][0-9]{0,4}))?\z')
+        if ($publicOrigin -and (-not $originMatch.Success -or [int]$originMatch.Groups[1].Value -gt 65535)) {
+            Write-Host '请输入 HTTPS 地址，例如 https://hub.example.com，或留空使用 Tailscale。'
+            continue
+        }
+        $options = @('--tag', $cmhTag, '--nas', $target, '--nas-only')
+        if ($sshPortText) { $options += @('--ssh-port', $sshPortText) }
+        if ($publicOrigin) { $options += @('--origin', $publicOrigin) }
+        return $options
+    }
+}
+
+function Invoke-CmhInstaller {
+    param([string[]]$Options, [ref]$ExitCode)
+    $PSNativeCommandUseErrorActionPreference = $false
+    & $pythonExe @pythonArgs -I $runner $archive $cmhTag @Options
+    $ExitCode.Value = $LASTEXITCODE
+}
+
+function Invoke-CmhNasWizard {
+    param([string[]]$Options, [ref]$ExitCode)
+    while ($Options.Count -gt 0) {
+        Write-Host '正在检查 NAS 的 SSH、Docker、Compose 和部署参数。'
+        Invoke-CmhInstaller ($Options + '--preflight') $ExitCode
+        $ready = $ExitCode.Value -eq 0
+        $prompt = if ($ready) {
+            '按回车开始安装，输入 e 修改参数，或 q 退出'
+        } else {
+            '处理上面的提示后按回车复测，输入 e 修改参数，或 q 退出'
+        }
+        do { $answer = (Read-Host $prompt).Trim().ToLowerInvariant() }
+        while ($answer -notin @('', 'e', 'q'))
+        if ($answer -eq 'q') { break }
+        if ($answer -eq 'e') {
+            $Options = @(Read-CmhNasOptions)
+            continue
+        }
+        if ($ready) {
+            Invoke-CmhInstaller $Options $ExitCode
+            return
+        }
+    }
+    $ExitCode.Value = 0
 }
 
 function Get-CmhReleaseFile {
@@ -105,6 +169,12 @@ function Get-CmhPython {
     }
 }
 
+if ($Wizard) {
+    Write-Host 'Cloud Memory Hub 首次部署 · Windows 通过 SSH 连接 NAS'
+    $wizardOptions = @(Read-CmhNasOptions)
+    if (-not $wizardOptions.Count) { return }
+}
+
 try {
     [IO.Directory]::CreateDirectory($cmhTemp) | Out-Null
     $checksums = Join-Path $cmhTemp 'SHA256SUMS'
@@ -128,7 +198,9 @@ try {
     }
     Write-Host '发行源码包校验通过。'
 
-    if ($VerifyOnly) {
+    if ($Wizard) {
+        $installerArgs = $wizardOptions
+    } elseif ($VerifyOnly) {
         $installerArgs = @('--help')
     } else {
         $installerArgs = @('--tag', $cmhTag)
@@ -151,10 +223,10 @@ from pathlib import Path
 import subprocess
 import sys
 import tarfile
+import tempfile
 
 archive, tag, *arguments = sys.argv[1:]
-root = Path(archive).parent / "source"
-root.mkdir()
+root = Path(tempfile.mkdtemp(prefix="source-", dir=Path(archive).parent))
 files = (
     "scripts/install_hub.py",
     "scripts/install_local_docker.py",
@@ -190,8 +262,6 @@ raise SystemExit(
     if ($python.Count -gt 0) {
         $pythonExe = $python[0]
         $pythonArgs = @($python | Select-Object -Skip 1)
-        & $pythonExe @pythonArgs -I $runner $archive $cmhTag @installerArgs
-        $installerExit = $LASTEXITCODE
     } else {
         if (-not $cmhIsWindows) { throw '验证安装器需要 Python 3.11 或更高版本。' }
         $architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
@@ -218,14 +288,27 @@ raise SystemExit(
         } finally {
             $zip.Dispose()
         }
-        $oldCache = $env:UV_CACHE_DIR
-        $oldPython = $env:UV_PYTHON_INSTALL_DIR
-        try {
+        $pythonExe = $uv
+        $pythonArgs = @(
+            'run', '--no-project', '--no-config', '--no-env-file', '--isolated',
+            '--managed-python', '--python', '3.12.13', '--no-progress', 'python'
+        )
+    }
+    $oldCache = $env:UV_CACHE_DIR
+    $oldPython = $env:UV_PYTHON_INSTALL_DIR
+    try {
+        if ($python.Count -eq 0) {
             $env:UV_CACHE_DIR = Join-Path $cmhTemp 'cache'
             $env:UV_PYTHON_INSTALL_DIR = Join-Path $cmhTemp 'python'
-            & $uv run --no-project --no-config --no-env-file --isolated --managed-python --python 3.12.13 --no-progress python -I $runner $archive $cmhTag @installerArgs
-            $installerExit = $LASTEXITCODE
-        } finally {
+        }
+        $installerExit = 0
+        if ($Wizard) {
+            Invoke-CmhNasWizard $installerArgs ([ref]$installerExit)
+        } else {
+            Invoke-CmhInstaller $installerArgs ([ref]$installerExit)
+        }
+    } finally {
+        if ($python.Count -eq 0) {
             $env:UV_CACHE_DIR = $oldCache
             $env:UV_PYTHON_INSTALL_DIR = $oldPython
         }
