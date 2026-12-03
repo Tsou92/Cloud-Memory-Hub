@@ -12,14 +12,35 @@ export const agents = {
 
 export type Agent = keyof typeof agents;
 
-export const agentSharing = {
-  claude: "Apple Silicon Mac 上加载项目钩子后，可自动采集会话和在下一轮召回。",
-  codex: "Apple Silicon Mac 上信任项目钩子后，可自动采集会话和在下一轮召回。",
-  antigravity: "Apple Silicon Mac 的 Antigravity 线程加载项目钩子后，可自动采集会话和在下一轮召回。",
-  opencode: "可按需调用 MCP 读写和保存任务交接。",
-  hermes: "可按需调用 MCP 读写和保存任务交接。",
-  generic: "可按需调用 MCP 读写和保存任务交接。自动化取决于宿主支持和已启用的配置。",
-} satisfies Record<Agent, string>;
+const mcpOnly = { projectHooks: false, history: "暂无内置导入", hint: "" };
+
+export const agentCapabilities = {
+  claude: {
+    projectHooks: true,
+    history: "可按目录导入",
+    hint: "在绑定的项目目录打开 Claude Code CLI，加载已安装的项目钩子。",
+  },
+  codex: {
+    projectHooks: true,
+    history: "可按目录导入",
+    hint: "在绑定的项目目录打开会话，并按 Codex 的提示审查和信任项目钩子。",
+  },
+  antigravity: {
+    projectHooks: true,
+    history: "T3 Code 本地来源导入",
+    hint: "选择 Antigravity 线程，并在绑定的项目目录加载钩子。",
+  },
+  opencode: {
+    ...mcpOnly,
+    projectHooks: true,
+    hint: "OpenCode 2.2 或更新的 2.x 版本可加载项目插件。请在绑定目录重启 OpenCode。",
+  },
+  hermes: mcpOnly,
+  generic: {
+    ...mcpOnly,
+    hint: "将生成的 MCP 配置导入宿主。额外自动化取决于所用扩展。",
+  },
+} satisfies Record<Agent, { projectHooks: boolean; history: string; hint: string }>;
 
 export interface Invitation {
   pairing_id: string;
@@ -246,8 +267,7 @@ const unixInstallProgram =
 export function invitationInstructions(invitation: Invitation, agent: Agent) {
   const origin = safeOrigin(invitation.origin);
   const link = `${origin}/hub/connect#pairing_id=${invitation.pairing_id}&secret=${invitation.invitation_secret}`;
-  const projectAutomation =
-    agent === "claude" || agent === "codex" || agent === "antigravity";
+  const projectAutomation = agentCapabilities[agent].projectHooks;
   const workspaceOption = projectAutomation
     ? 'if [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ]; then set -- "$@" --managed-workspace; fi; '
     : "";

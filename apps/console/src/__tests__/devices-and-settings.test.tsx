@@ -7,6 +7,7 @@ const INSTANCE = "11111111-2222-4333-8444-555555555555";
 const SCOPE = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const DEV_ID = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const SRC_ID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+const OTHER_SRC_ID = "ffffffff-ffff-4fff-8fff-ffffffffffff";
 const PAIRING_ID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const BACKUP_A = "cmh-backup-20261118T010000000000Z-" + "a".repeat(32);
 const BACKUP_B = "cmh-backup-20261117T010000000000Z-" + "b".repeat(32);
@@ -18,6 +19,39 @@ function jsonResponse(body: unknown, status = 200) {
   });
 }
 
+function testConversation(text: string, source: string, role: string, captureKind: string) {
+  return {
+    kind: "history",
+    record_id: `cmhe:${PAIRING_ID}`,
+    content: JSON.stringify({
+      protocol_version: 1,
+      event_id: PAIRING_ID,
+      instance_id: INSTANCE,
+      device_id: DEV_ID,
+      source_id: source,
+      scope_id: SCOPE,
+      conversation_id: PAIRING_ID,
+      record_id: PAIRING_ID,
+      revision: 1,
+      kind: "conversation_turn",
+      occurred_at: null,
+      privacy_policy: "cmh-credentials-v1",
+      content: {
+        messages: [{ role, text }],
+        metadata: { capture_kind: captureKind, capture_version: 1 },
+      },
+    }),
+    agent_id: `cmh:${source}`,
+    session_id: PAIRING_ID,
+    content_offset: 0,
+    next_content_offset: null,
+    layer: null,
+    source: "cloud-memory-hub.agent",
+    source_raw_ids: [],
+    memory_at: null,
+  };
+}
+
 describe("Devices management, one-link wizard, and Settings tabs", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -26,7 +60,8 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
 
   it("displays connected devices directly and generates a 10-minute pairing link in a modal", async () => {
     window.history.replaceState({}, "", "/?view=devices");
-    let conversationReceived = false;
+    let matchingUpload = false;
+    const uploadQueries: string[] = [];
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
@@ -94,13 +129,38 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
               device_display_name: "办公室 Mac mini",
               device_status: "active",
               last_accepted_at: null,
-              conversation_received: conversationReceived,
+              conversation_received: true,
             },
           ],
           sources_total: 1,
           next_offset: null,
           visible_memory_total: null,
           visible_history_total: null,
+        });
+      }
+      if (url.endsWith("/hub/v1/console/read/history-search")) {
+        const { query, scope_id } = JSON.parse(String(init?.body));
+        expect(scope_id).toBe(SCOPE);
+        uploadQueries.push(query);
+        const items = matchingUpload
+          ? [testConversation(query, SRC_ID, "user", "visible_hook")]
+          : [
+              testConversation("旧消息", SRC_ID, "user", "visible_hook"),
+              testConversation(query, OTHER_SRC_ID, "user", "visible_hook"),
+              testConversation(query, SRC_ID, "assistant", "visible_hook"),
+              testConversation(query, SRC_ID, "user", "historical_import"),
+            ];
+        return jsonResponse({
+          schema_version: 1,
+          authority: "administrator",
+          instance_id: INSTANCE,
+          scope_id,
+          operation: "history-search",
+          content_trust: "untrusted_history",
+          items,
+          returned_count: items.length,
+          next_offset: null,
+          candidate_limit_reached: false,
         });
       }
       if (url.endsWith("/hub/v1/pairings") && init?.method === "POST") {
@@ -132,25 +192,29 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
       await screen.findByRole("heading", { level: 3, name: "办公室 Mac mini" }),
     ).toBeTruthy();
     expect(await screen.findByText("最近上传：尚无记录")).toBeTruthy();
-    expect(screen.getByText("等待核验会话")).toBeTruthy();
-    const confirmReadback = screen.getByRole<HTMLButtonElement>("button", {
-      name: "确认已接续",
-    });
-    expect(confirmReadback.disabled).toBe(true);
-    conversationReceived = true;
-    await user.click(screen.getByRole("button", { name: "刷新" }));
     expect(await screen.findByText("已收到会话")).toBeTruthy();
-    expect(screen.getByText("Hub 已收到会话，等待确认接续")).toBeTruthy();
-    expect(screen.queryByText("接续已由你确认（本次检查）")).toBeNull();
+    const confirmButton = () => screen.queryByRole("button", { name: "确认已接续" });
+    const currentCode = () =>
+      screen.getByText(/这个项目的接续测试码是/).textContent?.match(/CMHTEST[a-f0-9]{20}/)?.[0];
+    expect(confirmButton()).toBeNull();
+    await user.click(screen.getByRole("button", { name: "生成测试码" }));
+    const firstCode = currentCode();
+    expect(firstCode).toMatch(/^CMHTEST[a-f0-9]{20}$/);
+    await user.click(screen.getByRole("button", { name: "检查本次上传" }));
+    expect(await screen.findByRole("button", { name: "检查本次上传" })).toBeTruthy();
+    expect(uploadQueries).toEqual([firstCode]);
+    expect(confirmButton()).toBeNull();
+    expect(screen.getByText(/在配对时绑定的项目目录重新打开 Agent/)).toBeTruthy();
+    expect(screen.getByText(/使用 Codex 时，请先按宿主提示审查并信任项目钩子/)).toBeTruthy();
+    matchingUpload = true;
+    await user.click(screen.getByRole("button", { name: "检查本次上传" }));
+    expect(await screen.findByText("Hub 已收到本次测试会话")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "确认已接续" }));
     expect(screen.getByText("接续已由你确认（本次检查）")).toBeTruthy();
-    conversationReceived = false;
-    await user.click(screen.getByRole("button", { name: "刷新" }));
-    expect(await screen.findByText("等待核验会话")).toBeTruthy();
-    conversationReceived = true;
-    await user.click(screen.getByRole("button", { name: "刷新" }));
-    expect(await screen.findByText("Hub 已收到会话，等待确认接续")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "生成新测试码" }));
+    expect(currentCode()).not.toBe(firstCode);
     expect(screen.queryByText("接续已由你确认（本次检查）")).toBeNull();
+    expect(confirmButton()).toBeNull();
 
     // Open Connect New Agent modal
     await user.click(screen.getByRole("button", { name: /连接新 Agent/ }));
@@ -158,7 +222,12 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
       name: "T3 Code (Antigravity)",
     });
     await user.click(agyRadio);
-    expect(screen.getByText(/Antigravity 线程加载项目钩子后/)).toBeTruthy();
+    expect(screen.getByText("T3 Code 本地来源导入")).toBeTruthy();
+    await user.click(screen.getByRole("radio", { name: "OpenCode" }));
+    expect(screen.getByText("暂无内置导入")).toBeTruthy();
+    expect(screen.getByText(/OpenCode 2.2 或更新的 2.x 版本/)).toBeTruthy();
+    expect(screen.getAllByText("Apple Silicon Mac 项目钩子")).toHaveLength(2);
+    await user.click(agyRadio);
     const devInput = await screen.findByLabelText(/为这台电脑起一个易识别的设备名/);
     await user.type(devInput, "家里 MacBook Pro");
     await user.click(

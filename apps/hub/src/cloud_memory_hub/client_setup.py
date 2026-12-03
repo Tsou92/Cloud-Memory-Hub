@@ -207,6 +207,7 @@ _HOOK_TARGETS = {
     "claude": ".claude/settings.local.json",
     "codex": ".codex/hooks.json",
     "antigravity": ".agents/hooks.json",
+    "opencode": ".opencode/plugins/cloud-memory-hub.js",
 }
 _AGENT_ALIASES = {"t3-code": "antigravity"}
 # DeepSeek Harness has no shell hooks. packages/dsh-plugin reads this home-relative
@@ -227,6 +228,15 @@ def _managed_hook_command(value):
         and "--config-file" in parts
         and ("claude-hook" in parts or "codex-hook" in parts or "antigravity-hook" in parts)
     )
+
+
+def _opencode_plugin(raw, project, argv):
+    binding = json.dumps({"workspace": str(project), "argv": argv}, ensure_ascii=True)
+    plugin = Path(__file__).with_name("opencode_plugin.js").read_bytes()
+    proposed = f"const binding = {binding};\n".encode() + plugin
+    if raw is not None and raw != proposed:
+        raise ClientSetupError("automation_configuration_conflict")
+    return proposed
 
 
 def _merge_antigravity_hooks(raw, command):
@@ -389,6 +399,8 @@ def install_automation(config_file, *, agent, workspace, home=None, executable=N
                     if agent == "dsh"
                     else _merge_antigravity_hooks(original, invocation)
                     if agent == "antigravity"
+                    else _opencode_plugin(original, project, argv)
+                    if agent == "opencode"
                     else _merge_automation_hooks(original, invocation)
                 )
                 installation.plan(agent, [(target, proposed, original)])

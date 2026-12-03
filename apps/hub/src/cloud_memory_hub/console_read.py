@@ -111,7 +111,11 @@ class ConsoleRead:
                 "instance_id": self.access.instance_id,
                 "version": self.version,
                 "build_revision": self.build_revision,
-                "features": ["scoped_console_reads", "scoped_console_ask"],
+                "features": [
+                    "scoped_console_reads",
+                    "scoped_console_ask",
+                    "latest_project_handoff",
+                ],
                 "projects": [dict(row) for row in rows[: request.limit]],
                 "next_offset": request.offset + request.limit
                 if len(rows) > request.limit
@@ -179,6 +183,25 @@ class ConsoleRead:
             self,
             request.scope_id,
             self.request_privacy(session_credential),
+        )
+
+    async def latest_handoff(self, request, *, session_credential=""):
+        scope_id = request.scope_id
+        if scope_id == "global":
+            raise AccessError("console_scope_not_found", 404)
+        await self.require_scope(scope_id)
+        privacy = self.request_privacy(session_credential)
+        latest = await self.reads.originals.latest_handoff(scope_id, privacy)
+        await self.require_scope(scope_id)
+        return self._metadata(
+            {
+                "schema_version": 1,
+                "instance_id": self.access.instance_id,
+                "scope_id": scope_id,
+                "content_trust": "untrusted_history",
+                "handoff": latest,
+            },
+            privacy,
         )
 
     async def read(self, operation, request, *, session_credential=""):

@@ -250,7 +250,7 @@ if (navigator.userAgent.includes('Windows')) byId('platform').value = 'windows';
 function render() {
   const agent = byId('agent').value;
   const windows = byId('platform').value === 'windows';
-  const projectAutomation = agent === 'claude' || agent === 'codex' || agent === 'antigravity';
+  const projectAutomation = ['claude', 'codex', 'antigravity', 'opencode'].includes(agent);
   const unixProgram = 'umask 077; cmh_file=$(mktemp) || exit 1; '
     + 'trap \'rm -f -- "$cmh_file"\' EXIT; '
     + __CMH_HUB_SHELL_FETCH__

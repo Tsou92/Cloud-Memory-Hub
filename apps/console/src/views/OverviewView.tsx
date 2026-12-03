@@ -17,11 +17,13 @@ import { summarizeHistoryItem } from "../api/history-display";
 import {
   getAllHubSources,
   getHubDashboard,
+  getLatestHandoff,
   type HubDashboardData,
   type HubItem,
   type HubPage,
   type HubProject,
   type HubSource,
+  type LatestHandoff,
   hubErrorMessage,
   readHub,
 } from "../api/hub-api";
@@ -67,14 +69,16 @@ export function OverviewView({
   const instance = bootstrap.instance_id;
   const scope = project.scope_id;
   const isGlobal = scope === "global";
+  const showHandoff = !isGlobal && bootstrap.features.includes("latest_project_handoff");
 
   const [dashboard, setDashboard] =
     useState<Resource<HubDashboardData>>(initialResource);
+  const [handoff, setHandoff] = useState<Resource<LatestHandoff | null>>(initialResource);
   const [sources, setSources] = useState<Resource<HubSource[]>>(initialResource);
   const [activity, setActivity] = useState<Resource<HubPage>>(initialResource);
   const [backups, setBackups] = useState<Resource<BackupStatus>>(initialResource);
   const [models, setModels] = useState<Resource<ModelProfile[]>>(initialResource);
-  const [drawerItem, setDrawerItem] = useState<HubItem | null>(null);
+  const [drawer, setDrawer] = useState<{ id: string; item?: HubItem } | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -97,7 +101,15 @@ export function OverviewView({
       );
     }
 
-    run(getHubDashboard(instance, scope, signal), setDashboard);
+    const dashboardRequest = getHubDashboard(instance, scope, signal);
+    run(dashboardRequest, setDashboard);
+    if (showHandoff) {
+      const handoffRequest = dashboardRequest.catch(() => undefined).then(() => {
+        signal.throwIfAborted();
+        return getLatestHandoff(instance, scope, signal);
+      });
+      run(handoffRequest, setHandoff);
+    }
     run(
       Promise.all([
         getAllHubSources(instance, scope, signal),
@@ -113,7 +125,7 @@ export function OverviewView({
     run(getModelProfiles(signal), setModels, () => "无法读取模型状态");
 
     return () => controller.abort();
-  }, [instance, scope]);
+  }, [instance, scope, showHandoff]);
 
   const stats = dashboard.data?.statistics;
   const activeModel = models.data?.find((m) => m.is_active) ?? null;
@@ -215,6 +227,10 @@ export function OverviewView({
         <p role="alert" className="cmh-alert cmh-alert--danger">
           {dashboard.error}
         </p>
+      ) : null}
+
+      {showHandoff ? (
+        <LatestHandoffCard resource={handoff} onOpen={(id) => setDrawer({ id })} />
       ) : null}
 
       {/* Metric Strip */}
@@ -334,7 +350,7 @@ export function OverviewView({
                       <button
                         type="button"
                         className="cmh-activity-row"
-                        onClick={() => setDrawerItem(item)}
+                        onClick={() => setDrawer({ id: item.record_id, item })}
                       >
                         <div className="cmh-activity-row__head">
                           <Badge tone={preview.badgeTone}>
@@ -541,11 +557,81 @@ export function OverviewView({
       <OriginalDrawer
         instance={instance}
         scope={scope}
-        recordId={drawerItem?.record_id ?? null}
-        initialItem={drawerItem}
-        onClose={() => setDrawerItem(null)}
+        recordId={drawer?.id ?? null}
+        initialItem={drawer?.item}
+        onClose={() => setDrawer(null)}
       />
     </div>
+  );
+}
+
+function LatestHandoffCard({
+  resource,
+  onOpen,
+}: {
+  resource: Resource<LatestHandoff | null>;
+  onOpen(id: string): void;
+}) {
+  const { data, error, loading } = resource;
+  const document = data?.document;
+  const groups = document
+    ? [
+        { name: "已做决定", entries: document.decisions },
+        { name: "当前阻塞", entries: document.blockers },
+        { name: "下一步", entries: document.next_steps },
+      ]
+    : [];
+
+  return (
+    <section className="cmh-panel" aria-labelledby="cmh-latest-handoff">
+      <div className="cmh-panel__header">
+        <h2 id="cmh-latest-handoff">继续上次任务</h2>
+        {data ? (
+          <Button size="sm" variant="secondary" onClick={() => onOpen(data.record_id)}>
+            查看原文
+          </Button>
+        ) : null}
+      </div>
+      {loading ? (
+        <p className="cmh-muted" role="status">正在读取任务交接…</p>
+      ) : null}
+      {error ? (
+        <p className="cmh-alert cmh-alert--danger" role="alert">{error}</p>
+      ) : null}
+      {!loading && !error && !data ? (
+        <p className="cmh-muted">当前项目还没有任务交接。</p>
+      ) : null}
+      {data && document ? (
+        <div className="cmh-latest-handoff">
+          <strong>{document.goal}</strong>
+          {data.accepted_at !== null ? (
+            <small className="cmh-muted">{formatTimestamp(data.accepted_at)}</small>
+          ) : null}
+          <p>{document.state}</p>
+          <div className="cmh-handoff-cols cmh-latest-handoff__groups">
+            {groups.filter(({ entries }) => entries.length > 0).map(({ name, entries }) => (
+              <div key={name} className="cmh-handoff-group">
+                <h3>{name}</h3>
+                <ul>
+                  {entries.map((entry, index) => (
+                    <li key={index}>
+                      <button
+                        type="button"
+                        title="查看原文"
+                        onClick={() => onOpen(data.record_id)}
+                      >
+                        {entry}
+                        <ArrowRight size={13} aria-hidden="true" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </section>
   );
 }
 

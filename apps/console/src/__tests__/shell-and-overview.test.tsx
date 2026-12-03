@@ -23,6 +23,14 @@ describe("Shell switcher, project creation fence, and Overview drawer", () => {
 
   it("auto-selects a single project, renders overview KPIs, and opens the original drawer on activity click", async () => {
     const rawId = "cmhe:99999999-9999-4999-8999-999999999999";
+    const handoffId = "cmhe:99999999-9999-4999-8999-999999999998";
+    const handoffDocument = {
+      goal: "完成隔离环境验收",
+      state: "NAS 已完成预检",
+      decisions: ["复用现有安装器"],
+      blockers: ["等待测试设备"],
+      next_steps: ["验证首次接续"],
+    };
     const envelope = JSON.stringify({
       protocol_version: 1,
       event_id: "11111111-1111-4111-8111-111111111111",
@@ -41,7 +49,7 @@ describe("Shell switcher, project creation fence, and Overview drawer", () => {
       },
     });
 
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       if (url.includes("/hub/v1/console/bootstrap")) {
         return jsonResponse({
@@ -51,10 +59,41 @@ describe("Shell switcher, project creation fence, and Overview drawer", () => {
           instance_id: INSTANCE,
           version: "0.1.10",
           build_revision: "a".repeat(12),
-          features: ["scoped_console_reads", "scoped_console_ask"],
+          features: ["scoped_console_reads", "scoped_console_ask", "latest_project_handoff"],
           projects: [{ scope_id: PROJECT_A, display_name: "合成项目 Alpha" }],
           next_offset: null,
           global_scope: { scope_id: "global", display_name: "全局偏好" },
+        });
+      }
+      if (url.includes("/hub/v1/console/latest-handoff")) {
+        expect(JSON.parse(String(init?.body))).toEqual({ scope_id: PROJECT_A });
+        return jsonResponse({
+          schema_version: 1, instance_id: INSTANCE, scope_id: PROJECT_A,
+          content_trust: "untrusted_history",
+          handoff: { record_id: handoffId, accepted_at: 1763431200, document: handoffDocument },
+        });
+      }
+      if (url.includes("/hub/v1/console/read/history-get")) {
+        expect(JSON.parse(String(init?.body))).toEqual({
+          scope_id: PROJECT_A, record_id: handoffId, content_offset: 0,
+        });
+        return jsonResponse({
+          schema_version: 1, authority: "administrator", instance_id: INSTANCE,
+          scope_id: PROJECT_A, operation: "history-get", content_trust: "untrusted_history",
+          items: [{
+            record_id: handoffId, kind: "history", content_offset: 0, next_content_offset: null,
+            agent_id: "claude", source_raw_ids: [], layer: null, source: null, session_id: null,
+            memory_at: 1763431200,
+            content: JSON.stringify({
+              ...JSON.parse(envelope),
+              kind: "operation",
+              content: {
+                text: JSON.stringify(handoffDocument),
+                metadata: {agent_access_kind: "handoff", agent_access_version: 1},
+              },
+            }),
+          }],
+          returned_count: 1, next_offset: null, candidate_limit_reached: false,
         });
       }
       if (url.includes("/hub/v1/console/dashboard")) {
@@ -163,6 +202,15 @@ describe("Shell switcher, project creation fence, and Overview drawer", () => {
       await screen.findByRole("dialog", { name: "原始记录详情" }),
     ).toBeTruthy();
     expect(screen.getByText("原始信封")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(await screen.findByRole("heading", { name: "继续上次任务" })).toBeTruthy();
+    expect(screen.getByText(handoffDocument.goal)).toBeTruthy();
+    expect(screen.getByText(handoffDocument.state)).toBeTruthy();
+    expect(screen.getByRole("button", { name: handoffDocument.decisions[0] })).toBeTruthy();
+    expect(screen.getByRole("button", { name: handoffDocument.blockers[0] })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: handoffDocument.next_steps[0] }));
+    expect(await screen.findByText("记录编号：" + handoffId)).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "任务目标" })).toBeTruthy();
   });
 
   it("creates a new project via the modal and remembers selection", async () => {
