@@ -1,6 +1,6 @@
 # 验证计划与需求追踪
 
-2026-12-03 项目首页最近交接（FR-01、FR-05、FR-10、FR-12）。回归覆盖当前项目按 Hub 接纳顺序取最新有效交接、大量更新的普通会话和其他项目的交接均不干扰选择、已忘记交接自动跳过、读取期间治理变化拒绝返回，以及首页各项直接打开对应原文。见 [ADR-0049](adr/0049-mvp-agent-access-and-handoff.md)。
+2026-12-03 项目首页最近交接（FR-01、FR-05、FR-10、FR-12）。回归覆盖当前项目按 Hub 接纳顺序取最新有效交接、大量更新的普通会话和其他项目的交接均不干扰选择、已忘记交接自动跳过、读取期间治理变化拒绝返回，以及首页各项直接打开对应原文。在 v0.1.20 Linux 容器内加载候选后端和前端，用真实 Chromium 在 1280 px 和 390 px 验证三项均到达对应原文。见 [ADR-0049](adr/0049-mvp-agent-access-and-handoff.md)。
 
 2026-12-03 Windows NAS 首装向导（FR-01、FR-02、FR-03、FR-12、ENG-01）。PowerShell 7 回归覆盖缺少 OpenSSH 时在下载前停止、预检失败后重试、修改 NAS 后重新预检、成功后主动确认安装和预检后取消。以 macOS PowerShell 7 模拟 Windows 平台检测，使用真实 SSH 和空 Docker 数据目录的 Ubuntu 虚拟 NAS 复测。取消后未创建安装目录或容器，确认后从官方发行版 v0.1.20 下载并部署，Hub 健康检查成功，管理页响应 HTTP 200。真实 Windows PowerShell 5.1、无 Python 的运行时准备和空白 Windows 到 NAS 的首装另行验收。见 [ADR-0080](adr/0080-clean-first-run.md)。
 
