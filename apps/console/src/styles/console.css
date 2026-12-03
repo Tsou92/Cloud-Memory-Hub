@@ -1088,6 +1088,16 @@ a:hover {
   color: var(--cmh-text-secondary);
 }
 
+.cmh-handoff-check__body {
+  flex: 1;
+  min-width: 0;
+}
+
+.cmh-handoff-check__body .cmh-codeblock pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* Search Bar */
 .cmh-search-bar {
   display: flex;
@@ -1989,6 +1999,30 @@ a:hover {
   background: var(--cmh-accent-soft);
   border-color: var(--cmh-border-strong);
   color: #fff;
+}
+
+.cmh-agent-capabilities {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+  margin: 2px 0 0;
+}
+
+.cmh-agent-capabilities > div {
+  padding: 6px 8px;
+  border: 1px solid var(--cmh-border-subtle);
+  border-radius: var(--cmh-radius-control);
+  background: var(--cmh-surface-inset);
+}
+
+.cmh-agent-capabilities dt {
+  color: var(--cmh-text-muted);
+  font-size: 12px;
+}
+
+.cmh-agent-capabilities dd {
+  margin: 2px 0 0;
+  font-size: 12px;
 }
 
 .cmh-advanced-box {

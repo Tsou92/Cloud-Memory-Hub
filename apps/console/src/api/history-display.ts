@@ -1,4 +1,7 @@
+import type { HubItem } from "./hub-api";
+
 type JsonObject = Record<string, unknown>;
+type HistoryPayload = { raw_id: string; content: string; truncated: boolean };
 
 export interface HandoffDocument {
   goal: string;
@@ -80,11 +83,7 @@ function handoff(value: unknown): value is HandoffDocument {
   );
 }
 
-export function historyDisplay(item: {
-  raw_id: string;
-  content: string;
-  truncated: boolean;
-}): HistoryDisplay | null {
+function historyEvent(item: HistoryPayload): (JsonObject & { content: JsonObject }) | null {
   if (
     !item.raw_id.startsWith("cmhe:") ||
     !uuid.test(item.raw_id.slice(5)) ||
@@ -117,7 +116,52 @@ export function historyDisplay(item: {
       !object(event.content)
     )
       return null;
-    const content = event.content;
+    return { ...event, content: event.content };
+  } catch {
+    return null;
+  }
+}
+
+export function isHandoffTestReceipt(
+  item: HubItem,
+  test: { instance: string; scope: string; device: string; source: string; code: string },
+): boolean {
+  if (item.agent_id !== `cmh:${test.source}` || item.content_offset !== 0) return false;
+  const event = historyEvent({
+    raw_id: item.record_id,
+    content: item.content,
+    truncated: item.next_content_offset !== null,
+  });
+  if (
+    !event ||
+    event.kind !== "conversation_turn" ||
+    event.instance_id !== test.instance ||
+    event.scope_id !== test.scope ||
+    event.device_id !== test.device ||
+    event.source_id !== test.source
+  )
+    return false;
+  const { metadata: capture, messages } = event.content;
+  return (
+    object(capture) &&
+    capture.capture_kind === "visible_hook" &&
+    capture.capture_version === 1 &&
+    Array.isArray(messages) &&
+    messages.some(
+      (message) =>
+        object(message) &&
+        message.role === "user" &&
+        typeof message.text === "string" &&
+        message.text.includes(test.code),
+    )
+  );
+}
+
+export function historyDisplay(item: HistoryPayload): HistoryDisplay | null {
+  const event = historyEvent(item);
+  if (!event) return null;
+  const { content } = event;
+  try {
     if (
       event.kind === "operation" &&
       onlyKeys(content, ["text", "metadata"]) &&

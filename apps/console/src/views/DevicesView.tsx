@@ -19,7 +19,7 @@ import {
 } from "../api/hub-api";
 import {
   type Agent,
-  agentSharing,
+  agentCapabilities,
   agents,
   createInvitation,
   type Invitation,
@@ -57,6 +57,7 @@ import {
   saveProgress,
   validLabel,
 } from "../api/hub-pairing";
+import { FirstConversationCheck } from "../components/FirstConversationCheck";
 import {
   Badge,
   Button,
@@ -70,43 +71,6 @@ function formatUploadStatus(seconds: number | null | undefined): string {
   if (seconds === undefined) return "最近上传：暂时无法确认";
   if (seconds === null) return "最近上传：尚无记录";
   return `最近上传：${formatFullTimestamp(seconds)}`;
-}
-
-function FirstConversationCheck({ received }: { received: boolean }) {
-  const [confirmed, setConfirmed] = useState(false);
-  return (
-    <section className="cmh-callout" aria-label="验证第一次接续">
-      <div className="cmh-callout__body">
-        <strong>验证第一次接续</strong>
-        <p>
-          在已接入的项目里，正常聊一轮包含独特测试信息的对话。在这里刷新，
-          并到「历史原文」核对这条新会话。
-        </p>
-        <p>
-          在另一个已接入同项目的 Agent 会话中继续原任务，确认下一轮能用上那条信息。
-        </p>
-        <div className="cmh-inline-actions">
-          {received && confirmed ? (
-            <Badge tone="emerald">接续已由你确认（本次检查）</Badge>
-          ) : (
-            <>
-              <Badge tone={received ? "emerald" : "neutral"}>
-                {received ? "Hub 已收到会话，等待确认接续" : "等待核验会话"}
-              </Badge>
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={!received}
-                onClick={() => setConfirmed(true)}
-              >
-                确认已接续
-              </Button>
-            </>
-          )}
-        </div>
-      </div>
-    </section>
-  );
 }
 
 export function DevicesView({
@@ -241,16 +205,6 @@ export function DevicesView({
     : activeDevices;
 
   const revokedDevices = devices.filter((d) => d.status === "revoked");
-  const conversationSources = sources
-    .filter(
-      (source) =>
-        source.scope_id === scope &&
-        source.status === "active" &&
-        currentUploads?.conversations.has(source.source_id),
-    )
-    .map((source) => source.source_id)
-    .sort();
-
   return (
     <div className="cmh-page">
       <header className="cmh-page-header">
@@ -460,8 +414,11 @@ export function DevicesView({
 
       {hasValidProject && projectDevices.length ? (
         <FirstConversationCheck
-          key={JSON.stringify([uploadKey, conversationSources])}
-          received={conversationSources.length > 0}
+          key={uploadKey}
+          instance={instance}
+          scope={scope}
+          devices={projectDevices}
+          sources={sources}
         />
       ) : null}
 
@@ -710,6 +667,10 @@ function ConnectAgentModal({
   }
 
   const instructions = invitation && invitationInstructions(invitation, agent);
+  const capability = agentCapabilities[agent];
+  const automatic = capability.projectHooks
+    ? "Apple Silicon Mac 项目钩子"
+    : "接入流程仅配置 MCP";
   const terminal = status && status.state !== "pending";
   const expiry = status?.expires_at ?? invitation?.expires_at;
 
@@ -740,7 +701,25 @@ function ConnectAgentModal({
               </button>
             ))}
           </div>
-          <p className="cmh-muted">{agentSharing[agent]}</p>
+          <dl className="cmh-agent-capabilities" aria-label="所选 Agent 的能力">
+            <div>
+              <dt>手动读写</dt>
+              <dd>通过 MCP</dd>
+            </div>
+            <div>
+              <dt>自动采集</dt>
+              <dd>{automatic}</dd>
+            </div>
+            <div>
+              <dt>自动召回</dt>
+              <dd>{automatic}</dd>
+            </div>
+            <div>
+              <dt>历史导入</dt>
+              <dd>{capability.history}</dd>
+            </div>
+          </dl>
+          {capability.hint ? <p className="cmh-muted">{capability.hint}</p> : null}
         </div>
 
         {!progress ? (

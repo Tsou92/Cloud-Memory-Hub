@@ -1,5 +1,7 @@
 # 验证计划与需求追踪
 
+2026-12-03 首次接续检查（FR-01、FR-02、FR-07、FR-12）。控制台回归验证旧会话、其他来源、助手内容和历史导入均不能满足本次钩子回执，重新生成测试码会结束前一次检查。用两台独立的 Apple Silicon macOS 虚拟机、同项目的真实 Hub、Claude Code 和 Codex CLI 验证网页生成测试码、接受钩子上传、Codex 已有会话下一轮收到测试码及用户确认。模型端使用本地测试替身。真实浏览器在 390 px 下复测通过。见 [ADR-0080](adr/0080-clean-first-run.md)。
+
 2026-11-30 后台更新和回退（FR-11、FR-12、FR-13、ENG-01）。检查正式发行版、管理员发起和状态恢复，验证准备失败时原服务继续处理请求，以及候选改写数据副本后启动失败时原镜像、原卷和实例身份恢复。`make check-container` 和发行流水线包含隔离 Compose 演练。见 [ADR-0081](adr/0081-managed-release-updates.md) 和[验收记录](reviews/2026-11-30-managed-release-updates.md)。
 
 2026-11-30 干净系统首装（FR-01、FR-02、FR-03、FR-07、FR-12、ENG-01）：分别验收本机 Docker 和 NAS 两条部署路径。Apple Silicon Mac 预览包应在去掉系统 Python、Git、curl 和 tar 的环境中运行。Docker 缺失、引擎不可用、异常 SSH、预检不部署、回环首台配对和续跑使用隔离数据验证。全新系统真实 Docker 安装和真实 Agent 下一轮接续独立记录。见 [ADR-0080](adr/0080-clean-first-run.md) 与 [预览验收记录](reviews/2026-11-30-clean-first-run.md)。
