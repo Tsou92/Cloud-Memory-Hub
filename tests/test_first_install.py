@@ -174,6 +174,12 @@ class FirstInstallTests(unittest.TestCase):
             self.assertEqual(install.show_client_result(result, "codex"), 3)
         self.assertIn("Review hooks", output.getvalue())
 
+    def test_open_code_installation_points_to_the_correct_host(self):
+        result = {"status": "configured", "automation": {"status": "configured"}}
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(install.show_client_result(result, "opencode"), 0)
+        self.assertIn("请在这个目录重启 OpenCode", output.getvalue())
+
     def test_legacy_admin_opens_login_and_copies_the_secret_only_via_stdin(self):
         token = "synthetic" * 5
         finished = SimpleNamespace(returncode=0)

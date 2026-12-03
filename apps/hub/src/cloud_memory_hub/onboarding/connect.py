@@ -1376,6 +1376,8 @@ def configure_automation(
     if agent not in AUTOMATION_AGENTS:
         return {"status": "unsupported_agent"}
     if agent == "opencode":
+        if automation_release_version() is None:
+            return {"status": "unsupported_agent"}
         executable = shutil.which("opencode", path=env.get("PATH"))
         if not executable:
             return {"status": "unsupported_agent"}

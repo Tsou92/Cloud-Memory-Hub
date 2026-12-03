@@ -18,7 +18,7 @@ from uuid import UUID
 
 ROOT = Path(__file__).resolve().parents[1]
 CONNECTOR = ROOT / "apps/hub/src/cloud_memory_hub/onboarding/connect.py"
-DEFAULT_TAG = "v0.1.20"
+DEFAULT_TAG = "v0.1.21"
 STABLE_TAG = re.compile(r"v(?:0|[1-9][0-9]{0,7})(?:\.(?:0|[1-9][0-9]{0,7})){2}")
 SSH_TARGET = re.compile(
     r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?(?:[A-Za-z0-9][A-Za-z0-9_.-]*|\[[0-9A-Fa-f:]+\])"
@@ -513,8 +513,13 @@ def show_client_result(result, agent):
         print("等待宿主信任。请在 Codex 的 Review hooks 信任本项目两条钩子。")
         print("完成后在同项目聊一轮测试内容，再看另一对话下一轮能否用上。")
         return 3
-    host_name = "T3 Code / Antigravity" if agent in {"antigravity", "t3-code"} else "Claude Code"
-    print(f"MCP、Skill 和项目钩子已安装。请在这个目录打开 {host_name}。")
+    if agent == "opencode":
+        print("MCP、Skill 和项目插件已安装。请在这个目录重启 OpenCode。")
+    else:
+        host_name = (
+            "T3 Code / Antigravity" if agent in {"antigravity", "t3-code"} else "Claude Code"
+        )
+        print(f"MCP、Skill 和项目钩子已安装。请在这个目录打开 {host_name}。")
     print("在同项目聊一轮测试内容，再看另一对话下一轮能否用上。")
     return 0
 
