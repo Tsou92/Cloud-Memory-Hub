@@ -276,6 +276,17 @@ export function DevicesView({
         </p>
       ) : null}
 
+      {hasValidProject && (projectDevices.length > 0 || (!loading && !error)) ? (
+        <FirstConversationCheck
+          key={uploadKey}
+          instance={instance}
+          scope={scope}
+          devices={projectDevices}
+          sources={sources}
+          onConnect={() => setConnectModalOpen(true)}
+        />
+      ) : null}
+
       {/* Primary Section: Connected Devices & Sources */}
       <section className="cmh-panel" aria-label="已连接设备与来源">
         <div className="cmh-panel__header">
@@ -438,16 +449,6 @@ export function DevicesView({
           </details>
         ) : null}
       </section>
-
-      {hasValidProject && projectDevices.length ? (
-        <FirstConversationCheck
-          key={uploadKey}
-          instance={instance}
-          scope={scope}
-          devices={projectDevices}
-          sources={sources}
-        />
-      ) : null}
 
       {/* Collapsible Advanced Manual JSON Pairing */}
       {hasValidProject && project ? (

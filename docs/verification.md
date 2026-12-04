@@ -1,5 +1,13 @@
 # 验证计划与需求追踪
 
+2026-12-04 上游并发采样回归（ENG-01）。GitHub 上游测试在对比进程内全部活动数据库的读取计数时失败。本地以其他数据库的池淘汰复现了总计下降、目标数据库实际读数增加。补丁 `0062-soak-test-pool-accounting.patch`改为比较同一目标库的前后计数，并检查采样结果包含这些计数。两项回归保留真实读写负载和原有时限。
+
+2026-12-04 官网 Windows NAS 首装（FR-01、FR-02、FR-03、FR-12、ENG-01）。全新 Windows 11 24H2 x64 虚拟机使用系统 PowerShell 5.1 和 OpenSSH，未安装 Docker 或 Python。旧官网命令让发行脚本的 UTF-8 BOM 进入 PowerShell 解析器。修正解码后，Windows 从正式官网读取命令，对空 Docker NAS 通过预检并取消，NAS 保持无安装目录、无容器。再次执行并确认后，测试 NAS 运行 v0.1.21 且容器达到 `healthy`。将隔离实例切到匹配测试证书的域名后，Windows 验证了 HTTPS 证书，`/healthz` 返回 `ok`，管理页返回 HTTP 200。见 [ADR-0080](adr/0080-clean-first-run.md)。
+
+2026-12-04 Hermes 终端插件与接入诊断（FR-01、FR-02、FR-03、FR-05、FR-07、FR-12）。在两个隔离 Hermes v0.23.6 配置和 Linux Docker Hub 上验证项目绑定，发送端真实钩子上传用户提示和最终回答，接收端在保持打开的终端会话下一轮读回动态测试码。模型使用本地替身。未绑定目录不产生 Hub 记录。另用独立配置验证 `hermes plugins enable cloud-memory-hub` 保存了启用状态。Chrome 验证无配对、缺回执、缺接收端、读回确认和重新生成测试码的状态，320 px 下全页无横向溢出。见 [ADR-0069](adr/0069-automatic-session-handoff.md)。
+
+2026-12-04 NAS 正式制品升级（FR-11、FR-12、FR-13）。真实 NAS 上的隔离 Docker Compose 实例使用管理员更新接口从 v0.1.19 升到 v0.1.21。两份旧测试凭据可读取原回执并提交新会话，升级前的原文可打开。按约 0.3 秒间隔采样，授权接口连续不可用约 9.1 秒。日常 Hub 容器身份和重启次数保持一致。见 [ADR-0081](adr/0081-managed-release-updates.md)。
+
 2026-12-03 项目总览设备计数（FR-03、FR-12）。在隔离 Linux Docker Hub 内用 v0.1.21 创建 6 份合成 Agent 授权。候选版读取同一数据卷，以 Chrome 把授权归到 3 台电脑，桌面和 390 px 窄屏总览均显示 3 台设备、6 个来源。以 v0.1.21 再次启动时，6 份原凭据仍可读取会话配置。回归覆盖断开来源、撤销授权和修改归属。本轮未在实际 NAS 部署。见 [ADR-0066](adr/0066-reference-dashboard.md)。
 
 2026-12-03 OpenCode 项目插件（FR-01、FR-02、FR-03、FR-05、FR-07、FR-08、FR-12）。用 OpenCode 2.2.6 的两个隔离客户端目录和 Linux Docker Hub 验证发送端真实钩子采集用户提示与最终回答，以及接收端同一已打开会话下一轮自动读到接续码。模型使用本地测试替身。项目安装测试覆盖同名插件冲突、重复安装和保留其他插件；客户端 wheel 包含插件资源。见 [ADR-0069](adr/0069-automatic-session-handoff.md)。

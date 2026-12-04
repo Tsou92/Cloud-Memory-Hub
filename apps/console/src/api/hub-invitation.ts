@@ -35,7 +35,10 @@ export const agentCapabilities = {
     projectHooks: true,
     hint: "OpenCode 2.2 或更新的 2.x 版本可加载项目插件。请在绑定目录重启 OpenCode。",
   },
-  hermes: mcpOnly,
+  hermes: {
+    ...mcpOnly,
+    hint: "远程 MCP 支持手动读写。Apple Silicon Mac 上的 Hermes v0.23.6 可从高级选项下载配对文件，按接入指南启用终端插件。",
+  },
   generic: {
     ...mcpOnly,
     hint: "将生成的 MCP 配置导入宿主。额外自动化取决于所用扩展。",

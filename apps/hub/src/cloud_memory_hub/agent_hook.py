@@ -23,6 +23,7 @@ TURN_FIELDS = {
     "codex": "turn_id",
     "deepseek-harness": "turn_id",
     "opencode": "turn_id",
+    "hermes": "turn_id",
 }
 SILENT = {"continue": True, "suppressOutput": True}
 DENIED = {

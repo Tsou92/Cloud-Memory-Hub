@@ -41,7 +41,7 @@ def main():
     automation = commands.add_parser("automation", help="为当前项目安装自动采集与召回")
     automation.add_argument(
         "--agent",
-        choices=["claude", "codex", "dsh", "antigravity", "t3-code", "opencode"],
+        choices=["claude", "codex", "dsh", "antigravity", "t3-code", "opencode", "hermes"],
         required=True,
     )
     automation.add_argument("--workspace", type=Path, required=True)

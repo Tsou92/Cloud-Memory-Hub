@@ -1,13 +1,17 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
+import { FirstConversationCheck } from "../components/FirstConversationCheck";
 
 const INSTANCE = "11111111-2222-4333-8444-555555555555";
 const SCOPE = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const DEV_ID = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+const READ_DEV_ID = "99999999-9999-4999-8999-999999999999";
+const HISTORY_ONLY_DEV_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const SRC_ID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
 const OTHER_SRC_ID = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+const HISTORY_ONLY_SRC_ID = "77777777-7777-4777-8777-777777777777";
 const PAIRING_ID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const BACKUP_A = "cmh-backup-20261118T010000000000Z-" + "a".repeat(32);
 const BACKUP_B = "cmh-backup-20261117T010000000000Z-" + "b".repeat(32);
@@ -58,6 +62,17 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
     sessionStorage.clear();
   });
 
+  it("offers pairing when the project has no sending source", async () => {
+    const connect = vi.fn();
+    render(<FirstConversationCheck instance={INSTANCE} scope={SCOPE} devices={[]} sources={[]} onConnect={connect} />);
+    const diagnostic = within(screen.getByRole("region", { name: "接入诊断" }));
+    expect(diagnostic.getByText("缺少发送来源")).toBeTruthy();
+    expect(diagnostic.getByText("待上传")).toBeTruthy();
+    expect(diagnostic.queryByRole("button", { name: "生成测试码" })).toBeNull();
+    await userEvent.click(diagnostic.getByRole("button", { name: "开始配对" }));
+    expect(connect).toHaveBeenCalledOnce();
+  });
+
   it("displays connected devices directly and generates a 10-minute pairing link in a modal", async () => {
     window.history.replaceState({}, "", "/?view=devices");
     let matchingUpload = false;
@@ -95,6 +110,22 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
                 },
               ],
             },
+            {
+              device_id: READ_DEV_ID,
+              display_name: "合成接收设备",
+              revision: 1,
+              status: "active",
+              created_at: "2026-11-18T00:00:00Z",
+              grants: [{ scope_id: SCOPE, permissions: ["history:read", "memory:read"] }],
+            },
+            {
+              device_id: HISTORY_ONLY_DEV_ID,
+              display_name: "合成历史读取设备",
+              revision: 1,
+              status: "active",
+              created_at: "2026-11-18T00:00:00Z",
+              grants: [{ scope_id: SCOPE, permissions: ["history:read"] }],
+            },
           ],
         });
       }
@@ -107,6 +138,24 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
               scope_id: SCOPE,
               adapter_id: "cloud-memory-hub.agent",
               display_name: "Claude Code",
+              revision: 1,
+              status: "active",
+            },
+            {
+              source_id: OTHER_SRC_ID,
+              device_id: READ_DEV_ID,
+              scope_id: SCOPE,
+              adapter_id: "cloud-memory-hub.agent",
+              display_name: "Codex",
+              revision: 1,
+              status: "active",
+            },
+            {
+              source_id: HISTORY_ONLY_SRC_ID,
+              device_id: HISTORY_ONLY_DEV_ID,
+              scope_id: SCOPE,
+              adapter_id: "cloud-memory-hub.agent",
+              display_name: "仅历史读取",
               revision: 1,
               status: "active",
             },
@@ -208,12 +257,16 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
     expect(screen.getByText(/使用 Codex 时，请先按宿主提示审查并信任项目钩子/)).toBeTruthy();
     matchingUpload = true;
     await user.click(screen.getByRole("button", { name: "检查本次上传" }));
-    expect(await screen.findByText("Hub 已收到本次测试会话")).toBeTruthy();
+    expect(await screen.findByText("已匹配发送来源和本次测试码。")).toBeTruthy();
+    const receiver = screen.getByLabelText("接收来源") as HTMLSelectElement;
+    expect(receiver.value).toBe(OTHER_SRC_ID);
+    expect(within(receiver).getAllByRole("option")).toHaveLength(1);
+    expect(screen.getByText("请说出同一项目最近归档的接续测试码。").textContent).not.toContain(firstCode);
     await user.click(screen.getByRole("button", { name: "确认已接续" }));
-    expect(screen.getByText("接续已由你确认（本次检查）")).toBeTruthy();
+    expect(screen.getByText("接续已由你确认（本次检查）。")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "生成新测试码" }));
     expect(currentCode()).not.toBe(firstCode);
-    expect(screen.queryByText("接续已由你确认（本次检查）")).toBeNull();
+    expect(screen.queryByText("接续已由你确认（本次检查）。")).toBeNull();
     expect(confirmButton()).toBeNull();
 
     // Open Connect New Agent modal
