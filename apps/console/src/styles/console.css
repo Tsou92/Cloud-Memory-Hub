@@ -1126,6 +1126,10 @@ a:hover {
   color: var(--cmh-text-secondary);
 }
 
+#cmh-handoff-check-title {
+  scroll-margin-top: 24px;
+}
+
 .cmh-handoff-check__steps {
   margin: 4px 0 0;
   padding: 0;
@@ -2215,7 +2219,7 @@ a:hover {
 
 .cmh-source-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
@@ -2223,6 +2227,27 @@ a:hover {
   border-radius: 7px;
   background: rgba(255, 255, 255, 0.025);
   border: 1px solid var(--cmh-border-subtle);
+}
+
+.cmh-source-row__details {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 150px;
+  min-width: 0;
+}
+
+.cmh-source-check__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.cmh-source-check__hint {
+  margin: 3px 0 0;
+  color: var(--cmh-text-muted);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .cmh-source-row__main {

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { agentCheckAccess, agentCheckKey, type AgentCheckResult, type AgentCheckTarget } from "../api/agent-diagnostics";
 import { hubErrorMessage, readHub } from "../api/hub-api";
 import type { PairDevice, PairSource } from "../api/hub-pairing";
 import { isHandoffTestReceipt } from "../api/history-display";
@@ -19,23 +20,37 @@ export function FirstConversationCheck({
   scope,
   devices,
   sources,
+  initial,
+  onResult,
   onConnect,
 }: {
   instance: string;
   scope: string;
   devices: PairDevice[];
   sources: PairSource[];
+  initial?: AgentCheckTarget;
+  onResult?(source: PairSource, result: AgentCheckResult): void;
   onConnect(): void;
 }) {
-  const [sourceId, setSourceId] = useState("");
+  const [sourceId, setSourceId] = useState(initial?.side === "send" ? initial.sourceId : "");
   const [receiverId, setReceiverId] = useState("");
-  const [confirmedReceiverId, setConfirmedReceiverId] = useState("");
-  const [test, setTest] = useState<{ sourceId: string; code: string } | null>(null);
+  const [confirmedReceiver, setConfirmedReceiver] = useState<string | null>(null);
+  const [test, setTest] = useState<{
+    sender: string;
+    code: string;
+  } | null>(null);
   const [upload, setUpload] = useState<UploadState>("waiting");
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
 
+  const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => {
+    if (initial) {
+      heading.current?.scrollIntoView?.({ block: "start" });
+      heading.current?.focus({ preventScroll: true });
+    }
+  }, [initial]);
 
   const activeDevices = new Map(
     devices.filter((device) => device.status === "active").map((device) => [device.device_id, device]),
@@ -43,25 +58,29 @@ export function FirstConversationCheck({
   const activeSources = sources.filter(
     (source) => source.status === "active" && source.scope_id === scope,
   );
-  function permitted(source: PairSource, ...permissions: ("events:write" | "history:read" | "memory:read")[]) {
-    return activeDevices.get(source.device_id)?.grants.some(
-      (grant) => grant.scope_id === scope && permissions.every((permission) => grant.permissions.includes(permission)),
-    );
+  function access(source: PairSource) {
+    return agentCheckAccess(source, activeDevices.get(source.device_id), scope);
   }
   function sourceLabel(source: PairSource) {
     const device = activeDevices.get(source.device_id);
     return device ? `${device.display_name} · ${source.display_name}` : source.display_name;
   }
-  const candidates = activeSources.filter((source) => permitted(source, "events:write"));
-  const selected =
-    candidates.find((source) => source.source_id === sourceId) ?? candidates[0];
-  const current = test && selected?.source_id === test.sourceId ? test : null;
-  const receivers = activeSources.filter(
-    (source) => source.source_id !== selected?.source_id && permitted(source, "history:read", "memory:read"),
+  const preferredReceiver = initial?.side === "receive" ? initial.sourceId : "";
+  const candidates = activeSources.filter(
+    (source) => source.source_id !== preferredReceiver && access(source).upload,
   );
-  const receiver = receivers.find((source) => source.source_id === receiverId) ?? receivers[0];
+  const selected = candidates.find((source) => source.source_id === sourceId) ?? candidates[0];
+  const selectedDevice = selected ? activeDevices.get(selected.device_id) : undefined;
+  const senderKey = selected && selectedDevice ? agentCheckKey(instance, scope, selectedDevice, selected) : null;
+  const current = test?.sender === senderKey ? test : null;
+  const receivers = activeSources.filter(
+    (source) => source.source_id !== selected?.source_id && access(source).receive,
+  );
+  const receiver = receivers.find((source) => source.source_id === (receiverId || preferredReceiver)) ?? receivers[0];
+  const receiverDevice = receiver ? activeDevices.get(receiver.device_id) : undefined;
+  const receiverKey = receiver && receiverDevice ? agentCheckKey(instance, scope, receiverDevice, receiver) : null;
   const received = Boolean(current && upload === "received");
-  const confirmed = received && Boolean(receiver && confirmedReceiverId === receiver.source_id);
+  const confirmed = received && receiverKey !== null && confirmedReceiver === receiverKey;
   const receipt = current ? uploadStatus[upload] : { label: "未开始", tone: "neutral" } as const;
 
   function resetCheck() {
@@ -70,17 +89,17 @@ export function FirstConversationCheck({
     setUpload("waiting");
     setError("");
     setReceiverId("");
-    setConfirmedReceiverId("");
+    setConfirmedReceiver(null);
   }
 
   function startCheck() {
-    if (!selected) return;
+    if (!selected || !senderKey) return;
     resetCheck();
     setSourceId(selected.source_id);
     const random = crypto.getRandomValues(new Uint8Array(10));
     const code =
       "CMHTEST" + Array.from(random, (byte) => byte.toString(16).padStart(2, "0")).join("");
-    setTest({ sourceId: selected.source_id, code });
+    setTest({ sender: senderKey, code });
   }
 
   async function checkUpload() {
@@ -109,6 +128,7 @@ export function FirstConversationCheck({
         }),
       );
       setUpload(found ? "received" : "missing");
+      onResult?.(selected, { upload: found ? "verified" : "missing" });
       if (!found && (page.next_offset !== null || page.candidate_limit_reached)) {
         setError("本次测试码的匹配记录较多，请生成新测试码后重新验证。");
       }
@@ -116,12 +136,13 @@ export function FirstConversationCheck({
       if (controller.signal.aborted) return;
       setError(hubErrorMessage(reason));
       setUpload("error");
+      onResult?.(selected, { upload: "error" });
     }
   }
 
   return (
     <section className="cmh-panel cmh-handoff-check" aria-labelledby="cmh-handoff-check-title">
-      <h2 id="cmh-handoff-check-title">接入诊断</h2>
+      <h2 id="cmh-handoff-check-title" ref={heading} tabIndex={-1}>接入诊断</h2>
       <ol className="cmh-handoff-check__steps" role="list">
         <li className="cmh-handoff-check__step">
           <div className="cmh-handoff-check__heading">
@@ -220,7 +241,7 @@ export function FirstConversationCheck({
               </div>
             </>
           ) : null}
-          {received && receiver ? (
+          {received && receiver && receiverKey ? (
             <>
               <div className="cmh-field">
                 <label htmlFor="cmh-handoff-test-receiver">接收来源</label>
@@ -230,7 +251,7 @@ export function FirstConversationCheck({
                   value={receiver.source_id}
                   onChange={(event) => {
                     setReceiverId(event.target.value);
-                    setConfirmedReceiverId("");
+                    setConfirmedReceiver(null);
                   }}
                 >
                   {receivers.map((source) => (
@@ -247,7 +268,10 @@ export function FirstConversationCheck({
                   />
                   <p>答对测试码后再确认。若读不到，先核对两端是否在同一项目，接收端是否已加载自动召回。</p>
                   <div className="cmh-inline-actions">
-                    <Button variant="secondary" size="sm" onClick={() => setConfirmedReceiverId(receiver.source_id)}>确认已接续</Button>
+                    <Button variant="secondary" size="sm" onClick={() => {
+                      setConfirmedReceiver(receiverKey);
+                      onResult?.(receiver, { readback: true });
+                    }}>确认已接续</Button>
                   </div>
                 </>
               )}
