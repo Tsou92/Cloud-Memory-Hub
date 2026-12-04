@@ -6,7 +6,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from scripts import build_client_distribution as builder
 from scripts.client_distribution import install as installer
@@ -88,7 +88,8 @@ class DistributionTests(unittest.TestCase):
     @patch.object(installer.subprocess, "run")
     def test_install_uses_fixed_target_hashed_dependencies_and_no_resolution(self, run, _machine):
         target = self.root / "new installation"
-        installer.install(self.package, target, self.manifest)
+        commands = installer.install(self.package, target, self.manifest)
+        self.assertEqual(commands, target / "venv/bin")
         calls = [call.args[0] for call in run.call_args_list]
         self.assertEqual(calls[0][-1], str(target / "venv"))
         installs = [command for command in calls if "install" in command]
@@ -104,6 +105,31 @@ class DistributionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "target_exists"):
             installer.install(self.package, target, self.manifest)
         self.assertTrue((target / "installation.json").is_file())
+
+    @patch.object(installer.sys, "version_info", (3, 12, 9))
+    @patch.object(installer.sys, "platform", "win32")
+    @patch.object(installer.platform, "machine", return_value="amd64")
+    @patch.object(installer.subprocess, "run")
+    def test_windows_installs_commands_under_the_current_users_local_data(self, run, _machine):
+        local_data = self.root / "User AppData"
+        with patch.dict(installer.os.environ, {"LOCALAPPDATA": str(local_data)}):
+            version_root = installer.default_install_root()
+        self.assertEqual(version_root, local_data / "CloudMemoryHub/client-releases")
+        target = version_root / "0.1.0-preview.1-amd64"
+        manifest = dict(
+            self.manifest,
+            kind="cloud-memory-hub-windows-client",
+            platform="win32",
+            architecture="amd64",
+        )
+        commands = installer.install(self.package, target, manifest)
+        self.assertEqual(commands, target / "venv/Scripts")
+        run.assert_any_call(
+            [str(commands / "cloud-memory-setup.exe"), "--help"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            env=ANY,
+        )
 
     @patch.object(installer.sys, "version_info", (3, 12, 9))
     @patch.object(installer.sys, "platform", "darwin")

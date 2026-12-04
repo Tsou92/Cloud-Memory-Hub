@@ -163,8 +163,9 @@ args = ["--config-file", "/path/to/private/agent.json"]
 | 能力 | 已做到什么 |
 | --- | --- |
 | 跨设备共享与交接 | 已有真实 NAS、两台 Mac 的 MCP 读写与任务交接验证；不同版本的复验范围见[验收记录](docs/reviews/2026-11-10-final-artifact-acceptance.md)。 |
+| 设备级自动记忆 | 每台电脑配对一次，普通目录和空白会话也可参与接续。Claude Code、Codex、OpenCode、Hermes、WorkBuddy 的实际验证范围见[验证记录](docs/verification.md)。 |
 | Claude Code CLI / Codex 桌面 | Apple Silicon Mac 可安装项目钩子。Codex 桌面已在 NAS 上用两个真实聊天验证自动上传与接续；新项目首次按宿主提示信任钩子。 |
-| 更多 Agent | 提供通用 MCP / Skill 接口；OpenCode、Hermes 等可按接口接入，但尚未完成所有宿主的读写实测。 |
+| 其他接入方式 | DeepSeek Harness 支持用户级插件。T3 Code 支持按项目接入和来源增量采集。通用 Agent 可通过 MCP / Skill 按需读写。见[接入指南](docs/client-installation.md)。 |
 | 网页与备份 | 管理项目、记忆、原文、设备连接和备份；恢复操作与演练范围见[备份与恢复](docs/backup-and-recovery.md)。 |
 
 记忆提炼需要可用的模型接口。使用外部 API 时，相关内容会发送给你配置的服务商；密钥只填在自己的 Hub 设置页，不要放进共享记忆或公开仓库。

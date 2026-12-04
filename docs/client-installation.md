@@ -1,6 +1,6 @@
 # 设备与 Agent 自助接入
 
-Cloud Memory Hub 主体运行在 NAS Docker。电脑只需为已有的 AI 应用添加 MCP 连接和 Skill，无须再装独立图形 App，也不需要在电脑上运行记忆核心或模型。
+Cloud Memory Hub 主体运行在 NAS Docker。电脑通过连接组件为已有 Agent 添加 MCP、Skill 和受支持的自动记忆钩子。安装器按需准备本机客户端，记忆核心和模型连接由 Hub 管理。
 
 ## 连接整台电脑
 

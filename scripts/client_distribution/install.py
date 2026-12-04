@@ -115,7 +115,7 @@ def base_interpreter() -> Path:
     return resolved
 
 
-def install(directory: Path, target: Path, manifest: dict) -> None:
+def install(directory: Path, target: Path, manifest: dict) -> Path:
     if sys.version_info[:2] != (3, 12):
         raise ValueError("python_3_12_required")
     if (
@@ -188,6 +188,17 @@ def install(directory: Path, target: Path, manifest: dict) -> None:
         # Only the new directory exclusively created above belongs to this attempt.
         shutil.rmtree(target)
         raise
+    return bin_dir
+
+
+def default_install_root() -> Path:
+    if sys.platform == "win32":
+        path = os.environ.get("LOCALAPPDATA")
+        local_data = Path(path) if path else Path.home() / "AppData/Local"
+        if not local_data.is_absolute():
+            raise ValueError("windows_local_data_unavailable")
+        return local_data / "CloudMemoryHub/client-releases"
+    return Path.home() / "Library/Application Support/CloudMemoryHub/client-releases"
 
 
 def main() -> int:
@@ -203,12 +214,10 @@ def main() -> int:
             print("安装包校验通过。")
             return 0
         target = args.target or (
-            Path.home()
-            / "Library/Application Support/CloudMemoryHub/client-releases"
-            / f"{manifest['release']}-{manifest['architecture']}"
+            default_install_root() / f"{manifest['release']}-{manifest['architecture']}"
         )
-        install(directory, target, manifest)
-        print(f"客户端已安装：{target.absolute() / 'venv/bin'}")
+        commands = install(directory, target, manifest)
+        print(f"客户端已安装：{commands}")
         print("下一步：使用该目录的 cloud-memory-setup import --pairing-file <网页下载的配对文件>")
         return 0
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
