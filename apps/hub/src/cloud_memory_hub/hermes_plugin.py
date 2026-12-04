@@ -72,8 +72,18 @@ def _forward(context, event, field, text, session_id, turn_id):
         request = json.dumps(hook, ensure_ascii=False).encode("utf-8")
         if len(request) > MAX_BYTES:
             return None
+        # Hermes may export dependencies for a different Python interpreter.
+        environment = os.environ.copy()
+        environment.pop("PYTHONHOME", None)
+        environment.pop("PYTHONPATH", None)
         completed = subprocess.run(
-            command, input=request, capture_output=True, cwd=workspace, timeout=11, check=False
+            command,
+            input=request,
+            capture_output=True,
+            cwd=workspace,
+            env=environment,
+            timeout=11,
+            check=False,
         )
         if completed.returncode:
             return None

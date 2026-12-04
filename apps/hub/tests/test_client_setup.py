@@ -313,10 +313,17 @@ def test_hermes_installs_opt_in_hooks_and_forwards_only_bound_cli_turns(tmp_path
         turn_origin=lambda: active["turn_origin"],
     )
     captured = []
+    monkeypatch.setenv("PYTHONPATH", str(profile / "host-site-packages"))
+    monkeypatch.setenv("PYTHONHOME", str(profile / "host-python"))
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.test")
 
     def runner(argv, *, input, cwd, **_options):
         assert argv == json.loads(saved)["bindings"][0]["command"]
         assert cwd == workspace
+        environment = _options.get("env", os.environ)
+        assert environment.get("PYTHONPATH") is None
+        assert environment.get("PYTHONHOME") is None
+        assert environment["HTTPS_PROXY"] == "http://proxy.example.test"
         captured.append(json.loads(input))
         return SimpleNamespace(
             returncode=0,
