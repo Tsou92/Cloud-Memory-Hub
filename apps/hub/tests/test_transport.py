@@ -35,6 +35,29 @@ from starlette.responses import JSONResponse
 from test_remote_ingest import count_jobs, provision
 
 
+def test_connector_watch_is_available_without_the_posix_history_lock():
+    isolated = """
+import builtins
+import sys
+
+original_import = builtins.__import__
+
+def import_client(name, globals=None, locals=None, fromlist=(), level=0):
+    if name == 'fcntl' and (globals or {}).get('__name__', '').startswith('cloud_memory_hub'):
+        raise ModuleNotFoundError('fcntl', name='fcntl')
+    return original_import(name, globals, locals, fromlist, level)
+
+builtins.__import__ = import_client
+from cloud_memory_hub.connector import main
+sys.argv = ['cloud-memory-connector', 'watch', '--help']
+raise SystemExit(main())
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", isolated], text=True, capture_output=True, timeout=12, check=True
+    )
+    assert "--connection-file" in result.stdout
+
+
 def connection_data(origin="https://nas.example.test"):
     device = str(uuid4())
     return {
