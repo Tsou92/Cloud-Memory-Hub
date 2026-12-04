@@ -20,7 +20,7 @@
 打开 Windows PowerShell，运行下列命令。向导先检查 OpenSSH，按需准备经过校验的临时 Python，然后通过 SSH 部署 NAS。电脑端无需安装 Docker、Python 或 Agent。
 
 ```powershell
-& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.21/scripts/bootstrap-install.ps1').Content)) -Wizard
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.21/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Wizard
 ```
 
 输入 NAS 的 SSH 地址或别名。SSH 端口留空会沿用电脑的 SSH 配置，HTTPS 入口留空会使用 NAS 上已登录的 Tailscale。若缺少 OpenSSH 客户端，向导会指引你在 Windows 的「可选功能」中安装。其余预检问题可处理后按回车复测，或输入 `e` 修改参数。预检通过后按回车开始部署，输入 `q` 可退出。安装完成后在打开的后台设置管理员密码，再接入需要的 Agent。
@@ -38,7 +38,7 @@
 **Windows PowerShell**
 
 ```powershell
-& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.21/scripts/bootstrap-install.ps1').Content)) -Nas 'USER@NAS'
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.21/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Nas 'USER@NAS'
 ```
 
 也可以把填好 NAS 地址的命令交给能运行对应终端的 Agent，附上下面这句话：
@@ -73,7 +73,7 @@ NAS 需具备 Linux amd64、已启用的 Docker Compose、SSH 和已登录的 Ta
 **Windows PowerShell**
 
 ```powershell
-& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.21/scripts/bootstrap-install.ps1').Content)) -Local
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.21/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Local
 ```
 
 默认管理地址是 `http://127.0.0.1:8800/hub`。服务和端口仅供本机访问，不需要 SSH 或 Tailscale。端口已被占用时，Mac/Linux 在右括号前加 `--port 8890`，Windows 在末尾加 `-Port 8890`。重新打开管理员入口，在同一目标命令加 `--open-admin` 或 `-OpenAdmin`。
