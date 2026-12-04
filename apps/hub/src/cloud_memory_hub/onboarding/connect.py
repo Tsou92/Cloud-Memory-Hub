@@ -565,7 +565,8 @@ def network_guidance(origin, agent):
 def validate_bundle(value, origin):
     if (
         not isinstance(value, dict)
-        or set(value) != BUNDLE_KEYS
+        or set(value) - {"automation_mode"} != BUNDLE_KEYS
+        or ("automation_mode" in value and value["automation_mode"] != "device")
         or type(value["schema_version"]) is not int
         or value["schema_version"] != 1
         or value["kind"] != "cloud-memory-hub-pairing"
@@ -1359,6 +1360,7 @@ def prepare_automation_setup(home, env, *, release_assets=None):
 
 
 AUTOMATION_AGENTS = {"claude", "codex", "antigravity", "opencode"}
+DEVICE_AUTOMATION_AGENTS = {"claude", "codex", "opencode"}
 
 
 def configure_automation(
@@ -1373,7 +1375,9 @@ def configure_automation(
     managed_workspace=False,
     release_assets=None,
 ):
-    if agent not in AUTOMATION_AGENTS:
+    device_mode = bundle.get("automation_mode") == "device"
+    supported = DEVICE_AUTOMATION_AGENTS if device_mode else AUTOMATION_AGENTS
+    if agent not in supported:
         return {"status": "unsupported_agent"}
     if agent == "opencode":
         if automation_release_version() is None:
@@ -1388,14 +1392,16 @@ def configure_automation(
         match = re.fullmatch(rb"(?:opencode\s+v?)?2\.([0-9]{1,8})\.[0-9]+", version)
         if match is None or int(match[1]) < 2:
             return {"status": "unsupported_agent"}
-    if workspace is None and not managed_workspace:
+    if not device_mode and workspace is None and not managed_workspace:
         return {"status": "automation_workspace_required"}
     environment = env.copy()
     for name in ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE"):
         environment.pop(name, None)
     environment["PYTHONNOUSERSITE"] = "1"
     try:
-        if not managed_workspace:
+        if device_mode:
+            project = home
+        elif not managed_workspace:
             project = automation_workspace(workspace, home)
         install_options = {"release_assets": release_assets} if release_assets is not None else {}
         command = installed_automation_setup(home) or prepare_automation_setup(
@@ -1403,7 +1409,7 @@ def configure_automation(
         )
         if command is None:
             return {"status": "automation_runtime_unavailable"}
-        if managed_workspace:
+        if managed_workspace and not device_mode:
             project = managed_automation_workspace(home, bundle)
         probe = subprocess.run(
             [str(command), "automation", "--help"],
@@ -1416,8 +1422,9 @@ def configure_automation(
         )
         if probe.returncode:
             return {"status": "automation_runtime_unavailable"}
+        option = ["--device"] if device_mode else ["--workspace", str(project)]
         result = subprocess.run(
-            [str(command), "automation", "--agent", agent, "--workspace", str(project)],
+            [str(command), "automation", "--agent", agent, *option],
             env=environment,
             cwd=project,
             input=json_bytes(
@@ -1440,14 +1447,19 @@ def configure_automation(
             type(response) is dict
             and response.get("status") == "configured"
             and response.get("background_delivery") in ("running", "waiting", "unavailable")
+            and (not device_mode or response.get("mode") == "device")
         ):
-            return {
+            configured = {
                 "status": "configured",
                 "background_delivery": response["background_delivery"],
                 "host_review_required": agent == "codex",
                 "host_verified": False,
-                "workspace": str(project),
             }
+            if device_mode:
+                configured["mode"] = "device"
+            else:
+                configured["workspace"] = str(project)
+            return configured
     except ConnectError as error:
         return {"status": str(error)}
     except (OSError, UnicodeError, tarfile.TarError, subprocess.SubprocessError):
@@ -1570,6 +1582,7 @@ def connect(
             "host_connection_verified": False,
             "network": network_status,
             "automation": automation,
+            **({"automation_mode": "device"} if bundle.get("automation_mode") == "device" else {}),
             "private_state": str(directory),
         }
 
@@ -1908,10 +1921,11 @@ def main(argv=None):
         return 1
     automation = result.get("automation", {})
     automation_incomplete = (
-        args.managed_workspace
+        result.get("automation_mode") == "device"
+        and normalized_agent in DEVICE_AUTOMATION_AGENTS
+        or args.managed_workspace
         and normalized_agent in AUTOMATION_AGENTS
-        and automation.get("status") not in {"configured", "unsupported_agent"}
-    )
+    ) and automation.get("status") not in {"configured", "unsupported_agent"}
     if args.json_status:
         write_connection_status(normalized_agent, result)
         if result.get("status") == "network_action_required":
@@ -1926,10 +1940,13 @@ def main(argv=None):
     else:
         print(f"远程 MCP 及身份验证通过，已配置 {result['agent']} 的连接 {result['server']}。")
     if automation.get("status") == "configured":
-        print("已配置自动采集与接续。共享目录：" + repr(automation["workspace"]))
-        print("请在 Agent 中打开这个目录，随后在该项目里开始聊天。")
+        if automation.get("mode") == "device":
+            print("此 Agent 已安装用户级自动记忆。完成宿主信任后，可直接打开任意新会话。")
+        else:
+            print("已配置自动采集与接续。共享目录：" + repr(automation["workspace"]))
+            print("请在 Agent 中打开这个目录，随后在该项目里开始聊天。")
         if automation["host_review_required"]:
-            print("请在 Codex 首次审查并信任当前项目的 Cloud Memory Hub 钩子。")
+            print("请在 Codex 首次审查并信任 Cloud Memory Hub 钩子。")
         if automation["background_delivery"] == "unavailable":
             print("后台补传服务暂不可用，已配置的钩子仍会在对话时运行。")
     elif normalized_agent in AUTOMATION_AGENTS and automation.get("status") != "unsupported_agent":

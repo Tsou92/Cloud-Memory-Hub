@@ -4,10 +4,10 @@ import { realpath } from "node:fs/promises";
 const MAX_HOOK_BYTES = 64 * 1024;
 const MAX_PENDING_PROMPTS = 64;
 
-function callHook(event, sessionID, messageID, field, text) {
+function callHook(event, sessionID, messageID, field, text, cwd) {
   const data = JSON.stringify({
     hook_event_name: event,
-    cwd: binding.workspace,
+    cwd,
     session_id: sessionID,
     turn_id: messageID,
     [field]: text,
@@ -17,7 +17,7 @@ function callHook(event, sessionID, messageID, field, text) {
   return new Promise((resolve) => {
     const [program, ...args] = binding.argv;
     const child = execFile(program, args, {
-      cwd: binding.workspace,
+      cwd: cwd || undefined,
       maxBuffer: MAX_HOOK_BYTES,
       timeout: 10_000,
       windowsHide: true,
@@ -38,6 +38,7 @@ function callHook(event, sessionID, messageID, field, text) {
 }
 
 async function matchesWorkspace(location) {
+  if (binding.workspace === null) return true;
   try {
     return await realpath(location?.directory) === binding.workspace;
   } catch {
@@ -66,11 +67,13 @@ export default {
         typeof messageID !== "string" ||
         typeof text !== "string" ||
         !text.trim() ||
-        Buffer.byteLength(text) > MAX_HOOK_BYTES ||
-        !await openedSession(sessionID)
+        Buffer.byteLength(text) > MAX_HOOK_BYTES
       ) return;
+      const session = await openedSession(sessionID);
+      if (!session) return;
       if (pending.size >= MAX_PENDING_PROMPTS) pending.delete(pending.keys().next().value);
-      pending.set(messageID, { sessionID, text });
+      const cwd = binding.workspace ?? session.location?.directory ?? ctx.location?.directory;
+      pending.set(messageID, { sessionID, text, cwd });
     });
 
     await ctx.session.hook("context", async ({ sessionID, messages, system }) => {
@@ -78,7 +81,7 @@ export default {
       const messageID = messages.findLast((message) => message.role === "user")?.id;
       const turn = pending.get(messageID);
       if (turn?.sessionID !== sessionID || !await openedSession(sessionID)) return;
-      turn.recall ??= callHook("UserPromptSubmit", sessionID, messageID, "prompt", turn.text);
+      turn.recall ??= callHook("UserPromptSubmit", sessionID, messageID, "prompt", turn.text, turn.cwd);
       const recalled = await turn.recall;
       if (typeof recalled === "string" && recalled) system.push({ type: "text", text: recalled });
     });
@@ -103,7 +106,7 @@ export default {
           .filter((part) => part.type === "text" && typeof part.text === "string")
           .map((part) => part.text)
           .join("\n");
-        if (text.trim()) await callHook("Stop", sessionID, id, "last_assistant_message", text);
+        if (text.trim()) await callHook("Stop", sessionID, id, "last_assistant_message", text, turn.cwd);
       } catch {
         // Missing native data must not break the conversation.
       } finally {

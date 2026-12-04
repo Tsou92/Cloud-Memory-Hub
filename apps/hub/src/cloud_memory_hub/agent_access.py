@@ -170,11 +170,14 @@ class AgentOperations:
 
     async def _read(self, operation: str, request: dict):
         """Live read used by automatic recall; the hook renders reply models."""
+        return await self._read_in_scope(self.scope_id, operation, request)
+
+    async def _read_in_scope(self, scope_id, operation, request):
         try:
             return await read_remote(
                 self.connection,
                 operation,
-                {**request, "scope_id": self.scope_id},
+                {**request, "scope_id": scope_id},
                 privacy=self.privacy,
                 transport=self.transport,
             )

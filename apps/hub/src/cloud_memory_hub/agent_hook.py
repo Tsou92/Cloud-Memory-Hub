@@ -1,4 +1,4 @@
-"""Project-bound native hooks for automatic capture and session continuation."""
+"""Native hooks for automatic capture and session continuation."""
 
 import asyncio
 import hashlib
@@ -16,6 +16,7 @@ from cloud_memory_hub.transport import TransportError
 
 MAX_HOOK_BYTES = 64 * 1024
 HOOK_NETWORK_DEADLINE = 8.0
+DEVICE_HOOK_NETWORK_DEADLINE = 3.0
 EVENTS = {"UserPromptSubmit": ("prompt", "user"), "Stop": ("last_assistant_message", "assistant")}
 # DeepSeek Harness has no shell hooks; packages/dsh-plugin forwards the same events.
 TURN_FIELDS = {
@@ -45,13 +46,8 @@ def _identity(*parts):
     return str(UUID(bytes=hashlib.sha256(value).digest()[:16], version=4))
 
 
-def visible_message(raw, workspace, *, adapter="claude-code"):
+def _require_workspace(raw, workspace):
     """Validate the binding before touching private configuration or native helpers."""
-    if type(raw) is not dict or adapter not in TURN_FIELDS:
-        raise AgentAccessError("hook_input_invalid")
-    event = raw.get("hook_event_name")
-    if event not in EVENTS or "cursor_version" in raw:
-        return None
     if workspace is None:
         raise AgentAccessError("hook_workspace_required")
     workspace = Path(workspace)
@@ -70,6 +66,16 @@ def visible_message(raw, workspace, *, adapter="claude-code"):
         raise AgentAccessError("hook_workspace_mismatch") from None
     if reported_workspace != workspace:
         raise AgentAccessError("hook_workspace_mismatch")
+
+
+def visible_message(raw, workspace, *, adapter="claude-code", automatic=False):
+    if type(raw) is not dict or adapter not in TURN_FIELDS:
+        raise AgentAccessError("hook_input_invalid")
+    event = raw.get("hook_event_name")
+    if event not in EVENTS or "cursor_version" in raw:
+        return None
+    if not automatic:
+        _require_workspace(raw, workspace)
     session = _identifier(raw.get("session_id"))
     turn_field = TURN_FIELDS[adapter]
     prompt = _identifier(raw.get(turn_field))
@@ -90,20 +96,29 @@ def visible_message(raw, workspace, *, adapter="claude-code"):
     return event, role, rows[0][2], session, prompt
 
 
-async def _recall(service, text, conversation_id):
+async def _recall(service, text, conversation_id, *, include_global=False):
     try:
         query, truncated = prepare_search_query(service.scope_id, text, service.privacy)
     except TransportError as error:
         raise AgentAccessError(error.code) from None
     requests = (
         (
+            service.scope_id,
             "session-briefs",
             {"query": query.query, "limit": 3, "exclude_conversation_id": conversation_id},
         ),
-        ("memory-search", query.model_dump(mode="json")),
+        (service.scope_id, "memory-search", query.model_dump(mode="json")),
     )
+    if include_global:
+        requests += (("global", "memory-search", query.model_dump(mode="json")),)
+
+    async def read(scope_id, operation, body):
+        if scope_id == service.scope_id:
+            return await service._read(operation, body)
+        return await service._read_in_scope(scope_id, operation, body)
+
     results = await asyncio.gather(
-        *(service._read(operation, request) for operation, request in requests),
+        *(read(*request) for request in requests),
         return_exceptions=True,
     )
     if (
@@ -111,10 +126,10 @@ async def _recall(service, text, conversation_id):
         and results[0].code == "remote_endpoint_unavailable"
     ):
         # Older Hubs can still recall their original scoped history.
-        requests = (("history-list", {"limit": 5, "offset": 0}), requests[1])
+        requests = ((service.scope_id, "history-list", {"limit": 5, "offset": 0}), *requests[1:])
         results[0] = (
             await asyncio.gather(
-                service._read(*requests[0]),
+                read(*requests[0]),
                 return_exceptions=True,
             )
         )[0]
@@ -127,12 +142,15 @@ async def _recall(service, text, conversation_id):
     if len(errors) == len(results):
         raise errors[0]
     replies, unavailable = [], []
-    expected = (service.connection.instance_id, service.connection.device_id, service.scope_id)
-    for (operation, _), result in zip(requests, results, strict=True):
+    for (scope_id, operation, _), result in zip(requests, results, strict=True):
         if isinstance(result, AgentAccessError):
             unavailable.append(operation)
             continue
-        if (result.instance_id, result.device_id, result.scope_id) != expected:
+        if (result.instance_id, result.device_id, result.scope_id) != (
+            service.connection.instance_id,
+            service.connection.device_id,
+            scope_id,
+        ):
             raise AgentAccessError("recall_authority_changed")
         if result.operation != operation:
             raise AgentAccessError("recall_response_invalid")
@@ -153,6 +171,8 @@ async def process_message(
     context_output=output_context,
     failure_output=failure,
     silent_output=SILENT,
+    automatic=False,
+    include_global=False,
 ):
     event, role, text, native_session, native_prompt = message
     binding = (
@@ -177,13 +197,17 @@ async def process_message(
     }
     output = silent_output
     try:
-        async with asyncio.timeout(HOOK_NETWORK_DEADLINE):
-            delivery_error = await service._deliver()
-            if delivery_error is not None:
-                status["capture_error"] = delivery_error.code
+        deadline = DEVICE_HOOK_NETWORK_DEADLINE if automatic else HOOK_NETWORK_DEADLINE
+        async with asyncio.timeout(deadline):
+            if not (automatic and event == recall_event):
+                delivery_error = await service._deliver()
+                if delivery_error is not None:
+                    status["capture_error"] = delivery_error.code
             if event == recall_event:
                 try:
-                    context = await _recall(service, text, arguments["session_id"])
+                    context = await _recall(
+                        service, text, arguments["session_id"], include_global=include_global
+                    )
                     output = context_output(context.text)
                     status.update(
                         recall=context.state, records=context.records, truncated=context.truncated
@@ -209,7 +233,39 @@ async def process_message(
     return output, status
 
 
-def run_hook_process(config_file, workspace, *, adapter="claude-code"):
+async def _run_message(config_file, raw, message, adapter, *, automatic):
+    service = AgentSettings.from_file(config_file).open()
+    include_global = False
+    if automatic:
+        from cloud_memory_hub.client_routing import (
+            automatic_service,
+            managed_project_hook,
+            reported_directory,
+        )
+
+        event, _, _, native_session, native_prompt = message
+        cwd = reported_directory(raw.get("cwd"))
+        if event == "UserPromptSubmit" and managed_project_hook(
+            cwd, adapter, event, service.connection.instance_id
+        ):
+            return SILENT, None
+        prepared = await automatic_service(
+            service,
+            config_file,
+            adapter,
+            turn_key=_identity("device-turn", adapter, native_session, native_prompt),
+            cwd=cwd,
+            at_prompt=event == "UserPromptSubmit",
+        )
+        if prepared is None:
+            return SILENT, None
+        service, include_global = prepared
+    return await process_message(
+        service, message, adapter=adapter, automatic=automatic, include_global=include_global
+    )
+
+
+def run_hook_process(config_file, workspace, *, adapter="claude-code", automatic=False):
     event = None
     try:
         data = sys.stdin.buffer.read(MAX_HOOK_BYTES + 1)
@@ -218,24 +274,26 @@ def run_hook_process(config_file, workspace, *, adapter="claude-code"):
         raw = parse_json(data)
         if type(raw) is dict and raw.get("hook_event_name") in EVENTS:
             event = raw["hook_event_name"]
-        message = visible_message(raw, workspace, adapter=adapter)
+        message = visible_message(raw, workspace, adapter=adapter, automatic=automatic)
         if message is None:
             print(json.dumps(SILENT))
             return 0
-        service = AgentSettings.from_file(config_file).open()
-        output, status = asyncio.run(process_message(service, message, adapter=adapter))
+        output, status = asyncio.run(
+            _run_message(config_file, raw, message, adapter, automatic=automatic)
+        )
     except Exception as error:
         code = (
             error.code
             if isinstance(error, AgentAccessError)
             else "hook_configuration_or_input_invalid"
         )
-        output = failure(code)[0] if event != "Stop" else SILENT
+        output = failure(code, denied=code in DENIED)[0] if event != "Stop" else SILENT
         status = {
             "capture": "unavailable",
             "recall": "unavailable" if event != "Stop" else "not_requested",
             "error": code,
         }
     print(json.dumps(output, ensure_ascii=False))
-    print(json.dumps({"component": "agent_hook", **status}), file=sys.stderr)
+    if status is not None:
+        print(json.dumps({"component": "agent_hook", **status}), file=sys.stderr)
     return 0

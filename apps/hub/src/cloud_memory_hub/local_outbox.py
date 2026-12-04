@@ -255,6 +255,22 @@ class LocalOutbox:
         except (sqlite3.Error, OSError):
             raise OutboxError("outbox_unavailable") from None
 
+    def automatic_binding(self, turn_id, proposed):
+        """Persist the first authorized scope before either half of a turn is sent."""
+        with self._connection(writing=True) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS automatic_turn_bindings (
+                turn_id TEXT PRIMARY KEY, scope_id TEXT NOT NULL, source_id TEXT NOT NULL
+            ) WITHOUT ROWID""")
+            if proposed is not None:
+                db.execute(
+                    "INSERT OR IGNORE INTO automatic_turn_bindings VALUES (?, ?, ?)",
+                    (turn_id, *proposed),
+                )
+            row = db.execute(
+                "SELECT scope_id,source_id FROM automatic_turn_bindings WHERE turn_id=?", (turn_id,)
+            ).fetchone()
+            return tuple(row) if row is not None else None
+
     def enqueue(self, raw: object) -> dict:
         try:
             return self._enqueue(raw)
@@ -324,16 +340,32 @@ class LocalOutbox:
             return "missing"
         return "matching" if row[0] == payload_digest else "conflict"
 
-    def pending(self, *, limit: int = 32) -> tuple[PendingEvent, ...]:
+    def uses_automatic_bindings(self):
+        with self._connection() as db:
+            return (
+                db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='automatic_turn_bindings'"
+                ).fetchone()
+                is not None
+            )
+
+    def pending(self, *, limit: int = 32, excluded_sources=()) -> tuple[PendingEvent, ...]:
         if type(limit) is not int or not 1 <= limit <= 256:
             raise OutboxError("invalid_batch_limit")
+        excluded = tuple(excluded_sources)
+        source_filter = ""
+        if excluded:
+            placeholders = ",".join("?" for _ in excluded)
+            source_filter = f"AND json_extract(payload,'$.source_id') NOT IN ({placeholders}) "
         with self._connection() as db:
             rows = db.execute(
                 "SELECT * FROM events WHERE status='queued' AND NOT EXISTS "
                 "(SELECT 1 FROM delivery_rejections "
                 "WHERE delivery_rejections.event_id=events.event_id) "
-                "ORDER BY sequence LIMIT ?",
-                (limit,),
+                + source_filter
+                + "ORDER BY sequence LIMIT ?",
+                (*excluded, limit),
             ).fetchall()
         result = []
         for row in rows:

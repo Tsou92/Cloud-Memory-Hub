@@ -273,6 +273,62 @@ async def verify_connection(connection, *, scope_id, source_id, transport=None):
     return {"status": "authorized", "checked": "session_and_source", "scope_id": scope_id}
 
 
+async def _deliver_event(client, connection, outbox, item, event, *, allow_source_denial):
+    try:
+        permission = await _request(client, connection, f"/hub/v1/sources/{event.source_id}/access")
+    except TransportError as error:
+        if allow_source_denial and error.code == "source_permission_required":
+            return "denied"
+        raise
+    _identity(permission, connection)
+    if (
+        permission.get("device_id") != connection.device_id
+        or permission.get("source_id") != event.source_id
+        or permission.get("scope_id") != event.scope_id
+        or permission.get("allowed") is not True
+    ):
+        raise TransportError("source_permission_required")
+    try:
+        receipt = await _request(
+            client, connection, "/hub/v1/events", payload=item.payload, expected=202
+        )
+    except TransportError as error:
+        if allow_source_denial and error.code == "source_permission_required":
+            return "denied"
+        if error.code != TERMINAL_REJECTION_CODE:
+            raise
+        try:
+            outbox.reject_delivery(
+                instance_id=connection.instance_id,
+                device_id=connection.device_id,
+                event_id=item.event_id,
+                payload_digest=item.payload_digest,
+                code=error.code,
+            )
+        except OutboxError:
+            raise TransportError("remote_rejection_not_saved") from None
+        return "rejected"
+    _identity(receipt, connection)
+    if (
+        receipt.get("status") != "accepted"
+        or receipt.get("device_id") != connection.device_id
+        or receipt.get("event_id") != item.event_id
+        or receipt.get("payload_digest") != item.payload_digest
+    ):
+        raise TransportError("remote_receipt_mismatch")
+    try:
+        outbox.acknowledge(
+            instance_id=connection.instance_id,
+            device_id=connection.device_id,
+            event_id=item.event_id,
+            payload_digest=item.payload_digest,
+            receipt_id=receipt.get("receipt_id"),
+        )
+    except OutboxError:
+        raise TransportError("remote_receipt_not_saved") from None
+    return "accepted"
+
+
 async def send_pending(connection: RemoteConnection, outbox: LocalOutbox, *, transport=None) -> int:
     """One bounded batch. Only matching durable receipts acknowledge local records."""
     if (connection.instance_id, connection.device_id) != (outbox.instance_id, outbox.device_id):
@@ -288,6 +344,8 @@ async def send_pending(connection: RemoteConnection, outbox: LocalOutbox, *, tra
         )
     )
     sent = 0
+    blocked = set()
+    multiple_scopes = outbox.uses_automatic_bindings()
     async with create_async_client(
         trust_env=connection.trust_proxy_environment,
         follow_redirects=False,
@@ -306,60 +364,29 @@ async def send_pending(connection: RemoteConnection, outbox: LocalOutbox, *, tra
             or not {"device_identity", "event_upload", "source_preflight"}.issubset(features)
         ):
             raise TransportError("remote_session_invalid")
-        for item in pending:
-            event = EventEnvelope.model_validate_json(item.payload)
-            try:
-                require_current_filter(event, privacy)
-            except EventError:
-                raise TransportError("outbox_payload_requires_review") from None
-            permission = await _request(
-                client, connection, f"/hub/v1/sources/{event.source_id}/access"
-            )
-            _identity(permission, connection)
-            if (
-                permission.get("device_id") != connection.device_id
-                or permission.get("source_id") != event.source_id
-                or permission.get("scope_id") != event.scope_id
-                or permission.get("allowed") is not True
-            ):
-                raise TransportError("source_permission_required")
-            try:
-                receipt = await _request(
-                    client, connection, "/hub/v1/events", payload=item.payload, expected=202
-                )
-            except TransportError as error:
-                if error.code != TERMINAL_REJECTION_CODE:
-                    raise
+        for _ in range(4):
+            blocked_before = len(blocked)
+            for item in pending:
+                event = EventEnvelope.model_validate_json(item.payload)
+                if event.source_id in blocked:
+                    continue
                 try:
-                    outbox.reject_delivery(
-                        instance_id=connection.instance_id,
-                        device_id=connection.device_id,
-                        event_id=item.event_id,
-                        payload_digest=item.payload_digest,
-                        code=error.code,
-                    )
-                except OutboxError:
-                    raise TransportError("remote_rejection_not_saved") from None
-                continue
-            _identity(receipt, connection)
-            if (
-                receipt.get("status") != "accepted"
-                or receipt.get("device_id") != connection.device_id
-                or receipt.get("event_id") != item.event_id
-                or receipt.get("payload_digest") != item.payload_digest
-            ):
-                raise TransportError("remote_receipt_mismatch")
-            try:
-                outbox.acknowledge(
-                    instance_id=connection.instance_id,
-                    device_id=connection.device_id,
-                    event_id=item.event_id,
-                    payload_digest=item.payload_digest,
-                    receipt_id=receipt.get("receipt_id"),
+                    require_current_filter(event, privacy)
+                except EventError:
+                    raise TransportError("outbox_payload_requires_review") from None
+                status = await _deliver_event(
+                    client, connection, outbox, item, event, allow_source_denial=multiple_scopes
                 )
-            except OutboxError:
-                raise TransportError("remote_receipt_not_saved") from None
-            sent += 1
+                if status == "accepted":
+                    sent += 1
+                elif status == "denied":
+                    blocked.add(event.source_id)
+            if len(blocked) == blocked_before or sent >= 32:
+                break
+            # Keep pending revoked-source events for inspection or a later re-grant.
+            pending = outbox.pending(limit=32 - sent, excluded_sources=blocked)
+    if blocked and not sent:
+        raise TransportError("source_permission_required", retryable=True)
     return sent
 
 

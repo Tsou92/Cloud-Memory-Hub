@@ -14,12 +14,14 @@ from pydantic import Field, model_validator
 
 from cloud_memory_hub.agent_config import AgentSettings
 from cloud_memory_hub.client_processing import read_processing_sample
+from cloud_memory_hub.client_routing import request_routes, route_file, save_routes
 from cloud_memory_hub.client_service import ClientServiceError, service_install, service_start
 from cloud_memory_hub.events import canonical_uuid
 from cloud_memory_hub.local_outbox import LocalOutbox
 from cloud_memory_hub.onboarding.connect import (
     ConnectError,
     Installation,
+    agent_environment,
     atomic_write,
     automation_workspace,
     checked_path,
@@ -27,6 +29,7 @@ from cloud_memory_hub.onboarding.connect import (
     exclusive_lock,
     json_bytes,
     json_config,
+    paths_for,
     read_file,
     stable_automation_python,
 )
@@ -44,6 +47,7 @@ class PairingBundle(RemoteConnection):
     kind: Literal["cloud-memory-hub-pairing"]
     source_id: str = Field(strict=True)
     scope_id: str = Field(strict=True)
+    automation_mode: Literal["device"] | None = None
 
     @model_validator(mode="after")
     def binding(self):
@@ -53,7 +57,7 @@ class PairingBundle(RemoteConnection):
 
     def connection(self):
         return RemoteConnection.model_validate(
-            self.model_dump(exclude={"kind", "source_id", "scope_id"})
+            self.model_dump(exclude={"kind", "source_id", "scope_id", "automation_mode"})
         )
 
     @classmethod
@@ -210,6 +214,7 @@ _HOOK_TARGETS = {
     "opencode": ".opencode/plugins/cloud-memory-hub.js",
 }
 _AGENT_ALIASES = {"t3-code": "antigravity"}
+DEVICE_AGENTS = {"claude": "claude-code", "codex": "codex", "opencode": "opencode"}
 # DeepSeek Harness has no shell hooks. packages/dsh-plugin reads this home-relative
 # binding list and forwards its turn events to the same `dsh-hook` command.
 DSH_BINDINGS = ".cloud-memory-hub/dsh-capture.json"
@@ -239,7 +244,10 @@ def _managed_hook_command(value):
 
 
 def _opencode_plugin(raw, project, argv):
-    binding = json.dumps({"workspace": str(project), "argv": argv}, ensure_ascii=True)
+    binding = json.dumps(
+        {"workspace": str(project) if project is not None else None, "argv": argv},
+        ensure_ascii=True,
+    )
     plugin = Path(__file__).with_name("opencode_plugin.js").read_bytes()
     proposed = f"const binding = {binding};\n".encode() + plugin
     if raw is not None and raw != proposed:
@@ -381,6 +389,161 @@ def _automation_agent_executable():
     return command
 
 
+def _validated_agent_command(executable):
+    command = checked_path(executable or _automation_agent_executable())
+    info = command.lstat()
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid not in {os.getuid(), 0}
+        or info.st_mode & 0o022
+        or not os.access(command, os.X_OK)
+    ):
+        raise ClientSetupError("automation_runtime_unavailable")
+    return command
+
+
+def _device_target(agent, home):
+    env = agent_environment(home)
+    base = Path(home or Path.home()).absolute()
+    if agent == "claude":
+        return checked_path(env.get("CLAUDE_CONFIG_DIR") or base / ".claude") / "settings.json"
+    native, _ = paths_for(agent, base, env)
+    if agent == "codex":
+        return checked_path(native.parent) / "hooks.json"
+    return checked_path(native.parent) / "plugins" / "cloud-memory-hub.js"
+
+
+def _device_command(config_file, agent, executable):
+    command = _validated_agent_command(executable)
+    if any(ord(char) < 32 or ord(char) == 127 for char in str(command) + str(config_file)):
+        raise ClientSetupError("automation_runtime_unavailable")
+    return [str(command), "--config-file", str(config_file), f"{agent}-hook", "--device"]
+
+
+async def install_device_automation(
+    config_file, *, agent, home=None, executable=None, transport=None, background=True
+):
+    if agent not in DEVICE_AGENTS:
+        raise ClientSetupError("automation_agent_unsupported")
+    try:
+        config_file = checked_path(config_file)
+        _private_directory(config_file.parent)
+        service = AgentSettings.from_file(config_file).open()
+        target = _device_target(agent, home)
+        argv = _device_command(config_file, agent, executable)
+        adapter = DEVICE_AGENTS[agent]
+        routes = await request_routes(service.connection, adapter, transport=transport)
+        if routes.personal is None and not any(row.binding for row in routes.repositories):
+            raise ClientSetupError("automatic_memory_permission_required")
+        directory = ensure_dir(route_file(config_file, adapter).parent, private=True)
+        with exclusive_lock(directory):
+            marker = directory / f"{adapter}-install.json"
+            command = shlex.join(argv)
+            identity = {"target": str(target), "argv": argv}
+            existing = read_file(marker, private=True)
+            if existing is not None and parse_json(existing) != identity:
+                raise ClientSetupError("automation_configuration_conflict")
+            raw = read_file(target)
+            proposed = (
+                _opencode_plugin(raw, None, argv)
+                if agent == "opencode"
+                else _merge_automation_hooks(raw, command)
+            )
+            if raw != proposed:
+                if read_file(target) != raw:
+                    raise ClientSetupError("automation_configuration_conflict")
+                atomic_write(marker, json_bytes(identity))
+                atomic_write(target, proposed)
+            elif existing is None:
+                atomic_write(marker, json_bytes(identity))
+            save_routes(config_file, routes)
+    except ConnectError as error:
+        raise ClientSetupError(str(error)) from None
+    delivery = _start_automation_delivery(config_file, home) if background else "unavailable"
+    return {"status": "configured", "mode": "device", "background_delivery": delivery}
+
+
+def _remove_device_hooks(raw, command):
+    if raw is None:
+        return raw
+    document = json_config(raw)
+    hooks = document.get("hooks")
+    if not isinstance(hooks, dict):
+        return raw
+    changed = False
+    for event in ("UserPromptSubmit", "Stop"):
+        entries = hooks.get(event)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries[:]:
+            handlers = entry.get("hooks") if isinstance(entry, dict) else None
+            if not isinstance(handlers, list):
+                continue
+            retained = [
+                hook
+                for hook in handlers
+                if not (isinstance(hook, dict) and hook.get("command") == command)
+            ]
+            if len(retained) != len(handlers):
+                changed = True
+                if retained:
+                    entry["hooks"] = retained
+                else:
+                    entries.remove(entry)
+    return json_bytes(document) if changed else raw
+
+
+def disable_device_automation(config_file, *, agent, home=None):
+    if agent not in DEVICE_AGENTS:
+        raise ClientSetupError("automation_agent_unsupported")
+    try:
+        config_file = checked_path(config_file)
+        adapter = DEVICE_AGENTS[agent]
+        routes = route_file(config_file, adapter)
+        target = _device_target(agent, home)
+        directory = ensure_dir(routes.parent, private=True)
+        with exclusive_lock(directory):
+            marker = directory / f"{adapter}-install.json"
+            existing = read_file(marker, private=True)
+            if existing is None:
+                return {"status": "disabled"}
+            identity = parse_json(existing)
+            if (
+                not isinstance(identity, dict)
+                or identity.get("target") != str(target)
+                or not isinstance(identity.get("argv"), list)
+                or any(type(part) is not str for part in identity["argv"])
+            ):
+                raise ClientSetupError("automation_configuration_conflict")
+            routes.unlink(missing_ok=True)
+            raw = read_file(target)
+            if agent == "opencode":
+                if raw is not None and raw == _opencode_plugin(None, None, identity["argv"]):
+                    target.unlink()
+            else:
+                proposed = _remove_device_hooks(raw, shlex.join(identity["argv"]))
+                if raw != proposed:
+                    if read_file(target) != raw:
+                        raise ClientSetupError("automation_configuration_conflict")
+                    atomic_write(target, proposed)
+            marker.unlink()
+    except ConnectError as error:
+        raise ClientSetupError(str(error)) from None
+    return {"status": "disabled"}
+
+
+def _start_automation_delivery(config_file, home):
+    if sys.platform == "darwin":
+        try:
+            service_install(config_file, home=home)
+            status = service_start(config_file, home=home)
+            if status["loaded"] and status["state"] != "needs_attention":
+                return "running" if status["running"] else "waiting"
+        except ClientServiceError:
+            pass
+    return "unavailable"
+
+
 def install_automation(config_file, *, agent, workspace, home=None, executable=None):
     """Install the selected project's native hooks using its existing local queue."""
     agent = _AGENT_ALIASES.get(agent, agent)
@@ -392,15 +555,8 @@ def install_automation(config_file, *, agent, workspace, home=None, executable=N
         config_file = checked_path(config_file)
         _private_directory(config_file.parent)
         AgentSettings.from_file(config_file).open()
-        command = checked_path(executable or _automation_agent_executable())
-        info = command.lstat()
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_uid not in {os.getuid(), 0}
-            or info.st_mode & 0o022
-            or not os.access(command, os.X_OK)
-            or any(ord(char) < 32 or ord(char) == 127 for char in str(command) + str(config_file))
-        ):
+        command = _validated_agent_command(executable)
+        if any(ord(char) < 32 or ord(char) == 127 for char in str(command) + str(config_file)):
             raise ClientSetupError("automation_runtime_unavailable")
         argv = [
             str(command),
@@ -456,15 +612,7 @@ def install_automation(config_file, *, agent, workspace, home=None, executable=N
     except ConnectError as error:
         raise ClientSetupError(str(error)) from None
 
-    background = "unavailable"
-    if sys.platform == "darwin":
-        try:
-            service_install(config_file, home=home)
-            status = service_start(config_file, home=home)
-            if status["loaded"] and status["state"] != "needs_attention":
-                background = "running" if status["running"] else "waiting"
-        except ClientServiceError:
-            pass
+    background = _start_automation_delivery(config_file, home)
     result = {"status": "configured", "background_delivery": background}
     if agent == "hermes":
         result["enable_command"] = "hermes plugins enable cloud-memory-hub"

@@ -2,6 +2,8 @@
 
 设备级自动记忆（FR-01、FR-02、FR-03、FR-05、FR-07、FR-08、FR-12、FR-13）。实施与验收按[ADR-0082](adr/0082-device-automatic-memory.md)推进。用独立设备凭证、普通目录和真实 Git 工作树验证归属，两端以随机合成值验证新会话与已有会话的回答前读回，再核对离线重放、项目隔离、旧配置升级和回退。
 
+2026-12-04 设备级用户钩子。真机在单台 macOS 以两个独立设备凭证和两份临时宿主配置运行 Claude Code 2.1.336 与 Codex CLI 0.173.0-alpha.4.1。真实 Hub 与两个回环模型替身验证 Codex 新会话第一问接收到 Claude 的合成值，以及已打开的 Claude 会话下一问收到 Codex 新回答的上下文。Codex 在隔离探针中允许执行测试钩子。真实 HTTP 回归另含 Git 工作树、未授权仓库、空白会话、撤销来源后的队列继续交付和客户端停用。Codex 桌面、两台物理设备和 Windows 留作独立验收。
+
 2026-12-04 上游并发采样回归（ENG-01）。GitHub 上游测试在对比进程内全部活动数据库的读取计数时失败。本地以其他数据库的池淘汰复现了总计下降、目标数据库实际读数增加。补丁 `0062-soak-test-pool-accounting.patch`改为比较同一目标库的前后计数，并检查采样结果包含这些计数。两项回归保留真实读写负载和原有时限。
 
 2026-12-04 官网 Windows NAS 首装（FR-01、FR-02、FR-03、FR-12、ENG-01）。全新 Windows 11 24H2 x64 虚拟机使用系统 PowerShell 5.1 和 OpenSSH，未安装 Docker 或 Python。旧官网命令让发行脚本的 UTF-8 BOM 进入 PowerShell 解析器。修正解码后，Windows 从正式官网读取命令，对空 Docker NAS 通过预检并取消，NAS 保持无安装目录、无容器。再次执行并确认后，测试 NAS 运行 v0.1.21 且容器达到 `healthy`。将隔离实例切到匹配测试证书的域名后，Windows 验证了 HTTPS 证书，`/healthz` 返回 `ok`，管理页返回 HTTP 200。见 [ADR-0080](adr/0080-clean-first-run.md)。
