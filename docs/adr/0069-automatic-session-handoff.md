@@ -24,4 +24,4 @@
 
 固定上游的 Hermes 安装路径使用单一 memory-provider 槽位。为与用户原有记忆提供者共存，采用 Hermes v0.23.6 的用户插件和原生 `pre_llm_call`、`post_llm_call`。复用已有连接目录、私有队列、可见消息清理、稳定事件身份和 Hub 的项目范围召回。MCP 接入与历史导入沿用各自原有路径。
 
-安装器将插件和精确工作目录绑定写入指定 Hermes 配置目录。管理员显式执行 Hermes 的插件启用命令。进入终端会话时由宿主提供会话目录、会话 ID 和本轮 ID。插件在匹配绑定后，仅传递用户可见文字和最终回答给现有连接组件。召回由宿主注入当前轮，失败时会话仍继续。测试检查同项目传输、非绑定目录隔离及已有对话的下一轮读回。见 [Hermes 事件钩子](https://hermes-agent.nousresearch.com/docs/user-guide/features/hooks)。
+安装器将插件和精确工作目录绑定写入指定 Hermes 配置目录。在该目录的锁内合并当前绑定，重试时保留其他项目。管理员显式执行 Hermes 的插件启用命令。进入终端会话时由宿主提供会话目录、会话 ID 和本轮 ID。插件在匹配绑定后，仅传递用户可见文字和最终回答给现有连接组件，并跳过 Hermes 标记的子 Agent、分支和后台轮次。召回由宿主注入当前轮，失败时会话仍继续。测试检查同项目传输、非绑定目录隔离及已有对话的下一轮读回。见 [Hermes 事件钩子](https://hermes-agent.nousresearch.com/docs/user-guide/features/hooks)。

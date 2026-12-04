@@ -37,7 +37,7 @@ export const agentCapabilities = {
   },
   hermes: {
     ...mcpOnly,
-    hint: "先用远程 MCP 接入。Hermes v0.23.6 的终端可按接入指南启用自动采集插件。",
+    hint: "远程 MCP 支持手动读写。Apple Silicon Mac 上的 Hermes v0.23.6 可从高级选项下载配对文件，按接入指南启用终端插件。",
   },
   generic: {
     ...mcpOnly,

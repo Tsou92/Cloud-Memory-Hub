@@ -8,8 +8,10 @@ const INSTANCE = "11111111-2222-4333-8444-555555555555";
 const SCOPE = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const DEV_ID = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const READ_DEV_ID = "99999999-9999-4999-8999-999999999999";
+const HISTORY_ONLY_DEV_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const SRC_ID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
 const OTHER_SRC_ID = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+const HISTORY_ONLY_SRC_ID = "77777777-7777-4777-8777-777777777777";
 const PAIRING_ID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const BACKUP_A = "cmh-backup-20261118T010000000000Z-" + "a".repeat(32);
 const BACKUP_B = "cmh-backup-20261117T010000000000Z-" + "b".repeat(32);
@@ -114,6 +116,14 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
               revision: 1,
               status: "active",
               created_at: "2026-11-18T00:00:00Z",
+              grants: [{ scope_id: SCOPE, permissions: ["history:read", "memory:read"] }],
+            },
+            {
+              device_id: HISTORY_ONLY_DEV_ID,
+              display_name: "合成历史读取设备",
+              revision: 1,
+              status: "active",
+              created_at: "2026-11-18T00:00:00Z",
               grants: [{ scope_id: SCOPE, permissions: ["history:read"] }],
             },
           ],
@@ -137,6 +147,15 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
               scope_id: SCOPE,
               adapter_id: "cloud-memory-hub.agent",
               display_name: "Codex",
+              revision: 1,
+              status: "active",
+            },
+            {
+              source_id: HISTORY_ONLY_SRC_ID,
+              device_id: HISTORY_ONLY_DEV_ID,
+              scope_id: SCOPE,
+              adapter_id: "cloud-memory-hub.agent",
+              display_name: "仅历史读取",
               revision: 1,
               status: "active",
             },
@@ -239,7 +258,9 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
     matchingUpload = true;
     await user.click(screen.getByRole("button", { name: "检查本次上传" }));
     expect(await screen.findByText("已匹配发送来源和本次测试码。")).toBeTruthy();
-    expect((screen.getByLabelText("接收来源") as HTMLSelectElement).value).toBe(OTHER_SRC_ID);
+    const receiver = screen.getByLabelText("接收来源") as HTMLSelectElement;
+    expect(receiver.value).toBe(OTHER_SRC_ID);
+    expect(within(receiver).getAllByRole("option")).toHaveLength(1);
     expect(screen.getByText("请说出同一项目最近归档的接续测试码。").textContent).not.toContain(firstCode);
     await user.click(screen.getByRole("button", { name: "确认已接续" }));
     expect(screen.getByText("接续已由你确认（本次检查）。")).toBeTruthy();

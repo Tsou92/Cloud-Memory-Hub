@@ -338,18 +338,33 @@ def _merge_capture_binding(raw, workspace, command):
     return json_bytes(document)
 
 
-def _hermes_plugin_files(directory):
-    files = (
-        (directory / "plugin.yaml", HERMES_MANIFEST),
-        (directory / "__init__.py", Path(__file__).with_name("hermes_plugin.py").read_bytes()),
-    )
-    plans = []
-    for path, data in files:
-        original = read_file(path)
-        if original is not None and original != data:
-            raise ClientSetupError("automation_configuration_conflict")
-        plans.append((path, data, original))
-    return plans
+def _install_hermes_binding(directory, project, argv, installation):
+    directory = ensure_dir(directory, private=True)
+    # This registry belongs to the Hermes profile, not to any one Hub connection.
+    with exclusive_lock(directory):
+        files = (
+            (directory / "plugin.yaml", HERMES_MANIFEST),
+            (directory / "__init__.py", Path(__file__).with_name("hermes_plugin.py").read_bytes()),
+        )
+        changes = []
+        for path, data in files:
+            original = read_file(path, private=True)
+            if original is not None and original != data:
+                raise ClientSetupError("automation_configuration_conflict")
+            changes.append((path, data, original))
+        registry = directory / "bindings.json"
+        original = read_file(registry, private=True)
+        changes.append((registry, _merge_capture_binding(original, project, argv), original))
+
+        # Save the per-connection workspace before writing live files. The shared
+        # registry is published last and recomputed from its current entries on retry.
+        if not installation.path.exists():
+            installation.save()
+        for path, proposed, original in changes:
+            if read_file(path, private=True) != original:
+                raise ClientSetupError("automation_configuration_conflict")
+            if proposed != original:
+                atomic_write(path, proposed)
 
 
 def _automation_agent_executable():
@@ -396,17 +411,13 @@ def install_automation(config_file, *, agent, workspace, home=None, executable=N
             str(project),
         ]
         invocation = shlex.join(argv)
-        targets = set()
         if agent == "hermes":
             profile = checked_path(os.environ.get("HERMES_HOME") or home / ".hermes")
             plugin = profile / "plugins" / HERMES_PLUGIN
-            target = plugin / "bindings.json"
-            targets.update((plugin / "plugin.yaml", plugin / "__init__.py"))
         elif agent == "dsh":
             target = home / DSH_BINDINGS
         else:
             target = project / _HOOK_TARGETS[agent]
-        targets.add(target)
         directory = ensure_dir(config_file.parent / "automation", private=True)
         binding = {
             "schema_version": 1,
@@ -426,22 +437,22 @@ def install_automation(config_file, *, agent, workspace, home=None, executable=N
             ):
                 raise ClientSetupError("automation_configuration_conflict")
             installation = Installation(directory, state)
-            if agent not in state["plans"]:
-                original = read_file(target)
-                proposed = (
-                    _merge_capture_binding(original, project, argv)
-                    if agent in {"dsh", "hermes"}
-                    else _merge_antigravity_hooks(original, invocation)
-                    if agent == "antigravity"
-                    else _opencode_plugin(original, project, argv)
-                    if agent == "opencode"
-                    else _merge_automation_hooks(original, invocation)
-                )
-                plans = [(target, proposed, original)]
-                if agent == "hermes":
-                    plans = [*_hermes_plugin_files(plugin), *plans]
-                installation.plan(agent, plans)
-            installation.apply(agent, targets)
+            if agent == "hermes":
+                _install_hermes_binding(plugin, project, argv, installation)
+            else:
+                if agent not in state["plans"]:
+                    original = read_file(target)
+                    proposed = (
+                        _merge_capture_binding(original, project, argv)
+                        if agent == "dsh"
+                        else _merge_antigravity_hooks(original, invocation)
+                        if agent == "antigravity"
+                        else _opencode_plugin(original, project, argv)
+                        if agent == "opencode"
+                        else _merge_automation_hooks(original, invocation)
+                    )
+                    installation.plan(agent, [(target, proposed, original)])
+                installation.apply(agent, {target})
     except ConnectError as error:
         raise ClientSetupError(str(error)) from None
 

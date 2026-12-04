@@ -297,11 +297,20 @@ def test_hermes_installs_opt_in_hooks_and_forwards_only_bound_cli_turns(tmp_path
     assert preferences.read_text() == "memory:\n  provider: synthetic\n"
 
     callbacks = {}
-    active = {"surface": "cli", "cwd": str(workspace)}
+    active = {
+        "surface": "cli",
+        "cwd": str(workspace),
+        "delegated_child": False,
+        "fork_origin": "",
+        "turn_origin": None,
+    }
     context = SimpleNamespace(
         register_hook=callbacks.__setitem__,
         session_surface=lambda: active["surface"],
         session_cwd=lambda: active["cwd"],
+        in_delegated_child=lambda *, include_subprocesses: active["delegated_child"],
+        fork_origin=lambda: active["fork_origin"],
+        turn_origin=lambda: active["turn_origin"],
     )
     captured = []
 
@@ -329,11 +338,64 @@ def test_hermes_installs_opt_in_hooks_and_forwards_only_bound_cli_turns(tmp_path
     assert captured[0]["prompt"] == event["user_message"]
     assert captured[1]["last_assistant_message"] == event["assistant_response"]
     assert "Prior unrelated text" not in json.dumps(captured)
+    # A child or detached fork can report exactly the same CLI surface and cwd.
+    for key, blocked in (
+        ("delegated_child", True),
+        ("fork_origin", "background_review"),
+        ("turn_origin", "delegation_result"),
+    ):
+        previous = active[key]
+        active[key] = blocked
+        assert callbacks["pre_llm_call"](**event) is None
+        assert callbacks["post_llm_call"](**event) is None
+        active[key] = previous
     active["surface"] = "telegram"
     assert callbacks["pre_llm_call"](**event) is None
     active.update(surface="cli", cwd=str(tmp_path))
     assert callbacks["post_llm_call"](**event) is None
     assert len(captured) == 2
+
+
+def test_hermes_retries_preserve_other_projects_in_the_same_profile(tmp_path, monkeypatch):
+    import cloud_memory_hub.client_setup as setup
+
+    profile = tmp_path / "hermes-profile"
+    plugin = profile / "plugins/cloud-memory-hub"
+    executable = tmp_path / "cloud-memory-agent"
+    executable.write_text("#!/bin/sh\nexit 0\n")
+    executable.chmod(0o700)
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    monkeypatch.setattr(setup.sys, "platform", "linux")
+
+    projects = [tmp_path / name for name in ("first", "second")]
+    configurations = []
+    for project in projects:
+        project.mkdir()
+        _, _, config = install(project)
+        configurations.append(config)
+
+    def configure(config, project):
+        return install_automation(
+            config, agent="hermes", workspace=project, home=tmp_path, executable=executable
+        )
+
+    assert configure(configurations[0], projects[0])["status"] == "configured"
+    assert configure(configurations[1], projects[1])["status"] == "configured"
+    registry = plugin / "bindings.json"
+    original = registry.read_bytes()
+    assert {row["workspace"]: row["command"][2] for row in json.loads(original)["bindings"]} == {
+        str(project): str(config) for config, project in zip(configurations, projects, strict=True)
+    }
+
+    assert configure(configurations[0], projects[0])["status"] == "configured"
+    with pytest.raises(ClientSetupError, match="automation_configuration_conflict"):
+        configure(configurations[0], projects[1])
+    assert registry.read_bytes() == original
+
+    with setup.exclusive_lock(plugin):
+        with pytest.raises(ClientSetupError, match="installation_busy"):
+            configure(configurations[1], projects[1])
+    assert registry.read_bytes() == original
 
 
 @pytest.mark.parametrize("agent_name", ["antigravity", "t3-code"])

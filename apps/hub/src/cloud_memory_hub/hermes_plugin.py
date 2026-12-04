@@ -48,7 +48,12 @@ def _forward(context, event, field, text, session_id, turn_id):
     if not all(isinstance(value, str) and value.strip() for value in (text, session_id, turn_id)):
         return None
     try:
-        if context.session_surface() != "cli":
+        if (
+            context.session_surface() != "cli"
+            or context.in_delegated_child(include_subprocesses=True)
+            or context.fork_origin()
+            or context.turn_origin() is not None
+        ):
             return None
         reported = context.session_cwd()
         if not reported or not Path(reported).is_absolute():

@@ -43,9 +43,9 @@ export function FirstConversationCheck({
   const activeSources = sources.filter(
     (source) => source.status === "active" && source.scope_id === scope,
   );
-  function permitted(source: PairSource, permission: "events:write" | "history:read") {
+  function permitted(source: PairSource, ...permissions: ("events:write" | "history:read" | "memory:read")[]) {
     return activeDevices.get(source.device_id)?.grants.some(
-      (grant) => grant.scope_id === scope && grant.permissions.includes(permission),
+      (grant) => grant.scope_id === scope && permissions.every((permission) => grant.permissions.includes(permission)),
     );
   }
   function sourceLabel(source: PairSource) {
@@ -57,7 +57,7 @@ export function FirstConversationCheck({
     candidates.find((source) => source.source_id === sourceId) ?? candidates[0];
   const current = test && selected?.source_id === test.sourceId ? test : null;
   const receivers = activeSources.filter(
-    (source) => source.source_id !== selected?.source_id && permitted(source, "history:read"),
+    (source) => source.source_id !== selected?.source_id && permitted(source, "history:read", "memory:read"),
   );
   const receiver = receivers.find((source) => source.source_id === receiverId) ?? receivers[0];
   const received = Boolean(current && upload === "received");
@@ -214,7 +214,7 @@ export function FirstConversationCheck({
           {!received ? <p>收到上传回执后，在另一端的已有会话验证接续。</p> : null}
           {received && !receiver ? (
             <>
-              <p>为当前项目接入另一个能读取历史会话的 Agent，再回来确认读回。</p>
+              <p>为当前项目接入另一个能读取历史和记忆的 Agent，启用自动召回后再验证读回。</p>
               <div className="cmh-inline-actions">
                 <Button variant="secondary" size="sm" onClick={onConnect}>接入另一端</Button>
               </div>

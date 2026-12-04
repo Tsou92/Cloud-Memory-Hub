@@ -36,10 +36,13 @@ Cloud Memory Hub 主体运行在 NAS Docker。电脑只需为已有的 AI 应用
 
 ## Hermes 终端自动化
 
-Hermes v0.23.6 的终端会话可按项目启用自动采集和召回。先配对取得客户端 `agent.json`，再为需要共享的工作目录安装插件。使用独立 Hermes 配置目录时，执行两条命令时选用同一个 `HERMES_HOME`。
+在 Apple Silicon Mac 上，Hermes v0.23.6 的终端会话可按项目启用自动采集和召回。
+
+1. 安装含 Hermes 插件的 Mac 客户端发行包，记下安装器输出的命令目录。使用「设备与接入」下的「高级选项」为 Hermes 手动签发并下载 JSON 配对文件，按[安装与配对](#安装与配对)导入，记下返回的 `config_file`。
+2. 将下方占位路径替换为安装器输出的完整命令路径、`config_file` 和要共享的项目目录。使用独立 Hermes 配置目录时，为这两条命令指定同一个 `HERMES_HOME`。
 
 ```sh
-cloud-memory-setup automation --agent hermes --config-file /path/to/private/agent.json --workspace /path/to/project
+"/path/to/installed/bin/cloud-memory-setup" automation --agent hermes --config-file "/path/to/private/agent.json" --workspace "/path/to/project"
 hermes plugins enable cloud-memory-hub
 ```
 
