@@ -195,6 +195,62 @@ class PowerShellNASBootstrapTests(unittest.TestCase):
             check=False,
         )
 
+    def test_published_commands_decode_the_release_script_from_utf8_bytes(self):
+        project = BOOTSTRAP.parents[1]
+        commands_by_doc = []
+        for filename in ("README.md", "docs/nas-installation.md"):
+            commands = [
+                line
+                for line in (project / filename).read_text(encoding="utf-8").splitlines()
+                if line.startswith("& ([scriptblock]::Create(")
+                and "/scripts/bootstrap-install.ps1" in line
+            ]
+            self.assertEqual(len(commands), 3, filename)
+            commands_by_doc.append(commands)
+        self.assertEqual(commands_by_doc[0], commands_by_doc[1])
+
+        fixture = self.root / "release.ps1"
+        fixture.write_text(
+            "param([switch]$Wizard, [string]$Nas, [switch]$Local)\n"
+            'Write-Output "$Wizard|${Nas}|$Local|中文"\n',
+            encoding="utf-8-sig",
+        )
+        mock_download = """
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+function Invoke-WebRequest {
+    $payload = [IO.File]::ReadAllBytes($env:CMH_ENCODING_FIXTURE)
+    [pscustomobject]@{
+        Content = [Text.Encoding]::UTF8.GetString($payload)
+        RawContentStream = [IO.MemoryStream]::new($payload)
+    }
+}
+"""
+        self.driver.write_text(mock_download + "\n".join(commands_by_doc[0]), encoding="utf-8-sig")
+        for executable in dict.fromkeys(filter(None, (POWERSHELL, WINDOWS_POWERSHELL))):
+            with self.subTest(executable=executable):
+                result = subprocess.run(
+                    [
+                        executable,
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                        str(self.driver),
+                    ],
+                    env={**os.environ, "CMH_ENCODING_FIXTURE": str(fixture)},
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(
+                    result.stdout.splitlines(),
+                    ["True||False|中文", "False|USER@NAS|False|中文", "False||True|中文"],
+                )
+
     def test_verify_only_uses_verified_files_and_preserves_cwd_after_tls_retry(self):
         self.release()
         result = self.run_entrypoint(retry=True)
