@@ -96,7 +96,9 @@ def main():
                     config_file, agent=args.agent, workspace=args.workspace, home=args.home
                 )
         elif args.command == "automation-disable":
-            result = disable_device_automation(args.config_file, agent=args.agent, home=args.home)
+            result = asyncio.run(
+                disable_device_automation(args.config_file, agent=args.agent, home=args.home)
+            )
         elif args.command == "repository-key":
             key = workspace_fingerprint(args.workspace.absolute())
             if key is None:

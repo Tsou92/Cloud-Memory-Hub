@@ -2,7 +2,15 @@
 
 Cloud Memory Hub 主体运行在 NAS Docker。电脑只需为已有的 AI 应用添加 MCP 连接和 Skill，无须再装独立图形 App，也不需要在电脑上运行记忆核心或模型。
 
-## 默认：一次性链接接入
+## 连接整台电脑
+
+需要自动覆盖新会话时，在「设备与接入」点击「连接电脑」。设备配对链接只在同一台电脑使用，可用同一链接接入这台电脑的其他 Agent。安装后按宿主提示审查钩子或重新加载，再打开普通目录、仓库、工作树或空白会话。自动记忆会收集之后的可见提问与最终回复。后台查看设备最近回报、待传和已确认回执。宿主实际能力见[验证记录](verification.md)。
+
+默认写入个人记忆。要把已有共享项目关联到 Git 仓库，使用对应项目下的「让仓库自动归属当前项目」，登记 `cloud-memory-setup repository-key` 输出的指纹。同仓库的工作树遵循同一映射。已知仓库需要对应项目授权。
+
+旧配对可以在后台开启设备级权限，升级客户端后使用原配置运行 `cloud-memory-setup automation --device --agent codex --config-file <原配置>`。停用时用 `cloud-memory-setup automation-disable --agent codex --config-file <原配置>`。切换宿主时使用对应的宿主参数。
+
+## 一次性链接接入指定项目
 
 使用 Clash、Shadowrocket 或终端代理时，参阅[代理与网络连接指南](proxy-and-network.md)。安装器的网络检查与 Agent 实际连接是两个阶段；需要调整白名单或重新启动宿主时，应先完成提示再验证 MCP。
 
@@ -10,7 +18,7 @@ Cloud Memory Hub 主体运行在 NAS Docker。电脑只需为已有的 AI 应用
 
 默认流程对应 [ADR-0065](adr/0065-one-link-remote-agent-onboarding.md)。正式支持的系统、实际验证的宿主及自动触发边界以发行说明和[接入验证](reviews/2026-11-10-one-link-onboarding.md)为准；接口通用不等于所有 Agent 都已实测。
 
-1. 在 NAS 管理网页创建或选择项目，进入「设备与接入」点击「一键接入新设备」。项目就是要共享的事情，例如“工作计划”；另一台设备要继续同一件事，也选择这个项目。
+1. 在 NAS 管理网页创建或选择项目，进入「设备与接入」点击「连接新 Agent」。项目就是要共享的事情，例如“工作计划”；另一台设备要继续同一件事，也选择这个项目。
 2. 填写易区分的设备名称，选择使用的 Agent，生成连接链接。链接有效期 10 分钟，每个链接只能首次配对一台设备。
    - 支持 OpenCode 项目插件的版本会在 Apple Silicon Mac 上为 OpenCode 2.2 或更新的 2.x 版本配置自动采集与召回。安装后在绑定目录重启宿主。历史导入仍按各宿主的支持范围提供。见 [ADR-0069](adr/0069-automatic-session-handoff.md)。
    - 在 T3 Code 中使用 **Claude** 或 **Codex** 线程时，选择 `Claude Code` 或 `Codex`；使用 **Antigravity** 线程（或独立 Antigravity 2.0 / CLI）时，选择 `T3 Code (Antigravity)`（命令行参数 `--agent antigravity` 或 `--agent t3-code`）。

@@ -235,22 +235,29 @@ const origin = __ORIGIN__;
 const fragment = new URLSearchParams(location.hash.slice(1));
 const id = fragment.get('pairing_id');
 const secret = fragment.get('secret');
+const deviceMode = fragment.get('mode') === 'device';
 const valid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id || '')
-  && /^[A-Za-z0-9_-]{43}$/.test(secret || '') && [...fragment.keys()].length === 2;
-const link = valid ? origin + '/hub/connect#pairing_id=' + id + '&secret=' + secret : '';
+  && /^[A-Za-z0-9_-]{43}$/.test(secret || '')
+  && [...fragment.keys()].length === (deviceMode ? 3 : 2);
+const link = valid ? origin + '/hub/connect#pairing_id=' + id + '&secret=' + secret
+  + (deviceMode ? '&mode=device' : '') : '';
 // Keep the invitation in this page's memory only, never in browser storage.
 history.replaceState(null, '', location.pathname);
 const byId = (id) => document.getElementById(id);
 const shellQuote = (s) => "'" + s.replaceAll("'", "'\\''") + "'";
 const psQuote = (s) => "'" + s.replaceAll("'", "''") + "'";
 byId('notice').textContent = valid
-  ? '这是一条限时、一次性配对链接。请只在要连接的设备使用；配对结果以脚本检查为准。'
+  ? (deviceMode
+      ? '请在同一台电脑使用设备配对链接。支持的 Agent 安装后可直接打开新会话。'
+      : '这是一条限时、一次性配对链接。请只在要连接的设备使用；配对结果以脚本检查为准。')
   : '链接不完整。请在 NAS 管理页的连接入口生成新的链接。';
 if (navigator.userAgent.includes('Windows')) byId('platform').value = 'windows';
 function render() {
   const agent = byId('agent').value;
   const windows = byId('platform').value === 'windows';
-  const projectAutomation = ['claude', 'codex', 'antigravity', 'opencode'].includes(agent);
+  const projectAutomation = !deviceMode
+    && ['claude', 'codex', 'antigravity', 'opencode'].includes(agent);
+  const deviceAutomation = deviceMode && ['claude', 'codex', 'opencode'].includes(agent);
   const unixProgram = 'umask 077; cmh_file=$(mktemp) || exit 1; '
     + 'trap \'rm -f -- "$cmh_file"\' EXIT; '
     + __CMH_HUB_SHELL_FETCH__
@@ -276,7 +283,9 @@ function render() {
   byId('prompt').value = valid ? '请按此 Cloud Memory Hub 连接页的说明，使用官方连接器为 '
     + byId('agent').selectedOptions[0].text
     + ' 安装 MCP 和 Skill 并验证连接。请打开下面的连接页。\n' + link + '\n'
-    + (projectAutomation && !windows
+    + (deviceAutomation
+      ? '请按设备级自动记忆方式启用，完成宿主设置后我会直接开启新会话。'
+      : projectAutomation && !windows
       ? '在 Apple Silicon Mac 上，如果我已明确打开要共享的本地项目目录，'
         + '请用 --workspace 指定该目录。'
         + '其他情况下请用 --managed-workspace 为这个 Hub 项目准备专用目录。'

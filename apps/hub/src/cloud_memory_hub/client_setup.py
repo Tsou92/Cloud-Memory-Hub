@@ -14,7 +14,7 @@ from pydantic import Field, model_validator
 
 from cloud_memory_hub.agent_config import AgentSettings
 from cloud_memory_hub.client_processing import read_processing_sample
-from cloud_memory_hub.client_routing import request_routes, route_file, save_routes
+from cloud_memory_hub.client_routing import report_activity, request_routes, route_file, save_routes
 from cloud_memory_hub.client_service import ClientServiceError, service_install, service_start
 from cloud_memory_hub.events import canonical_uuid
 from cloud_memory_hub.local_outbox import LocalOutbox
@@ -459,6 +459,7 @@ async def install_device_automation(
             save_routes(config_file, routes)
     except ConnectError as error:
         raise ClientSetupError(str(error)) from None
+    await report_activity(service, adapter, action="installed")
     delivery = _start_automation_delivery(config_file, home) if background else "unavailable"
     return {"status": "configured", "mode": "device", "background_delivery": delivery}
 
@@ -493,7 +494,7 @@ def _remove_device_hooks(raw, command):
     return json_bytes(document) if changed else raw
 
 
-def disable_device_automation(config_file, *, agent, home=None):
+async def disable_device_automation(config_file, *, agent, home=None):
     if agent not in DEVICE_AGENTS:
         raise ClientSetupError("automation_agent_unsupported")
     try:
@@ -529,6 +530,8 @@ def disable_device_automation(config_file, *, agent, home=None):
             marker.unlink()
     except ConnectError as error:
         raise ClientSetupError(str(error)) from None
+    service = AgentSettings.from_file(config_file).open()
+    await report_activity(service, adapter, action="disabled")
     return {"status": "disabled"}
 
 

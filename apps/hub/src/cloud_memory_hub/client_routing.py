@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from cloud_memory_hub.agent_access import AgentAccess, AgentAccessError
 from cloud_memory_hub.automatic_memory import MAX_REPOSITORY_ROUTES, AutomaticAdapter
 from cloud_memory_hub.events import canonical_uuid
+from cloud_memory_hub.local_outbox import OutboxError
 from cloud_memory_hub.onboarding.connect import (
     atomic_write,
     ensure_dir,
@@ -20,7 +21,7 @@ from cloud_memory_hub.onboarding.connect import (
     json_bytes,
     read_file,
 )
-from cloud_memory_hub.privacy import parse_json
+from cloud_memory_hub.privacy import PrivacyError, parse_json
 from cloud_memory_hub.repository_identity import workspace_fingerprint
 from cloud_memory_hub.transport import RemoteConnection, TransportError, _request
 
@@ -115,6 +116,41 @@ async def request_routes(connection, adapter, *, transport=None):
             payload=json_bytes({"adapter": adapter}).decode(),
         )
     return _validated_routes(reply, connection, adapter)
+
+
+async def report_activity(service, adapter, *, action, recall=None, receipt_event_id=None):
+    connection = service.connection
+    try:
+        report = {
+            "adapter": adapter,
+            "action": action,
+            "queued": service.outbox.status()["queued"],
+            "recall": recall if recall != "not_requested" else None,
+            "receipt_event_id": receipt_event_id,
+        }
+        async with (
+            asyncio.timeout(0.4),
+            create_async_client(
+                trust_env=connection.trust_proxy_environment,
+                follow_redirects=False,
+                timeout=httpx.Timeout(0.4),
+                transport=service.transport,
+            ) as client,
+        ):
+            await _request(
+                client, connection, "/hub/v1/automatic/status", payload=json_bytes(report).decode()
+            )
+    except (
+        TimeoutError,
+        TransportError,
+        OutboxError,
+        PrivacyError,
+        httpx.HTTPError,
+        ValueError,
+        OSError,
+    ):
+        # Status is best effort and has no effect on the conversation or durable queue.
+        return
 
 
 def save_routes(config_file, routes):

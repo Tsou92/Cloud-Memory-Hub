@@ -204,7 +204,7 @@ class PairingStore:
     def get(self, pairing_id, *, now=None):
         with self.access._connection() as db:
             _check_schema(db)
-            return self._receipt(self._row(db, pairing_id), _time(now))
+            return self._receipt(db, self._row(db, pairing_id), _time(now))
 
     def revoke(self, pairing_id, *, now=None):
         with self.access._connection(writing=True) as db:
@@ -213,7 +213,7 @@ class PairingStore:
             db.execute(
                 "UPDATE cmh_pairings SET state='cancelled' WHERE pairing_id=?", (pairing_id,)
             )
-            return self._receipt(self._row(db, pairing_id), _time(now))
+            return self._receipt(db, self._row(db, pairing_id), _time(now))
 
     def claim(self, request: PairingClaim, *, now=None):
         invitation = request.invitation_secret.get_secret_value()
@@ -310,9 +310,8 @@ class PairingStore:
             raise AccessError("pairing_not_found", 404)
         return row
 
-    @staticmethod
-    def _receipt(row, now):
-        return {
+    def _receipt(self, db, row, now):
+        receipt = {
             "pairing_id": row["pairing_id"],
             "scope_id": row["scope_id"],
             "display_name": row["display_name"],
@@ -324,3 +323,6 @@ class PairingStore:
             "device_id": row["device_id"],
             "source_id": row["source_id"],
         }
+        if self.automatic.invitation_projects(db, row["pairing_id"]) is not None:
+            receipt["automation_mode"] = AUTOMATIC_MODE
+        return receipt

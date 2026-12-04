@@ -172,7 +172,11 @@ def parse_link(link):
             fail("invalid_link")
         origin = valid_origin(urllib.parse.urlunsplit((parts.scheme, parts.netloc, "", "", "")))
         fields = urllib.parse.parse_qs(parts.fragment, strict_parsing=True)
-        if set(fields) != {"pairing_id", "secret"} or any(len(v) != 1 for v in fields.values()):
+        if (
+            set(fields) - {"mode"} != {"pairing_id", "secret"}
+            or ("mode" in fields and fields["mode"] != ["device"])
+            or any(len(v) != 1 for v in fields.values())
+        ):
             fail("invalid_link")
         pairing_id = canonical_uuid(fields["pairing_id"][0])
         invitation = fields["secret"][0]

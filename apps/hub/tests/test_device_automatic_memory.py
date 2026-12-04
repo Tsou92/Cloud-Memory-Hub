@@ -258,11 +258,23 @@ def test_all_sessions_capture_and_recall_across_agents_on_two_device_credentials
             local = home / ".codex/hooks.json"
             codex_hooks["user_setting"] = "preserve synthetic user edit"
             local.write_text(json.dumps(codex_hooks))
-            assert disable_device_automation(a, agent="codex", home=home)["status"] == "disabled"
+            assert (await disable_device_automation(a, agent="codex", home=home))[
+                "status"
+            ] == "disabled"
             assert json.loads(local.read_text())["user_setting"] == codex_hooks["user_setting"]
             assert not any(json.loads(local.read_text())["hooks"].values())
             assert legacy_command in legacy.read_text()
             _, status = codex(base, "personal", "later", "user", "Disabled hook.")
             assert not status
+            dashboard = (await client.get("/hub/v1/automatic/status", headers=admin)).json()
+            activity = {
+                item["adapter"]: item
+                for device in dashboard["devices"]
+                for item in device["agents"]
+            }
+            assert activity["codex"]["installed"] is False
+            assert activity["codex"]["last_receipt_at"]
+            assert activity["claude-code"]["last_recall"] == "retrieved"
+            assert personal_marker not in json.dumps(dashboard)
 
     asyncio.run(scenario())

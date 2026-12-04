@@ -230,6 +230,8 @@ async def process_message(
     status["capture"] = saved["status"]
     if saved["status"] == "rejected":
         status["capture_error"] = saved["error"]
+    elif automatic and saved["status"] == "accepted":
+        status["receipt_event_id"] = arguments["request_id"]
     return output, status
 
 
@@ -240,6 +242,7 @@ async def _run_message(config_file, raw, message, adapter, *, automatic):
         from cloud_memory_hub.client_routing import (
             automatic_service,
             managed_project_hook,
+            report_activity,
             reported_directory,
         )
 
@@ -260,9 +263,18 @@ async def _run_message(config_file, raw, message, adapter, *, automatic):
         if prepared is None:
             return SILENT, None
         service, include_global = prepared
-    return await process_message(
+    output, status = await process_message(
         service, message, adapter=adapter, automatic=automatic, include_global=include_global
     )
+    if automatic:
+        await report_activity(
+            service,
+            adapter,
+            action="prompt" if message[0] == "UserPromptSubmit" else "stop",
+            recall=status["recall"],
+            receipt_event_id=status.pop("receipt_event_id", None),
+        )
+    return output, status
 
 
 def run_hook_process(config_file, workspace, *, adapter="claude-code", automatic=False):

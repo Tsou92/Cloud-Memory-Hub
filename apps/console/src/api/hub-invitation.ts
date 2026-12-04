@@ -11,6 +11,7 @@ export const agents = {
 };
 
 export type Agent = keyof typeof agents;
+export const deviceAutomationAgents = new Set<Agent>(["claude", "codex", "opencode"]);
 
 const mcpOnly = { projectHooks: false, history: "暂无内置导入", hint: "" };
 
@@ -146,8 +147,9 @@ async function request(
   path: string,
   signal: AbortSignal,
   body?: unknown,
+  endpoint = "/hub/v1/pairings",
 ): Promise<unknown> {
-  const response = await fetch(`/hub/v1/pairings${path}`, {
+  const response = await fetch(endpoint + path, {
     method: body === undefined ? "GET" : "POST",
     credentials: "same-origin",
     cache: "no-store",
@@ -184,17 +186,17 @@ async function request(
 }
 
 export async function createInvitation(
-  scope: string,
+  scope: string | null,
   name: string,
   signal: AbortSignal,
   onIdentity: (id: string) => void,
 ): Promise<Invitation> {
-  if (!identity(scope)) throw new InvitationError("unknown_scope", true);
+  if (scope !== null && !identity(scope)) throw new InvitationError("unknown_scope", true);
+  const display_name = validLabel(name);
   const row = object(
-    await request("", signal, {
-      scope_id: scope,
-      display_name: validLabel(name),
-    }),
+    scope === null
+      ? await request("", signal, { display_name }, "/hub/v1/automatic/pairings")
+      : await request("", signal, { display_name, scope_id: scope }),
   );
   if (!identity(row.pairing_id)) invalid();
   if (signal.aborted) throw new DOMException("aborted", "AbortError");
@@ -216,7 +218,7 @@ export async function createInvitation(
 
 export async function readInvitation(
   id: string,
-  scope: string,
+  scope: string | null,
   signal: AbortSignal,
   revoke = false,
 ): Promise<InvitationStatus> {
@@ -230,7 +232,8 @@ export async function readInvitation(
   );
   if (
     row.pairing_id !== id ||
-    row.scope_id !== scope ||
+    !identity(row.scope_id) ||
+    (scope === null ? row.automation_mode !== "device" : row.scope_id !== scope) ||
     !["pending", "claimed", "cancelled", "expired"].includes(
       String(row.state),
     ) ||
@@ -267,21 +270,28 @@ function shellQuote(value: string): string {
 const unixInstallProgram =
   'umask 077; cmh_file=$(mktemp) || exit 1; trap \'rm -f -- "$cmh_file"\' EXIT; curl -fsSL --proto-redir \'=https\' "$1/hub/install.sh" -o "$cmh_file" || exit $?; set -- --link "$2" --agent "$3"; ';
 
-export function invitationInstructions(invitation: Invitation, agent: Agent) {
+export function invitationInstructions(
+  invitation: Invitation,
+  agent: Agent,
+  deviceMode = false,
+) {
   const origin = safeOrigin(invitation.origin);
-  const link = `${origin}/hub/connect#pairing_id=${invitation.pairing_id}&secret=${invitation.invitation_secret}`;
-  const projectAutomation = agentCapabilities[agent].projectHooks;
+  const mode = deviceMode ? "&mode=device" : "";
+  const link = `${origin}/hub/connect#pairing_id=${invitation.pairing_id}&secret=${invitation.invitation_secret}${mode}`;
+  const projectAutomation = !deviceMode && agentCapabilities[agent].projectHooks;
   const workspaceOption = projectAutomation
     ? 'if [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ]; then set -- "$@" --managed-workspace; fi; '
     : "";
   const program = unixInstallProgram + workspaceOption + 'sh "$cmh_file" "$@"';
   const codexNotice =
     agent === "codex" ? "Codex 首次由我按界面提示审查并信任钩子。" : "";
-  const workspace = projectAutomation
-    ? "在 Apple Silicon Mac 上，如果我已明确打开要共享的本地项目目录，请用 --workspace 指定该目录。" +
+  const workspace = deviceMode && deviceAutomationAgents.has(agent)
+    ? "请按设备级自动记忆方式启用，完成后我会直接开启新会话。" + codexNotice
+    : projectAutomation
+      ? "在 Apple Silicon Mac 上，如果我已明确打开要共享的本地项目目录，请用 --workspace 指定该目录。" +
       "其他情况下请用 --managed-workspace 为这个 Hub 项目准备专用目录。完成后告诉我在 Agent 中打开哪个目录。" +
       codexNotice
-    : "";
+      : "";
   return {
     link,
     prompt: `请按连接页说明，使用官方连接器为 ${agents[agent]} 安装 MCP 和 Skill 并验证连接。请打开下面的连接页。\n${link}\n${workspace}保留其他配置，不输出长期凭证，需要重新加载时告诉我。`,

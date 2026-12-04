@@ -11,7 +11,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from cloud_memory_hub.automatic_memory import AutomaticRoutesRequest, RepositoryRegistration
+from cloud_memory_hub.automatic_memory import (
+    AutomaticRoutesRequest,
+    AutomaticStatusReport,
+    RepositoryRegistration,
+)
 from cloud_memory_hub.computer_inventory import ComputerAssignment, ComputerInventory
 from cloud_memory_hub.events import EventEnvelope
 from cloud_memory_hub.governance_execution import ExecuteRequest
@@ -140,6 +144,15 @@ def create_remote_api(
         body = await read_body(request, AutomaticRoutesRequest)
         automatic = configured_pairings().automatic
         return response(await run_in_threadpool(automatic.routes, credential, body.adapter))
+
+    async def automatic_status(request: Request):
+        automatic = configured_pairings().automatic
+        if request.method in {"GET", "HEAD"}:
+            require_admin(request)
+            return response(await run_in_threadpool(automatic.diagnostics))
+        credential = device_credential(request)
+        body = await read_body(request, AutomaticStatusReport)
+        return response(await run_in_threadpool(automatic.report, credential, body))
 
     async def pairing_status(request: Request):
         require_admin(request)
@@ -310,6 +323,7 @@ def create_remote_api(
             Route("/hub/v1/automatic/pairings", create_automatic_pairing, methods=["POST"]),
             Route("/hub/v1/automatic/projects", automatic_projects, methods=["GET", "POST"]),
             Route("/hub/v1/automatic/routes", automatic_routes, methods=["POST"]),
+            Route("/hub/v1/automatic/status", automatic_status, methods=["GET", "POST"]),
             Route(
                 "/hub/v1/devices/{device_id:uuid}/automatic",
                 enable_automatic_memory,
