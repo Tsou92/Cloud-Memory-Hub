@@ -43,6 +43,7 @@ CLIENT_ASSET_HOSTS = {
 }
 CLIENT_COMPRESSED_LIMIT = 128 * 1024 * 1024
 CLIENT_EXPANDED_LIMIT = 512 * 1024 * 1024
+WINDOWS_CLIENT_INSTALL_TIMEOUT = 20 * 60
 AGENT_ALIASES = {"t3-code": "antigravity"}
 TOOL_NAMES = {
     "memory_status",
@@ -1602,6 +1603,96 @@ def copy_client_release_asset(source, destination, limit):
     return hasher.hexdigest()
 
 
+class _JobBasicLimitInformation(ctypes.Structure):
+    _fields_ = [
+        ("per_process_user_time_limit", ctypes.c_longlong),
+        ("per_job_user_time_limit", ctypes.c_longlong),
+        ("limit_flags", wintypes.DWORD),
+        ("minimum_working_set_size", ctypes.c_size_t),
+        ("maximum_working_set_size", ctypes.c_size_t),
+        ("active_process_limit", wintypes.DWORD),
+        ("affinity", ctypes.c_size_t),
+        ("priority_class", wintypes.DWORD),
+        ("scheduling_class", wintypes.DWORD),
+    ]
+
+
+class _JobExtendedLimitInformation(ctypes.Structure):
+    _fields_ = [
+        ("basic", _JobBasicLimitInformation),
+        ("io_counters", ctypes.c_ulonglong * 6),
+        ("process_memory_limit", ctypes.c_size_t),
+        ("job_memory_limit", ctypes.c_size_t),
+        ("peak_process_memory_used", ctypes.c_size_t),
+        ("peak_job_memory_used", ctypes.c_size_t),
+    ]
+
+
+@contextlib.contextmanager
+def _windows_install_job():
+    _, kernel = _windows_security_api()
+    kernel.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.POINTER(_JobExtendedLimitInformation),
+        wintypes.DWORD,
+    ]
+    kernel.SetInformationJobObject.restype = wintypes.BOOL
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel.AssignProcessToJobObject.restype = wintypes.BOOL
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        limits = _JobExtendedLimitInformation()
+        limits.basic.limit_flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        extended_limit_information = 9
+        if not kernel.SetInformationJobObject(
+            job, extended_limit_information, ctypes.byref(limits), ctypes.sizeof(limits)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        yield kernel, job
+    finally:
+        kernel.CloseHandle(job)
+
+
+def _run_windows_release_installer(python, installer, target, *, env, cwd):
+    # Keep the installer idle until the job contains it. Its pip subprocesses
+    # then leave with the job even if the connection process terminates.
+    bootstrap = """
+import runpy
+import sys
+
+if sys.stdin.buffer.read(1) != b"1":
+    sys.exit(1)
+runpy.run_path(sys.argv.pop(1), run_name="__main__")
+"""
+    with subprocess.Popen(
+        [str(python), "-I", "-c", bootstrap, str(installer), "--target", str(target)],
+        env=env,
+        cwd=cwd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ) as process:
+        with _windows_install_job() as (kernel, job):
+            # PROCESS_SET_QUOTA | PROCESS_TERMINATE are required for job assignment.
+            handle = kernel.OpenProcess(0x101, False, process.pid)
+            if not handle:
+                raise ctypes.WinError(ctypes.get_last_error())
+            try:
+                if not kernel.AssignProcessToJobObject(job, handle):
+                    raise ctypes.WinError(ctypes.get_last_error())
+            finally:
+                kernel.CloseHandle(handle)
+            process.communicate(b"1", timeout=WINDOWS_CLIENT_INSTALL_TIMEOUT)
+            return process.returncode
+
+
 def prepare_automation_setup(home, env, *, release_assets=None):
     version = automation_release_version()
     if version is None:
@@ -1679,16 +1770,24 @@ def prepare_automation_setup(home, env, *, release_assets=None):
                 fail("automation_release_manifest_invalid")
             if saved is None:
                 atomic_write(journal, attempt)
-            installed = subprocess.run(
-                [str(python), "-I", str(installer), "--target", str(target)],
-                env=env,
-                cwd=package,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=300,
-                check=False,
-            )
-            if installed.returncode:
+            if system == "windows":
+                try:
+                    exit_code = _run_windows_release_installer(
+                        python, installer, target, env=env, cwd=package
+                    )
+                except subprocess.TimeoutExpired:
+                    fail("automation_release_installation_timeout")
+            else:
+                exit_code = subprocess.run(
+                    [str(python), "-I", str(installer), "--target", str(target)],
+                    env=env,
+                    cwd=package,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=300,
+                    check=False,
+                ).returncode
+            if exit_code:
                 fail("automation_release_installation_failed")
             if system == "windows":
                 secure(target / "installation.json")
@@ -2182,6 +2281,7 @@ def write_connection_status(agent, result=None, *, error=None):
                     "automation_runtime_unavailable",
                     "automation_release_checksum_mismatch",
                     "automation_release_installation_failed",
+                    "automation_release_installation_timeout",
                     "automation_setup_failed",
                     "private_permissions_required",
                     "unsafe_path",
@@ -2400,12 +2500,16 @@ def main(argv=None):
             print(automation["enable_command"])
         if automation["background_delivery"] == "unavailable":
             print("后台补传服务暂不可用，已配置的钩子仍会在对话时运行。")
-    elif normalized_agent in AUTOMATION_AGENTS and automation.get("status") != "unsupported_agent":
+    elif (
+        normalized_agent in AUTOMATION_AGENTS | DEVICE_AUTOMATION_AGENTS
+        and automation.get("status") != "unsupported_agent"
+    ):
         guidance = {
             "automation_workspace_required": "请在要共享的项目目录重试同一链接。",
             "automation_runtime_unavailable": "当前没有可用的配套自动采集客户端。",
             "automation_release_checksum_mismatch": "发行客户端校验失败，请重新执行同一链接。",
             "automation_release_installation_failed": "安装失败，请检查网络和磁盘空间后重试。",
+            "automation_release_installation_timeout": "依赖安装超时，进程已结束。请重试同一链接。",
             "private_permissions_required": "专用目录须为当前用户私有，请检查权限后重试。",
             "unsafe_path": "专用目录路径不能包含符号链接，请检查后重试。",
         }

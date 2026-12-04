@@ -6,8 +6,10 @@ import importlib.util
 import io
 import json
 import os
+import sys
 import tarfile
 import tempfile
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -145,6 +147,45 @@ class ClientTests(unittest.TestCase):
             for data in (b"synthetic first write", b"synthetic replacement"):
                 client.atomic_write(target, data)
                 self.assertEqual(client.read_file(target, private=True), data)
+
+    @unittest.skipUnless(os.name == "nt", "Windows jobs require the Win32 process API")
+    def test_windows_release_timeout_stops_dependency_process_before_retry(self):
+        installer = self.home / "install.py"
+        target = self.home / "synthetic-install-state.txt"
+        dependency = r"""
+import sys
+import time
+from pathlib import Path
+
+marker = Path(sys.argv[1])
+while True:
+    with marker.open("ab") as out:
+        out.write(b"running\n")
+    time.sleep(0.05)
+"""
+        installer.write_text(
+            "import subprocess, sys\n"
+            f"subprocess.run([sys.executable, '-I', '-c', {dependency!r}, sys.argv[-1]], "
+            "check=True)\n",
+            encoding="utf-8",
+        )
+        options = {"env": os.environ.copy(), "cwd": self.home}
+        with patch.object(client, "WINDOWS_CLIENT_INSTALL_TIMEOUT", 10):
+            with self.assertRaises(client.subprocess.TimeoutExpired):
+                client._run_windows_release_installer(sys.executable, installer, target, **options)
+        interrupted = target.read_bytes()
+        self.assertIn(b"running\n", interrupted)
+        time.sleep(0.3)
+        self.assertEqual(target.read_bytes(), interrupted)
+
+        installer.write_text(
+            "import sys\nfrom pathlib import Path\nPath(sys.argv[-1]).write_bytes(b'completed')\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            client._run_windows_release_installer(sys.executable, installer, target, **options), 0
+        )
+        self.assertEqual(target.read_bytes(), b"completed")
 
     def test_stdlib_import_and_skill_template(self):
         expected = (ROOT / "packages/agent-skill/cloud-memory-hub-remote/SKILL.md").read_text(

@@ -195,6 +195,13 @@ jobs:
         with:
           python-version: '3.12'
           architecture: x64
+      - name: Check Windows permissions and interrupted installation recovery
+        shell: pwsh
+        run: |
+          python -I tests/test_onboarding_client.py -v `
+            ClientTests.test_windows_acl_empty_directory_and_file_roundtrip `
+            ClientTests.test_windows_release_timeout_stops_dependency_process_before_retry
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: release-windows
