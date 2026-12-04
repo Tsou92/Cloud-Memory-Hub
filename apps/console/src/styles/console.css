@@ -1523,6 +1523,19 @@ a:hover {
   padding-top: 8px;
 }
 
+.cmh-capture-diagnostic {
+  justify-content: space-between;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--cmh-border-subtle);
+}
+
+.cmh-capture-diagnostic p {
+  margin: 0;
+  color: var(--cmh-text-secondary);
+  font-size: 12.5px;
+}
+
 .cmh-bar-chart__col {
   display: flex;
   flex-direction: column;

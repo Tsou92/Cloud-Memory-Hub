@@ -144,6 +144,9 @@ export function OverviewView({
   }, [instance, scope, showHandoff]);
 
   const stats = dashboard.data?.statistics;
+  const latestDays = dashboard.data?.daily_activity.slice(-2) ?? [];
+  const showCaptureCheck = !isGlobal && (stats?.agent_connections ?? 0) > 0
+    && latestDays.length === 2 && latestDays.every((day) => day.count === 0);
   const computerStats = dashboard.data?.computers;
   const unassignedCount = computerStats?.unassigned_connections ?? 0;
   const authorizedCount = computerStats
@@ -423,7 +426,7 @@ export function OverviewView({
             <div className="cmh-panel__header">
               <div>
                 <h2>近 7 日接纳趋势（UTC）</h2>
-                <p>按服务端持久队列实际接纳时间统计，不用客户端本地时间替代</p>
+                <p>统计当前空间收到的会话、手动记忆和交接等记录，历史补传按接纳日期计入。</p>
               </div>
             </div>
             {dashboard.loading ? (
@@ -435,7 +438,17 @@ export function OverviewView({
                 有 {dashboard.data.missing_timestamps} 条可见回执缺少队列时间记录，为保持统计诚实，暂不绘制折算趋势。
               </div>
             ) : (
-              <ActivityBarChart days={dashboard.data.daily_activity} />
+              <>
+                <ActivityBarChart days={dashboard.data.daily_activity} />
+                {showCaptureCheck ? (
+                  <div className="cmh-inline-actions cmh-capture-diagnostic">
+                    <p>最近两日暂无接纳，请核对目录绑定。</p>
+                    <Button variant="ghost" size="sm" onClick={() => onNavigate("devices")}>
+                      接入诊断 <ArrowRight size={14} aria-hidden="true" />
+                    </Button>
+                  </div>
+                ) : null}
+              </>
             )}
           </section>
         </div>

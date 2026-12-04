@@ -1,5 +1,7 @@
 # 验证计划与需求追踪
 
+2026-12-04 接纳趋势诊断入口（FR-02、FR-03、FR-07、FR-12）。用合成历史补传与随后零接纳的数据，验证总览注明按 Hub 接纳日期计入，并在近期无接纳时进入当前项目的接入诊断。收到新记录或断开全部 Agent 来源后撤下入口。Chrome 在 1366 px 和 390 px 下连接隔离 Hub，验证柱状图、跳转与横向布局。合成钩子另验证绑定目录接纳输入，独立工作目录在读取凭证前被拒绝。见 [ADR-0066](adr/0066-reference-dashboard.md)。
+
 2026-12-04 上游并发采样回归（ENG-01）。GitHub 上游测试在对比进程内全部活动数据库的读取计数时失败。本地以其他数据库的池淘汰复现了总计下降、目标数据库实际读数增加。补丁 `0062-soak-test-pool-accounting.patch`改为比较同一目标库的前后计数，并检查采样结果包含这些计数。两项回归保留真实读写负载和原有时限。
 
 2026-12-04 官网 Windows NAS 首装（FR-01、FR-02、FR-03、FR-12、ENG-01）。全新 Windows 11 24H2 x64 虚拟机使用系统 PowerShell 5.1 和 OpenSSH，未安装 Docker 或 Python。旧官网命令让发行脚本的 UTF-8 BOM 进入 PowerShell 解析器。修正解码后，Windows 从正式官网读取命令，对空 Docker NAS 通过预检并取消，NAS 保持无安装目录、无容器。再次执行并确认后，测试 NAS 运行 v0.1.21 且容器达到 `healthy`。将隔离实例切到匹配测试证书的域名后，Windows 验证了 HTTPS 证书，`/healthz` 返回 `ok`，管理页返回 HTTP 200。见 [ADR-0080](adr/0080-clean-first-run.md)。
