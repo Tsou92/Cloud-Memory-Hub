@@ -459,13 +459,20 @@ class ClientTests(unittest.TestCase):
             return checksum
 
         python = self.home / "stable python/python3.12"
+        interrupted = False
 
         def run(args, **options):
+            nonlocal interrupted
             self.assertEqual(args[:2], [str(python), "-I"])
             self.assertEqual(args[3:], ["--target", str(target)])
             self.assertEqual(Path(args[2]).read_bytes(), installer)
             self.assertEqual(options["cwd"].name, prefix)
             self.assertEqual(options["stdin"], client.subprocess.DEVNULL)
+            if not interrupted:
+                interrupted = True
+                target.mkdir(mode=0o700)
+                (target / "partial.txt").write_text("synthetic incomplete release")
+                raise client.subprocess.TimeoutExpired(args, 300)
             command.parent.mkdir(parents=True, mode=0o700)
             command.write_text("#!/bin/sh\nexit 0\n")
             command.chmod(0o700)
@@ -499,10 +506,23 @@ class ClientTests(unittest.TestCase):
             install.assert_not_called()
             self.assertFalse(target.exists())
             expected = checksum
+            target.mkdir(mode=0o700)
+            external = target / "unowned.txt"
+            external.write_text("synthetic pre-existing files")
+            self.assertIsNone(client.prepare_automation_setup(self.home, {}))
+            self.assertEqual(external.read_text(), "synthetic pre-existing files")
+            target.rename(target.with_name("observed-existing-directory"))
+            with self.assertRaises(client.subprocess.TimeoutExpired):
+                client.prepare_automation_setup(self.home, {})
+            self.assertIsNone(client.installed_automation_setup(self.home))
             self.assertEqual(client.prepare_automation_setup(self.home, {}), command)
             self.assertEqual(client.installed_automation_setup(self.home), command)
-            self.assertEqual(len(fetched), 4)
-            install.assert_called_once()
+            snapshots = list(target.parent.glob(f".{target.name}.interrupted-*/partial.txt"))
+            self.assertEqual(len(snapshots), 1)
+            self.assertEqual(snapshots[0].read_text(), "synthetic incomplete release")
+            self.assertFalse((target.parent / f".{target.name}.installing.json").exists())
+            self.assertEqual(len(fetched), 6)
+            self.assertEqual(install.call_count, 2)
 
     def test_automation_archive_rejects_paths_and_links(self):
         prefix = "synthetic-client"

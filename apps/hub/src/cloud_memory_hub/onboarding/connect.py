@@ -1616,8 +1616,20 @@ def prepare_automation_setup(home, env, *, release_assets=None):
     release_url = f"{CLIENT_RELEASE_ORIGIN}/{tag}"
     opener = urllib.request.build_opener(ClientReleaseRedirect())
     with exclusive_lock(root):
-        if target.exists() or target.is_symlink():
-            return installed_automation_setup(home)
+        target = checked_path(target)
+        journal = root / f".{target.name}.installing.json"
+        attempt = json_bytes({"schema_version": 1, "artifact": filename})
+        saved = read_file(journal, private=True)
+        if target.exists():
+            available = installed_automation_setup(home)
+            if available is not None or saved != attempt or not target.is_dir():
+                return available
+            # A venv records its install path, so it must be created in place.
+            # Preserve interrupted files while freeing that path for a retry.
+            previous = root / f".{target.name}.interrupted-{secrets.token_hex(6)}"
+            os.replace(target, previous)
+        if saved is not None and saved != attempt:
+            fail("automation_configuration_conflict")
         with tempfile.TemporaryDirectory(prefix=".cmh-client-", dir=root) as stage:
             staging = Path(stage)
             checksums = staging / "SHA256SUMS"
@@ -1665,6 +1677,8 @@ def prepare_automation_setup(home, env, *, release_assets=None):
                 or manifest["files"].get("install.py") != digest(installer_bytes)
             ):
                 fail("automation_release_manifest_invalid")
+            if saved is None:
+                atomic_write(journal, attempt)
             installed = subprocess.run(
                 [str(python), "-I", str(installer), "--target", str(target)],
                 env=env,
@@ -1678,7 +1692,10 @@ def prepare_automation_setup(home, env, *, release_assets=None):
                 fail("automation_release_installation_failed")
             if system == "windows":
                 secure(target / "installation.json")
-    return installed_automation_setup(home)
+        available = installed_automation_setup(home)
+        if available is not None:
+            journal.unlink()
+        return available
 
 
 AUTOMATION_AGENTS = {"claude", "codex", "antigravity", "opencode"}
