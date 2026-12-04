@@ -11,6 +11,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from cloud_memory_hub.client_files import check_windows_private_path
 from cloud_memory_hub.events import (
     EventEnvelope,
     EventError,
@@ -18,6 +19,7 @@ from cloud_memory_hub.events import (
     prepare_event,
     require_current_filter,
 )
+from cloud_memory_hub.onboarding.connect import ConnectError, ensure_dir, secure
 from cloud_memory_hub.privacy import CredentialFilter, PrivacyError, parse_json
 
 OUTBOX_VERSION = 2
@@ -51,6 +53,12 @@ class EventMetadata:
 
 
 def _private(path: Path, *, directory=False):
+    if os.name == "nt":
+        try:
+            check_windows_private_path(path, directory=directory)
+        except ValueError:
+            raise OutboxError("unsafe_outbox_path") from None
+        return
     info = path.lstat()
     kind = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
     if (
@@ -60,6 +68,16 @@ def _private(path: Path, *, directory=False):
         or (not directory and info.st_nlink != 1)
     ):
         raise OutboxError("unsafe_outbox_path")
+
+
+def _create_private_file(path):
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+    os.close(os.open(path, flags, 0o600))
+    if os.name == "nt":
+        try:
+            secure(path)
+        except ConnectError:
+            raise OutboxError("unsafe_outbox_path") from None
 
 
 class LocalOutbox:
@@ -98,10 +116,15 @@ class LocalOutbox:
             raise OutboxError("invalid_binding") from None
         path = path.absolute()
         try:
-            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            _private(path.parent, directory=True)
-            descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-            os.close(descriptor)
+            if os.name == "nt":
+                try:
+                    ensure_dir(path.parent, private=True)
+                except ConnectError:
+                    raise OutboxError("unsafe_outbox_path") from None
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                _private(path.parent, directory=True)
+            _create_private_file(path)
             with sqlite3.connect(path) as db:
                 db.executescript("""
                     BEGIN IMMEDIATE;
@@ -174,8 +197,7 @@ class LocalOutbox:
 
     @staticmethod
     def _backup_locked(path: Path, backup: Path) -> None:
-        descriptor = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-        os.close(descriptor)
+        _create_private_file(backup)
         # A distinct reader can back up while the migration connection excludes
         # other writers. backup() on that write connection can wait on itself.
         started = time.monotonic()
@@ -196,11 +218,12 @@ class LocalOutbox:
         _private(backup)
         with backup.open("rb") as stream:
             os.fsync(stream.fileno())
-        descriptor = os.open(backup.parent, os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+        if os.name != "nt":
+            descriptor = os.open(backup.parent, os.O_RDONLY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
 
     @staticmethod
     def _check_base_schema(db):

@@ -44,7 +44,16 @@ def main():
     automation = commands.add_parser("automation", help="为设备或项目启用自动记忆")
     automation.add_argument(
         "--agent",
-        choices=["claude", "codex", "dsh", "antigravity", "t3-code", "opencode", "hermes"],
+        choices=[
+            "claude",
+            "codex",
+            "dsh",
+            "antigravity",
+            "t3-code",
+            "opencode",
+            "hermes",
+            "workbuddy",
+        ],
         required=True,
     )
     binding = automation.add_mutually_exclusive_group(required=True)

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import test_agent_access
 import test_transport
 from cloud_memory_hub.agent_config import AgentSettings
 from cloud_memory_hub.client_setup import (
@@ -24,6 +25,7 @@ from cloud_memory_hub.repository_identity import workspace_fingerprint
 from test_repository_identity import git
 
 live_hub = test_transport.live_hub
+preserve_pytest_log_handlers = test_agent_access.preserve_pytest_log_handlers
 
 
 async def enroll(client, admin, name, root):
@@ -258,6 +260,17 @@ def test_all_sessions_capture_and_recall_across_agents_on_two_device_credentials
             local = home / ".codex/hooks.json"
             codex_hooks["user_setting"] = "preserve synthetic user edit"
             local.write_text(json.dumps(codex_hooks))
+            new_bin = base / "new-release"
+            new_bin.mkdir()
+            upgraded_cli = shutil.copy2(cli, new_bin / cli.name)
+            await install_device_automation(
+                a, agent="codex", home=home, executable=upgraded_cli, background=False
+            )
+            updated = json.loads(local.read_text())
+            assert updated["user_setting"] == codex_hooks["user_setting"]
+            for event in ("Stop", "UserPromptSubmit"):
+                assert len(updated["hooks"][event]) == 1
+                assert str(new_bin) in updated["hooks"][event][0]["hooks"][0]["command"]
             assert (await disable_device_automation(a, agent="codex", home=home))[
                 "status"
             ] == "disabled"

@@ -15,13 +15,16 @@ AUTOMATIC_MODE = "device"
 AUTOMATIC_PERMISSIONS = ("events:write", "history:read", "memory:read")
 AUTOMATIC_SOURCE_PREFIX = "cloud-memory-hub.auto."
 MAX_REPOSITORY_ROUTES = 128
-AutomaticAdapter = Literal["claude-code", "codex", "deepseek-harness", "opencode", "hermes"]
+AutomaticAdapter = Literal[
+    "claude-code", "codex", "deepseek-harness", "opencode", "hermes", "workbuddy"
+]
 _ADAPTER_NAMES = {
     "claude-code": "Claude Code",
     "codex": "Codex",
     "deepseek-harness": "DeepSeek Harness",
     "opencode": "OpenCode",
     "hermes": "Hermes",
+    "workbuddy": "WorkBuddy",
 }
 _AUTHORITY_TABLES = ("cmh_auto_space", "cmh_auto_projects", "cmh_auto_devices")
 _SCHEMA = (

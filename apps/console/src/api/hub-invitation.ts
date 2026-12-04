@@ -2,20 +2,25 @@
 import { validLabel } from "./hub-pairing";
 
 export const agents = {
+  installed: "自动检测本机 Agent",
   claude: "Claude Code",
   codex: "Codex",
   antigravity: "T3 Code (Antigravity)",
   opencode: "OpenCode",
   hermes: "Hermes",
+  workbuddy: "WorkBuddy",
   generic: "其他支持 MCP 的 Agent",
 };
 
 export type Agent = keyof typeof agents;
-export const deviceAutomationAgents = new Set<Agent>(["claude", "codex", "opencode"]);
+export const deviceAutomationAgents = new Set<Agent>([
+  "installed", "claude", "codex", "opencode", "hermes", "workbuddy",
+]);
 
 const mcpOnly = { projectHooks: false, history: "暂无内置导入", hint: "" };
 
 export const agentCapabilities = {
+  installed: { ...mcpOnly, history: "按检测到的宿主能力" },
   claude: {
     projectHooks: true,
     history: "可按目录导入",
@@ -39,6 +44,10 @@ export const agentCapabilities = {
   hermes: {
     ...mcpOnly,
     hint: "远程 MCP 支持手动读写。Apple Silicon Mac 上的 Hermes v0.23.6 可从高级选项下载配对文件，按接入指南启用终端插件。",
+  },
+  workbuddy: {
+    ...mcpOnly,
+    hint: "添加 MCP 后重新加载 WorkBuddy。使用「连接电脑」可在 Apple Silicon Mac 上安装用户级自动记忆插件。",
   },
   generic: {
     ...mcpOnly,

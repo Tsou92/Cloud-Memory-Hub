@@ -92,6 +92,10 @@ def names(identity):
     }
 
 
+def windows_client_name(identity):
+    return f"cloud-memory-hub-client-{identity['tag']}-windows-amd64.tar.gz"
+
+
 def file_record(path):
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "release_asset_not_regular")
@@ -264,11 +268,12 @@ def image_receipt(directory, identity, inspection):
     return receipt
 
 
-def unpack_client(archive_path, target, identity):
+def unpack_client(archive_path, target, identity, *, windows=False):
     file_record(archive_path)
     require(not target.exists() and not target.is_symlink(), "release_unpack_target_exists")
     target.mkdir(mode=0o700, parents=True)
-    prefix = names(identity)["client"].removesuffix(".tar.gz")
+    filename = windows_client_name(identity) if windows else names(identity)["client"]
+    prefix = filename.removesuffix(".tar.gz")
     seen, total = set(), 0
     try:
         with tarfile.open(archive_path, "r:gz") as archive:
@@ -278,6 +283,7 @@ def unpack_client(archive_path, target, identity):
                     not relative.is_absolute()
                     and ".." not in relative.parts
                     and "\\" not in member.name
+                    and ":" not in member.name
                     and relative.parts
                     and relative.parts[0] == prefix
                     and relative.as_posix() == member.name.rstrip("/")
@@ -301,7 +307,8 @@ def unpack_client(archive_path, target, identity):
             manifest.get("hub_commit") == identity["commit"]
             and manifest.get("hub_worktree_dirty") is False
             and manifest.get("release") == identity["version"]
-            and manifest.get("architecture") == "arm64",
+            and manifest.get("architecture") == ("amd64" if windows else "arm64")
+            and manifest.get("platform") == ("win32" if windows else "darwin"),
             "release_client_identity_mismatch",
         )
         return package
@@ -310,16 +317,17 @@ def unpack_client(archive_path, target, identity):
         raise
 
 
-def client_receipt(directory, target, identity):
-    path = directory / names(identity)["client"]
-    package = unpack_client(path, target, identity)
+def client_receipt(directory, target, identity, *, windows=False):
+    path = directory / (windows_client_name(identity) if windows else names(identity)["client"])
+    package = unpack_client(path, target, identity, windows=windows)
     receipt = {
         **identity,
         "artifact": file_record(path),
-        "platform": "macos/arm64",
+        "platform": "windows/amd64" if windows else "macos/arm64",
         "manifest_sha256": digest(package / "manifest.json"),
     }
-    write_json(directory / "client-receipt.json", receipt)
+    name = "windows_client-receipt.json" if windows else "client-receipt.json"
+    write_json(directory / name, receipt)
     return receipt
 
 
@@ -399,7 +407,7 @@ def verify_receipt(directory, kind, identity):
         all(receipt.get(key) == value for key, value in identity.items()),
         "release_receipt_identity_mismatch",
     )
-    expected = names(identity)[kind]
+    expected = windows_client_name(identity) if kind == "windows_client" else names(identity)[kind]
     require(
         receipt.get("artifact") == file_record(directory / expected),
         "release_receipt_checksum_mismatch",
@@ -415,6 +423,12 @@ def assemble(root, inputs, output, identity):
     image = verify_receipt(inputs / "release-linux", "image", identity)
     client = verify_receipt(inputs / "release-mac", "client", identity)
     setup = verify_receipt(inputs / "release-setup", "setup", identity)
+    windows_directory = inputs / "release-windows"
+    windows = (
+        verify_receipt(windows_directory, "windows_client", identity)
+        if windows_directory.exists()
+        else None
+    )
     require(not output.exists() and not output.is_symlink(), "release_output_exists")
     output.mkdir(mode=0o700, parents=True)
     filenames = names(identity)
@@ -425,9 +439,19 @@ def assemble(root, inputs, output, identity):
     ):
         shutil.copyfile(inputs / directory / filenames[kind], output / filenames[kind])
     source_archive(root, output / filenames["source"], identity)
+    windows_file = windows_client_name(identity)
+    if windows is not None:
+        shutil.copyfile(windows_directory / windows_file, output / windows_file)
     write_json(
         output / "release.json",
-        {"schema_version": 1, **identity, "image": image, "client": client, "setup": setup},
+        {
+            "schema_version": 1,
+            **identity,
+            "image": image,
+            "client": client,
+            "setup": setup,
+            **({"windows_client": windows} if windows is not None else {}),
+        },
     )
     with tempfile.TemporaryDirectory(prefix="cmh-release-provenance-") as temporary:
         package = unpack_client(output / filenames["client"], Path(temporary) / "client", identity)
@@ -460,11 +484,17 @@ def assemble(root, inputs, output, identity):
         "和 docs/backup-and-recovery.md。许可证与依赖来源见 provenance 包；其中上游 SBOM "
         "只代表复用来源，不能当作完整产品 SBOM。\n\n" + (root / "CHANGELOG.md").read_text()
     )
+    if windows is not None:
+        notes += f"\nWindows x64 自动记忆客户端见 `{windows_file}`，校验值记录在 release.json。\n"
     (output / "RELEASE_NOTES.md").write_text(notes)
     # v0.1.18's updater requires exactly the six original checksum entries.
-    # The setup digest is bound by release.json in that same list.
+    # Setup and Windows digests are bound by release.json in that same list.
     setup_file = filenames["setup"]
-    records = [file_record(path) for path in sorted(output.iterdir()) if path.name != setup_file]
+    records = [
+        file_record(path)
+        for path in sorted(output.iterdir())
+        if path.name not in {setup_file, windows_file}
+    ]
     (output / (setup_file + ".sha256")).write_text(
         f"{setup['artifact']['sha256']}  {setup_file}\n", encoding="ascii"
     )
@@ -480,8 +510,11 @@ def verify_bundle(directory, identity):
     setup_checksum = setup_file + ".sha256"
     legacy_checked = {*filenames.values(), "release.json", "RELEASE_NOTES.md"} - {setup_file}
     expected = legacy_checked | {setup_file, setup_checksum}
+    actual = {path.name for path in directory.iterdir()}
+    windows_file = windows_client_name(identity)
+    windows = windows_file in actual
     require(
-        {path.name for path in directory.iterdir()} == expected | {"SHA256SUMS"},
+        actual == expected | {"SHA256SUMS"} | ({windows_file} if windows else set()),
         "release_assets_mismatch",
     )
     records = {path.name: file_record(path) for path in directory.iterdir()}
@@ -504,15 +537,19 @@ def verify_bundle(directory, identity):
     metadata = read_json(directory / "release.json")
     require(
         metadata.get("schema_version") == 1
-        and all(metadata.get(k) == v for k, v in identity.items()),
+        and all(metadata.get(k) == v for k, v in identity.items())
+        and ("windows_client" in metadata) == windows,
         "release_bundle_identity_mismatch",
     )
-    for kind in ("image", "client", "setup"):
+    receipts = {kind: filenames[kind] for kind in ("image", "client", "setup")}
+    if windows:
+        receipts["windows_client"] = windows_file
+    for kind, filename in receipts.items():
         receipt = metadata.get(kind)
         require(
             isinstance(receipt, dict)
             and all(receipt.get(k) == v for k, v in identity.items())
-            and receipt.get("artifact") == records[filenames[kind]],
+            and receipt.get("artifact") == records[filename],
             "release_receipt_checksum_mismatch",
         )
     return records
@@ -700,7 +737,17 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "command", choices=["validate", "image", "client", "setup", "assemble", "verify", "publish"]
+        "command",
+        choices=[
+            "validate",
+            "image",
+            "client",
+            "windows-client",
+            "setup",
+            "assemble",
+            "verify",
+            "publish",
+        ],
     )
     parser.add_argument("--tag", required=True)
     parser.add_argument("--commit", required=True)
@@ -722,8 +769,10 @@ def main():
                     stream.write("".join(f"{key}={value}\n" for key, value in identity.items()))
         elif args.command == "image":
             result = image_receipt(args.directory, identity, read_json(args.inspect))
-        elif args.command == "client":
-            result = client_receipt(args.directory, args.unpack_to, identity)
+        elif args.command in {"client", "windows-client"}:
+            result = client_receipt(
+                args.directory, args.unpack_to, identity, windows=args.command == "windows-client"
+            )
         elif args.command == "setup":
             result = setup_receipt(REPOSITORY, args.directory, identity)
         elif args.command == "assemble":

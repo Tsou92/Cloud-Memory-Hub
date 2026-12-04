@@ -4,11 +4,13 @@ Cloud Memory Hub 主体运行在 NAS Docker。电脑只需为已有的 AI 应用
 
 ## 连接整台电脑
 
-需要自动覆盖新会话时，在「设备与接入」点击「连接电脑」。设备配对链接只在同一台电脑使用，可用同一链接接入这台电脑的其他 Agent。安装后按宿主提示审查钩子或重新加载，再打开普通目录、仓库、工作树或空白会话。自动记忆会收集之后的可见提问与最终回复。后台查看设备最近回报、待传和已确认回执。宿主实际能力见[验证记录](verification.md)。
+在「设备与接入」点击「连接电脑」，选择「自动检测本机 Agent」，然后在目标电脑运行生成的命令。安装器检测支持的宿主、准备连接组件，并用同一设备身份配置检测到的 Agent。也可以只选择其中一个。安装后按宿主提示审查钩子或重新加载，再打开普通目录、仓库、工作树或空白会话。自动记忆会收集启用后的可见提问与最终回复。后台可查看最近钩子、待传数量、Hub 回执和召回状态。宿主实际能力见[验证记录](verification.md)。
 
 默认写入个人记忆。要把已有共享项目关联到 Git 仓库，使用对应项目下的「让仓库自动归属当前项目」，登记 `cloud-memory-setup repository-key` 输出的指纹。同仓库的工作树遵循同一映射。已知仓库需要对应项目授权。
 
 旧配对可以在后台开启设备级权限，升级客户端后使用原配置运行 `cloud-memory-setup automation --device --agent codex --config-file <原配置>`。停用时用 `cloud-memory-setup automation-disable --agent codex --config-file <原配置>`。切换宿主时使用对应的宿主参数。
+
+Apple Silicon Mac 上已安装 WorkBuddy 时，可以随自动检测接入，也可以单独选择 WorkBuddy。安装器通过 WorkBuddy 自带的插件管理器启用用户级钩子。安装完成后，在 WorkBuddy 重新加载插件或开启新会话。通用 MCP 可按需读写。
 
 ## 一次性链接接入指定项目
 
@@ -44,7 +46,7 @@ Cloud Memory Hub 主体运行在 NAS Docker。电脑只需为已有的 AI 应用
 
 ## Hermes 终端自动化
 
-在 Apple Silicon Mac 上，Hermes v0.23.6 的终端会话可按项目启用自动采集和召回。
+支持设备级自动记忆的客户端可在「连接电脑」中选择 Hermes。安装结果若仍提示启用插件，在同一个 Hermes 配置中运行 `hermes plugins enable cloud-memory-hub`，再打开终端会话。项目绑定入口也可按下方步骤安装。
 
 1. 安装含 Hermes 插件的 Mac 客户端发行包，记下安装器输出的命令目录。使用「设备与接入」下的「高级选项」为 Hermes 手动签发并下载 JSON 配对文件，按[安装与配对](#安装与配对)导入，记下返回的 `config_file`。
 2. 将下方占位路径替换为安装器输出的完整命令路径、`config_file` 和要共享的项目目录。使用独立 Hermes 配置目录时，为这两条命令指定同一个 `HERMES_HOME`。
@@ -58,13 +60,13 @@ hermes plugins enable cloud-memory-hub
 
 ## DeepSeek Harness 自动采集
 
-DSH 通过 MCP 连接时只能在模型主动调用工具时写入。要每轮自动采集和召回，再加装 [DSH 插件](../packages/dsh-plugin)，设计见 [ADR-0072](adr/0072-deepseek-harness-capture.md)：
+DSH 通过 [DSH 插件](../packages/dsh-plugin)启用每轮自动采集和召回。通用 MCP 连接可按需读写。见 [ADR-0072](adr/0072-deepseek-harness-capture.md)。
 
 1. 先按上面的流程或本地连接组件取得本机 `agent.json`。
-2. 为要共享的项目登记绑定（只写 `~/.cloud-memory-hub/dsh-capture.json`，不含凭证）：
+2. 使用设备级配对时，启用用户级绑定。原有项目配对使用 `--workspace` 指定工作目录。绑定写入 `~/.cloud-memory-hub/dsh-capture.json`，凭证保留在原 `agent.json`。
 
    ```sh
-   cloud-memory-setup automation --agent dsh --config-file /path/to/private/agent.json --workspace /path/to/project
+   cloud-memory-setup automation --device --agent dsh --config-file /path/to/private/agent.json
    ```
 
 3. 把插件加入正在使用的 DSH Profile，然后重启 DSH：
@@ -73,7 +75,7 @@ DSH 通过 MCP 连接时只能在模型主动调用工具时写入。要每轮�
    dsh plugin --profile desktop add /path/to/Memory-Hub/packages/dsh-plugin
    ```
 
-4. 在 DSH 中以该项目目录新建会话。每轮提问会先排队上传并带回召回上下文，回答结束后保存最终回答。其他目录的会话不采集。
+4. 在 DSH 中开启普通会话，检查后台回执与另一端读回。用户级绑定覆盖普通目录、仓库及空白会话，已登记的项目级绑定优先。委派子会话由其独立入口管理，DSH 插件仅处理用户直接开启的会话。
 
 ## 高级：Mac 本地连接组件
 

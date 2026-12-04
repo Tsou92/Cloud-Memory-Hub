@@ -77,7 +77,7 @@ class ReleaseFixture(unittest.TestCase):
                     info.size = len(data)
                     archive.addfile(info, io.BytesIO(data))
 
-    def client(self, directory, **changes):
+    def client(self, directory, *, windows=False, **changes):
         directory.mkdir(parents=True)
         package = self.root / (directory.name + "-package")
         package.mkdir()
@@ -97,18 +97,22 @@ class ReleaseFixture(unittest.TestCase):
             path.write_text("Synthetic public fixture\n")
         manifest = {
             "schema_version": 1,
-            "kind": "cloud-memory-hub-mac-client",
+            "kind": "cloud-memory-hub-windows-client" if windows else "cloud-memory-hub-mac-client",
             "release": self.identity["version"],
             "hub_commit": self.commit,
             "hub_worktree_dirty": False,
-            "architecture": "arm64",
-            "platform": "darwin",
+            "architecture": "amd64" if windows else "arm64",
+            "platform": "win32" if windows else "darwin",
             "python": "3.12",
             "files": inventory(package),
             **changes,
         }
         (package / "manifest.json").write_text(json.dumps(manifest))
-        archive_path = directory / release.names(self.identity)["client"]
+        archive_path = directory / (
+            release.windows_client_name(self.identity)
+            if windows
+            else release.names(self.identity)["client"]
+        )
         with tarfile.open(archive_path, "w:gz") as archive:
             archive.add(package, arcname=archive_path.name.removesuffix(".tar.gz"))
         return archive_path
@@ -229,7 +233,7 @@ class ReleaseFixture(unittest.TestCase):
             archive.writestr(launcher, package.LAUNCHER)
         return path
 
-    def bundle(self):
+    def bundle(self, *, windows=False):
         inputs = self.root / "inputs"
         image = inputs / "release-linux"
         inspection = self.image(image)
@@ -237,6 +241,12 @@ class ReleaseFixture(unittest.TestCase):
         client = inputs / "release-mac"
         self.client(client)
         release.client_receipt(client, self.root / "verified-client", self.identity)
+        if windows:
+            variant = inputs / "release-windows"
+            self.client(variant, windows=True)
+            release.client_receipt(
+                variant, self.root / "verified-windows", self.identity, windows=True
+            )
         setup = inputs / "release-setup"
         self.setup_archive(setup)
         release.setup_receipt(self.source, setup, self.identity)
@@ -502,6 +512,19 @@ class ArtifactTests(ReleaseFixture):
         self.tar(path, entries)
         with self.assertRaisesRegex(ValueError, "checksum_mismatch"):
             release.unpack_client(path, self.root / "unsafe-stage", self.identity)
+
+    def test_windows_client_is_bound_by_release_json_without_changing_legacy_sums(self):
+        output = self.bundle(windows=True)
+        records = release.verify_bundle(output, self.identity)
+        filename = release.windows_client_name(self.identity)
+        metadata = release.read_json(output / "release.json")
+        self.assertEqual(metadata["windows_client"]["artifact"], records[filename])
+        lines = (output / "SHA256SUMS").read_text().splitlines()
+        self.assertEqual(len(lines), 6)
+        self.assertNotIn(filename, " ".join(lines))
+        (output / filename).write_bytes(b"modified Windows bundle")
+        with self.assertRaisesRegex(release.ReleaseError, "release_receipt_checksum_mismatch"):
+            release.verify_bundle(output, self.identity)
 
     def test_bundle_binds_source_binaries_licenses_and_setup_checksum(self):
         output = self.bundle()

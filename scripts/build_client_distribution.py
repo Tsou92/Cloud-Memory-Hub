@@ -1,4 +1,4 @@
-"""Build the ADR-0060 Mac installer from reviewed sources and the Hub lockfile."""
+"""Build client installers from reviewed sources and the Hub lockfile."""
 
 from __future__ import annotations
 
@@ -281,16 +281,47 @@ def build(root: Path, output: Path, release: str, python: str) -> Path:
     return archive
 
 
+def windows_variant(source: Path, output: Path) -> Path:
+    """Reuse the pure Python wheels and the platform-marked universal lock."""
+    manifest = verify(source)
+    if manifest["platform"] != "darwin":
+        raise ValueError("client_wheel_source_invalid")
+    wheels = list((source / "wheels").glob("*.whl"))
+    if not wheels or any(not wheel.name.endswith("-none-any.whl") for wheel in wheels):
+        raise ValueError("unexpected_native_project_wheel")
+    archive = output.with_name(output.name + ".tar.gz")
+    if output.exists() or output.is_symlink() or archive.exists() or archive.is_symlink():
+        raise ValueError("distribution_output_exists")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="cmh-windows-build-", dir=output.parent) as temporary:
+        work = Path(temporary)
+        staged = work / output.name
+        shutil.copytree(source, staged)
+        manifest.update(
+            kind="cloud-memory-hub-windows-client", platform="win32", architecture="amd64"
+        )
+        (staged / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        verify(staged)
+        shutil.make_archive(str(work / "archive"), "gztar", root_dir=work, base_dir=output.name)
+        staged.rename(output)
+        (work / "archive.tar.gz").rename(archive)
+    return archive
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True, help="New output directory")
     parser.add_argument("--release", required=True)
     parser.add_argument("--python", default="python3.12", help="Native Python 3.12 executable")
+    parser.add_argument("--windows-output", type=Path, help="Also package the Windows x64 client")
     args = parser.parse_args()
     try:
         archive = build(REPOSITORY, args.output.absolute(), args.release, args.python)
         print(f"Client installer built: {archive}")
         print(f"SHA-256: {digest(archive)}")
+        if args.windows_output is not None:
+            windows = windows_variant(args.output.absolute(), args.windows_output.absolute())
+            print(f"Windows client installer built: {windows}")
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError):
         print("Client build failed; no existing distribution was replaced.", file=sys.stderr)

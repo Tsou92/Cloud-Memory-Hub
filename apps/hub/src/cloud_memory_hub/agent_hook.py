@@ -25,6 +25,7 @@ TURN_FIELDS = {
     "deepseek-harness": "turn_id",
     "opencode": "turn_id",
     "hermes": "turn_id",
+    "workbuddy": "generation_id",
 }
 SILENT = {"continue": True, "suppressOutput": True}
 DENIED = {
@@ -74,6 +75,11 @@ def visible_message(raw, workspace, *, adapter="claude-code", automatic=False):
     event = raw.get("hook_event_name")
     if event not in EVENTS or "cursor_version" in raw:
         return None
+    if adapter == "workbuddy" and any(
+        raw.get(flag) is True
+        for flag in ("is_internal_continuation", "stop_hook_active", "is_truncation_recovery")
+    ):
+        return None
     if not automatic:
         _require_workspace(raw, workspace)
     session = _identifier(raw.get("session_id"))
@@ -93,6 +99,8 @@ def visible_message(raw, workspace, *, adapter="claude-code", automatic=False):
         return None
     if len(rows) != 1 or rows[0][0] != role:
         raise AgentAccessError("hook_visible_text_invalid")
+    if adapter == "workbuddy" and role == "user" and rows[0][1].value != "person":
+        return None
     return event, role, rows[0][2], session, prompt
 
 
@@ -288,7 +296,8 @@ def run_hook_process(config_file, workspace, *, adapter="claude-code", automatic
             event = raw["hook_event_name"]
         message = visible_message(raw, workspace, adapter=adapter, automatic=automatic)
         if message is None:
-            print(json.dumps(SILENT))
+            if adapter != "workbuddy":
+                print(json.dumps(SILENT))
             return 0
         output, status = asyncio.run(
             _run_message(config_file, raw, message, adapter, automatic=automatic)
@@ -305,7 +314,8 @@ def run_hook_process(config_file, workspace, *, adapter="claude-code", automatic
             "recall": "unavailable" if event != "Stop" else "not_requested",
             "error": code,
         }
-    print(json.dumps(output, ensure_ascii=False))
+    if adapter != "workbuddy" or output != SILENT:
+        print(json.dumps(output, ensure_ascii=False))
     if status is not None:
         print(json.dumps({"component": "agent_hook", **status}), file=sys.stderr)
     return 0

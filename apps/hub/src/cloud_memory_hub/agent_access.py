@@ -346,6 +346,7 @@ class AgentAccess(AgentOperations):
                     "t3-code",
                     "opencode",
                     "hermes",
+                    "workbuddy",
                 }
                 or not isinstance(text, str)
                 or not text.strip()

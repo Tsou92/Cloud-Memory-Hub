@@ -72,6 +72,27 @@ test('binding lookup requires an exact workspace and a valid file', () => {
   assert.equal(bindingFor(workspace, file), undefined)
 })
 
+test('device fallback accepts ordinary unbound turns and binds the reply to the same turn', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cmh-dsh-device-'))
+  const file = join(dir, 'bindings.json')
+  const command = [join(dir, 'cloud-memory-agent'), '--config-file', join(dir, 'agent.json'), 'dsh-hook', '--device']
+  writeFileSync(file, JSON.stringify({ schema_version: 1, bindings: [binding], device_command: command }))
+  assert.deepEqual(bindingFor(workspace, file), binding)
+  assert.equal(bindingFor(undefined, file).device, true)
+  const cwd = workspace + '-unbound'
+  const events = [{ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'answer' }] } } }]
+  const agent = agentWith(events, { id: 'device-session', cwd })
+  const calls = []
+  const hooks = createHooks({ resolveBinding: (cwd) => bindingFor(cwd, file), run: async (_b, p) => calls.push(p) })
+  await hooks.preStep({ agent, turn: 3 }, async () => ({
+    kind: 'enter', messages: [user('first', 'm1'), user('second', 'm2')],
+  }))
+  hooks.turnStopping({ agent, turn: 3 })
+  assert.equal(calls[0].prompt, 'first\n\nsecond')
+  assert.equal(calls[1].last_assistant_message, 'answer')
+  assert.equal(calls[0].turn_id, calls[1].turn_id)
+})
+
 test('runHook passes stdin JSON and survives a failing command', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'cmh-dsh-'))
   const script = join(dir, 'hook.sh')

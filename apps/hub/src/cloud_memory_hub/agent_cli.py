@@ -67,6 +67,7 @@ def main():
         "antigravity-hook": "antigravity",
         "opencode-hook": "opencode",
         "hermes-hook": "hermes",
+        "workbuddy-hook": "workbuddy",
     }
     parser.add_argument("command", choices=["init", "upgrade-outbox", *hooks, *COMMANDS])
     binding = parser.add_mutually_exclusive_group()

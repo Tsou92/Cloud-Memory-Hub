@@ -116,7 +116,9 @@ jobs:
           python -m pip install uv==0.12.5
           python -m scripts.release_artifacts validate --tag "$RELEASE_TAG" --commit "$SOURCE_COMMIT"
           python -c 'import platform; assert platform.machine() == "arm64"'
-          python -m scripts.build_client_distribution --release "$RELEASE_VERSION" --python "$(command -v python)" --output "$RUNNER_TEMP/build/cloud-memory-hub-client-$RELEASE_TAG-macos-arm64"
+          python -m scripts.build_client_distribution --release "$RELEASE_VERSION" --python "$(command -v python)" \
+            --output "$RUNNER_TEMP/build/cloud-memory-hub-client-$RELEASE_TAG-macos-arm64" \
+            --windows-output "$RUNNER_TEMP/build/cloud-memory-hub-client-$RELEASE_TAG-windows-amd64"
       - name: Verify final tar and install into a new private directory
         run: |
           mkdir "$RUNNER_TEMP/mac-artifact"
@@ -124,6 +126,11 @@ jobs:
           python -m scripts.release_artifacts client --tag "$RELEASE_TAG" --commit "$SOURCE_COMMIT" --directory "$RUNNER_TEMP/mac-artifact" --unpack-to "$RUNNER_TEMP/client-final"
           python -I "$RUNNER_TEMP/client-final/cloud-memory-hub-client-$RELEASE_TAG-macos-arm64/install.py" --verify-only
           python -I "$RUNNER_TEMP/client-final/cloud-memory-hub-client-$RELEASE_TAG-macos-arm64/install.py" --target "$RUNNER_TEMP/client-installed"
+      - name: Verify the Windows variant of the portable client
+        run: |
+          mkdir "$RUNNER_TEMP/windows-artifact"
+          cp "$RUNNER_TEMP/build/cloud-memory-hub-client-$RELEASE_TAG-windows-amd64.tar.gz" "$RUNNER_TEMP/windows-artifact/"
+          python -m scripts.release_artifacts windows-client --tag "$RELEASE_TAG" --commit "$SOURCE_COMMIT" --directory "$RUNNER_TEMP/windows-artifact" --unpack-to "$RUNNER_TEMP/windows-verified"
       - name: Build and launch the standalone first-install ZIP
         run: |
           python - <<'PY'
@@ -157,14 +164,54 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
+          name: release-windows
+          path: ${{ runner.temp }}/windows-artifact/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
           name: release-setup
           path: ${{ runner.temp }}/setup-artifact/
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
 
+  windows-smoke:
+    needs: [preflight, mac]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+      SOURCE_COMMIT: ${{ needs.preflight.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-windows
+          path: ${{ runner.temp }}/windows-artifact
+      - name: Verify and install the exact Windows bundle
+        shell: pwsh
+        run: |
+          $root = $env:RUNNER_TEMP
+          $tag = $env:RELEASE_TAG
+          Remove-Item -LiteralPath "$root/windows-artifact/windows_client-receipt.json"
+          python -m scripts.release_artifacts windows-client --tag $tag --commit $env:SOURCE_COMMIT --directory "$root/windows-artifact" --unpack-to "$root/windows-final"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -I "$root/windows-final/cloud-memory-hub-client-$tag-windows-amd64/install.py" --target "$root/windows-client-installed"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
   assemble:
-    needs: [preflight, linux, mac]
+    needs: [preflight, linux, mac, windows-smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:

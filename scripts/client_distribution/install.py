@@ -21,6 +21,10 @@ COMMANDS = (
     "cloud-memory-connector",
     "cloud-memory-setup",
 )
+CLIENT_PLATFORMS = {
+    "darwin": ("cloud-memory-hub-mac-client", {"arm64", "x86_64"}),
+    "win32": ("cloud-memory-hub-windows-client", {"amd64"}),
+}
 
 
 def digest(path: Path) -> str:
@@ -35,8 +39,10 @@ def inventory(directory: Path) -> dict[str, str]:
     files = {}
     for path in sorted(directory.rglob("*")):
         info = path.lstat()
-        if stat.S_ISLNK(info.st_mode) or not (
-            stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)
+        if (
+            stat.S_ISLNK(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & 0x400
+            or not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode))
         ):
             raise ValueError("distribution_unsafe_file")
         if path.is_file() and path != directory / "manifest.json":
@@ -56,13 +62,14 @@ def verify(directory: Path) -> dict:
         for name in ("kind", "python", "platform", "architecture", "release")
     ):
         raise ValueError("distribution_manifest_invalid")
+    platform_entry = CLIENT_PLATFORMS.get(manifest["platform"])
     if (
         type(manifest.get("schema_version")) is not int
         or manifest.get("schema_version") != 1
-        or manifest.get("kind") != "cloud-memory-hub-mac-client"
+        or platform_entry is None
+        or manifest.get("kind") != platform_entry[0]
         or manifest.get("python") != "3.12"
-        or manifest.get("platform") != "darwin"
-        or manifest.get("architecture") not in {"arm64", "x86_64"}
+        or manifest.get("architecture") not in platform_entry[1]
         or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+_-]{0,79}", manifest.get("release", ""))
     ):
         raise ValueError("distribution_manifest_invalid")
@@ -78,6 +85,7 @@ def verify(directory: Path) -> dict:
             or ".." in path.parts
             or path.as_posix() != name
             or "\\" in name
+            or ":" in name
             or not re.fullmatch(r"[a-f0-9]{64}", checksum)
         ):
             raise ValueError("distribution_manifest_invalid")
@@ -110,7 +118,10 @@ def base_interpreter() -> Path:
 def install(directory: Path, target: Path, manifest: dict) -> None:
     if sys.version_info[:2] != (3, 12):
         raise ValueError("python_3_12_required")
-    if sys.platform != "darwin" or platform.machine() != manifest["architecture"]:
+    if (
+        sys.platform != manifest.get("platform", "darwin")
+        or platform.machine().lower() != manifest["architecture"]
+    ):
         raise ValueError("distribution_platform_mismatch")
     # A uv shim can make venv record the shim directory as its stdlib home.
     # Resolve this running Python's base; never search PATH for another Python.
@@ -131,7 +142,9 @@ def install(directory: Path, target: Path, manifest: dict) -> None:
             check=True,
             env=environment,
         )
-        python = target / "venv/bin/python"
+        windows = sys.platform == "win32"
+        bin_dir = target / ("venv/Scripts" if windows else "venv/bin")
+        python = bin_dir / ("python.exe" if windows else "python")
         pip = [str(python), "-I", "-m", "pip", "--isolated", "--disable-pip-version-check"]
         for requirements, offline in (("requirements.lock", False), ("local-wheels.lock", True)):
             subprocess.run(
@@ -153,7 +166,7 @@ def install(directory: Path, target: Path, manifest: dict) -> None:
         subprocess.run([*pip, "check"], check=True, env=environment)
         for command in COMMANDS:
             subprocess.run(
-                [str(target / "venv/bin" / command), "--help"],
+                [str(bin_dir / (command + ".exe" if windows else command)), "--help"],
                 check=True,
                 stdout=subprocess.DEVNULL,
                 env=environment,
@@ -178,7 +191,7 @@ def install(directory: Path, target: Path, manifest: dict) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Cloud Memory Hub Mac 客户端安装器")
+    parser = argparse.ArgumentParser(description="Cloud Memory Hub 客户端安装器")
     parser.add_argument("--target", type=Path, help="新的安装目录；不会覆盖已有版本")
     parser.add_argument("--verify-only", action="store_true", help="仅校验安装包，不安装")
     args = parser.parse_args()

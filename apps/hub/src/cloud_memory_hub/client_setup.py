@@ -1,5 +1,7 @@
 """FR-02/03/07/12: import a downloaded pairing into a private, independent client."""
 
+import base64
+import hashlib
 import json
 import os
 import shlex
@@ -13,6 +15,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from cloud_memory_hub.agent_config import AgentSettings
+from cloud_memory_hub.client_files import read_private_client_file
 from cloud_memory_hub.client_processing import read_processing_sample
 from cloud_memory_hub.client_routing import report_activity, request_routes, route_file, save_routes
 from cloud_memory_hub.client_service import ClientServiceError, service_install, service_start
@@ -31,11 +34,14 @@ from cloud_memory_hub.onboarding.connect import (
     json_config,
     paths_for,
     read_file,
+    secure,
     stable_automation_python,
 )
 from cloud_memory_hub.privacy import CredentialFilter, PrivacyError, parse_json
 from cloud_memory_hub.remote_access import ScopeGrant
 from cloud_memory_hub.transport import RemoteConnection, TransportError, verify_connection
+from cloud_memory_hub.workbuddy_plugin import apply_plugin as apply_workbuddy_plugin
+from cloud_memory_hub.workbuddy_plugin import hook_target as workbuddy_hook_target
 
 
 class ClientSetupError(ValueError):
@@ -63,6 +69,13 @@ class PairingBundle(RemoteConnection):
     @classmethod
     def from_download(cls, path):
         try:
+            if os.name == "nt":
+                path = checked_path(path)
+                info = path.lstat()
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 4096:
+                    raise ValueError
+                secure(path)
+                return cls.model_validate(parse_json(read_private_client_file(path)))
             descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(descriptor, "rb") as stream:
                 info = os.fstat(stream.fileno())
@@ -79,17 +92,28 @@ class PairingBundle(RemoteConnection):
             if len(raw) > 4096:
                 raise ValueError
             return cls.model_validate(parse_json(raw))
-        except (OSError, ValueError, TypeError, PrivacyError):
+        except (OSError, ValueError, TypeError, PrivacyError, ConnectError):
             raise ClientSetupError("pairing_file_invalid") from None
 
 
 def default_client_root():
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "CloudMemoryHub" / "clients"
+    if os.name == "nt":
+        return (
+            Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
+            / "CloudMemoryHub/clients"
+        )
     return Path.home() / ".local" / "share" / "cloud-memory-hub" / "clients"
 
 
 def _private_directory(path):
+    if os.name == "nt":
+        try:
+            ensure_dir(path, private=True)
+        except ConnectError:
+            raise ClientSetupError("client_directory_unsafe") from None
+        return
     # Reject redirection through existing symlinks, including an optional caller root.
     for part in (path, *path.parents):
         if part.is_symlink():
@@ -101,6 +125,11 @@ def _private_directory(path):
 
 
 def _write_json(path, value):
+    if os.name == "nt":
+        if path.exists():
+            raise ClientSetupError("existing_client_binding_conflict")
+        atomic_write(path, json_bytes(value))
+        return
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
         json.dump(value, stream, ensure_ascii=False)
@@ -110,6 +139,8 @@ def _write_json(path, value):
 
 
 def _sync_directory(path):
+    if os.name == "nt":
+        return
     descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(descriptor)
@@ -173,6 +204,8 @@ async def import_bundle(bundle, *, client_root=None, transport=None):
         return result
     stage = Path(tempfile.mkdtemp(prefix=".pairing-", dir=root))
     try:
+        if os.name == "nt":
+            secure(stage)
         raw_connection = connection.model_dump(mode="json")
         raw_connection["credential"] = connection.credential.get_secret_value()
         _write_json(stage / "connection.json", raw_connection)
@@ -214,7 +247,14 @@ _HOOK_TARGETS = {
     "opencode": ".opencode/plugins/cloud-memory-hub.js",
 }
 _AGENT_ALIASES = {"t3-code": "antigravity"}
-DEVICE_AGENTS = {"claude": "claude-code", "codex": "codex", "opencode": "opencode"}
+DEVICE_AGENTS = {
+    "claude": "claude-code",
+    "codex": "codex",
+    "opencode": "opencode",
+    "hermes": "hermes",
+    "workbuddy": "workbuddy",
+    "dsh": "deepseek-harness",
+}
 # DeepSeek Harness has no shell hooks. packages/dsh-plugin reads this home-relative
 # binding list and forwards its turn events to the same `dsh-hook` command.
 DSH_BINDINGS = ".cloud-memory-hub/dsh-capture.json"
@@ -226,11 +266,27 @@ provides_hooks:
   - pre_llm_call
   - post_llm_call
 """
+# SHA-256 of the owned v0.1.22 plugin, used to preserve unrelated edits on upgrade.
+_PRIOR_HERMES_PLUGIN = (
+    "6eb48fb3cb751bd08baf412d2d45e8b73d64acb48ad723674be34a5045542cee"  # pragma: allowlist secret
+)
+_WINDOWS_HOOK_MARKER = "# Cloud Memory Hub user hook\r\n"
+_POWERSHELL_HOOK = "powershell.exe -NoProfile -NonInteractive -EncodedCommand "
 
 
 def _managed_hook_command(value):
     if type(value) is not str:
         return False
+    if value.startswith(_POWERSHELL_HOOK) and len(value) <= 32768:
+        try:
+            encoded = value.removeprefix(_POWERSHELL_HOOK)
+            return (
+                base64.b64decode(encoded, validate=True)
+                .decode("utf-16-le")
+                .startswith(_WINDOWS_HOOK_MARKER)
+            )
+        except (ValueError, UnicodeError):
+            return False
     try:
         parts = shlex.split(value)
     except ValueError:
@@ -239,7 +295,7 @@ def _managed_hook_command(value):
         parts
         and Path(parts[0]).name == "cloud-memory-agent"
         and "--config-file" in parts
-        and ("claude-hook" in parts or "codex-hook" in parts or "antigravity-hook" in parts)
+        and {"claude-hook", "codex-hook", "antigravity-hook", "workbuddy-hook"}.intersection(parts)
     )
 
 
@@ -350,16 +406,7 @@ def _install_hermes_binding(directory, project, argv, installation):
     directory = ensure_dir(directory, private=True)
     # This registry belongs to the Hermes profile, not to any one Hub connection.
     with exclusive_lock(directory):
-        files = (
-            (directory / "plugin.yaml", HERMES_MANIFEST),
-            (directory / "__init__.py", Path(__file__).with_name("hermes_plugin.py").read_bytes()),
-        )
-        changes = []
-        for path, data in files:
-            original = read_file(path, private=True)
-            if original is not None and original != data:
-                raise ClientSetupError("automation_configuration_conflict")
-            changes.append((path, data, original))
+        changes = _hermes_plugin_files(directory)
         registry = directory / "bindings.json"
         original = read_file(registry, private=True)
         changes.append((registry, _merge_capture_binding(original, project, argv), original))
@@ -375,7 +422,58 @@ def _install_hermes_binding(directory, project, argv, installation):
                 atomic_write(path, proposed)
 
 
+def _hermes_plugin_files(directory):
+    files = (
+        (directory / "plugin.yaml", HERMES_MANIFEST),
+        (directory / "__init__.py", Path(__file__).with_name("hermes_plugin.py").read_bytes()),
+    )
+    changes = []
+    for path, data in files:
+        original = read_file(path, private=True)
+        if (
+            original is not None
+            and original != data
+            and not (
+                path.name == "__init__.py"
+                and hashlib.sha256(original).hexdigest() == _PRIOR_HERMES_PLUGIN
+            )
+        ):
+            raise ClientSetupError("automation_configuration_conflict")
+        changes.append((path, data, original))
+    return changes
+
+
+def _device_binding_registry(raw, argv, *, disable=False):
+    if disable and raw is None:
+        return raw
+    document = json_config(raw) or {"schema_version": 1, "bindings": []}
+    if document.get("schema_version") != 1 or not isinstance(document.get("bindings"), list):
+        raise ClientSetupError("automation_configuration_conflict")
+    previous = document.get("device_command")
+    if disable:
+        if previous != argv:
+            return raw
+        document.pop("device_command")
+    else:
+        if previous == argv:
+            return raw
+        if previous is not None:
+            raise ClientSetupError("automation_configuration_conflict")
+        document["device_command"] = argv
+    return json_bytes(document)
+
+
 def _automation_agent_executable():
+    if os.name == "nt":
+        command = Path(sys.executable).absolute().with_name("cloud-memory-agent.exe")
+        stable_automation_python()
+        if (
+            command.parent.name != "Scripts"
+            or command.parent.parent.name != "venv"
+            or read_file(command.parents[2] / "installation.json", private=True) is None
+        ):
+            raise ClientSetupError("automation_runtime_unavailable")
+        return command
     command = Path(sys.executable).absolute().with_name("cloud-memory-agent")
     release = command.parent.parent.parent
     stable_automation_python()
@@ -394,8 +492,7 @@ def _validated_agent_command(executable):
     info = command.lstat()
     if (
         not stat.S_ISREG(info.st_mode)
-        or info.st_uid not in {os.getuid(), 0}
-        or info.st_mode & 0o022
+        or (os.name != "nt" and (info.st_uid not in {os.getuid(), 0} or info.st_mode & 0o022))
         or not os.access(command, os.X_OK)
     ):
         raise ClientSetupError("automation_runtime_unavailable")
@@ -407,9 +504,15 @@ def _device_target(agent, home):
     base = Path(home or Path.home()).absolute()
     if agent == "claude":
         return checked_path(env.get("CLAUDE_CONFIG_DIR") or base / ".claude") / "settings.json"
+    if agent == "dsh":
+        return base / DSH_BINDINGS
+    if agent == "workbuddy":
+        return workbuddy_hook_target(base)
     native, _ = paths_for(agent, base, env)
     if agent == "codex":
         return checked_path(native.parent) / "hooks.json"
+    if agent == "hermes":
+        return checked_path(native.parent) / "plugins" / HERMES_PLUGIN / "bindings.json"
     return checked_path(native.parent) / "plugins" / "cloud-memory-hub.js"
 
 
@@ -418,6 +521,52 @@ def _device_command(config_file, agent, executable):
     if any(ord(char) < 32 or ord(char) == 127 for char in str(command) + str(config_file)):
         raise ClientSetupError("automation_runtime_unavailable")
     return [str(command), "--config-file", str(config_file), f"{agent}-hook", "--device"]
+
+
+def _hook_invocation(argv):
+    if os.name != "nt":
+        return shlex.join(argv)
+    command = " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)
+    script = (
+        _WINDOWS_HOOK_MARKER
+        + "$utf8 = [System.Text.UTF8Encoding]::new($false); "
+        + "[Console]::InputEncoding = $utf8; [Console]::OutputEncoding = $utf8; "
+        + "$OutputEncoding = $utf8; $env:PYTHONUTF8 = '1'; $env:PYTHONIOENCODING = 'utf-8'; "
+        + f"[Console]::In.ReadToEnd() | & {command}; exit $LASTEXITCODE"
+    )
+    return _POWERSHELL_HOOK + base64.b64encode(script.encode("utf-16-le")).decode()
+
+
+def _installed_device_command(record, target, config_file, agent):
+    argv = record.get("argv") if isinstance(record, dict) else None
+    if (
+        not isinstance(argv, list)
+        or len(argv) != 5
+        or any(type(part) is not str for part in argv)
+        or record.get("target") != str(target)
+        or not Path(argv[0]).is_absolute()
+        or Path(argv[0]).name not in {"cloud-memory-agent", "cloud-memory-agent.exe"}
+        or argv[1:] != ["--config-file", str(config_file), f"{agent}-hook", "--device"]
+    ):
+        raise ClientSetupError("automation_configuration_conflict")
+    return argv
+
+
+def _replace_device_hook(raw, agent, argv, previous):
+    current = raw
+    if previous is not None and argv != previous:
+        if agent == "opencode":
+            if raw == _opencode_plugin(None, None, previous):
+                current = None
+        elif agent in {"dsh", "hermes"}:
+            current = _device_binding_registry(raw, previous, disable=True)
+        else:
+            current = _remove_device_hooks(raw, _hook_invocation(previous))
+    if agent == "opencode":
+        return _opencode_plugin(current, None, argv)
+    if agent in {"dsh", "hermes"}:
+        return _device_binding_registry(current, argv)
+    return _merge_automation_hooks(current, _hook_invocation(argv))
 
 
 async def install_device_automation(
@@ -436,32 +585,41 @@ async def install_device_automation(
         if routes.personal is None and not any(row.binding for row in routes.repositories):
             raise ClientSetupError("automatic_memory_permission_required")
         directory = ensure_dir(route_file(config_file, adapter).parent, private=True)
-        with exclusive_lock(directory):
+        ensure_dir(target.parent, private=agent in {"dsh", "hermes"})
+        with exclusive_lock(directory), exclusive_lock(target.parent):
             marker = directory / f"{adapter}-install.json"
-            command = shlex.join(argv)
             identity = {"target": str(target), "argv": argv}
             existing = read_file(marker, private=True)
-            if existing is not None and parse_json(existing) != identity:
-                raise ClientSetupError("automation_configuration_conflict")
-            raw = read_file(target)
-            proposed = (
-                _opencode_plugin(raw, None, argv)
-                if agent == "opencode"
-                else _merge_automation_hooks(raw, command)
+            previous = (
+                _installed_device_command(parse_json(existing), target, config_file, agent)
+                if existing is not None
+                else None
             )
+            raw = read_file(target)
+            proposed = _replace_device_hook(raw, agent, argv, previous)
+            if agent == "hermes":
+                for path, data, original in _hermes_plugin_files(target.parent):
+                    if original != data:
+                        if read_file(path, private=True) != original:
+                            raise ClientSetupError("automation_configuration_conflict")
+                        atomic_write(path, data)
             if raw != proposed:
                 if read_file(target) != raw:
                     raise ClientSetupError("automation_configuration_conflict")
-                atomic_write(marker, json_bytes(identity))
                 atomic_write(target, proposed)
-            elif existing is None:
+            if previous != argv:
                 atomic_write(marker, json_bytes(identity))
             save_routes(config_file, routes)
+            if agent == "workbuddy":
+                apply_workbuddy_plugin(home, target)
     except ConnectError as error:
         raise ClientSetupError(str(error)) from None
     await report_activity(service, adapter, action="installed")
     delivery = _start_automation_delivery(config_file, home) if background else "unavailable"
-    return {"status": "configured", "mode": "device", "background_delivery": delivery}
+    result = {"status": "configured", "mode": "device", "background_delivery": delivery}
+    if agent == "hermes":
+        result["enable_command"] = "hermes plugins enable cloud-memory-hub"
+    return result
 
 
 def _remove_device_hooks(raw, command):
@@ -503,26 +661,26 @@ async def disable_device_automation(config_file, *, agent, home=None):
         routes = route_file(config_file, adapter)
         target = _device_target(agent, home)
         directory = ensure_dir(routes.parent, private=True)
-        with exclusive_lock(directory):
+        ensure_dir(target.parent, private=agent in {"dsh", "hermes"})
+        with exclusive_lock(directory), exclusive_lock(target.parent):
             marker = directory / f"{adapter}-install.json"
             existing = read_file(marker, private=True)
             if existing is None:
                 return {"status": "disabled"}
-            identity = parse_json(existing)
-            if (
-                not isinstance(identity, dict)
-                or identity.get("target") != str(target)
-                or not isinstance(identity.get("argv"), list)
-                or any(type(part) is not str for part in identity["argv"])
-            ):
-                raise ClientSetupError("automation_configuration_conflict")
+            argv = _installed_device_command(parse_json(existing), target, config_file, agent)
             routes.unlink(missing_ok=True)
+            if agent == "workbuddy":
+                apply_workbuddy_plugin(home, target, disable=True)
             raw = read_file(target)
             if agent == "opencode":
-                if raw is not None and raw == _opencode_plugin(None, None, identity["argv"]):
+                if raw is not None and raw == _opencode_plugin(None, None, argv):
                     target.unlink()
             else:
-                proposed = _remove_device_hooks(raw, shlex.join(identity["argv"]))
+                proposed = (
+                    _device_binding_registry(raw, argv, disable=True)
+                    if agent in {"dsh", "hermes"}
+                    else _remove_device_hooks(raw, _hook_invocation(argv))
+                )
                 if raw != proposed:
                     if read_file(target) != raw:
                         raise ClientSetupError("automation_configuration_conflict")
@@ -536,6 +694,10 @@ async def disable_device_automation(config_file, *, agent, home=None):
 
 
 def _start_automation_delivery(config_file, home):
+    if os.name == "nt":
+        from cloud_memory_hub.windows_delivery import start_delivery_task
+
+        return start_delivery_task(config_file)
     if sys.platform == "darwin":
         try:
             service_install(config_file, home=home)

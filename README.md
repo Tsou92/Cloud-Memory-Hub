@@ -15,7 +15,7 @@ Share project memory. Pick up next turn.</p>
   <a href="https://memoryhub.tsounas.cn"><img src="https://img.shields.io/badge/Website-Cloud_Memory_Hub-5644cb?style=flat-square" alt="产品主页"></a>
 </p>
 
-Cloud Memory Hub 是可部署在 **NAS 或本机 Docker** 上的开源服务。设备配对到同一个项目后，已启用项目钩子的 Agent 可在下一轮召回相关会话摘要。需要更多细节时可读取已采集的 Markdown 原文，通用 MCP 也支持显式读写和交接。
+Cloud Memory Hub 是可部署在 **NAS 或本机 Docker** 上的开源服务。每台电脑配对一次，受支持的 Agent 即可从普通会话同步可见消息，并在下一轮召回相关记忆。共享项目可关联 Git 仓库，也可以单独配对一个项目。需要更多细节时，可通过 MCP 读取 Markdown 原文、写入记忆或保存交接。
 
 Cloud Memory Hub is an open-source, self-hosted service for sharing project memory across authorized devices and agents. Supported hosts can recall session context on the next turn. MCP tools also let agents save and load task handoffs explicitly.
 
@@ -81,7 +81,7 @@ Cloud Memory Hub is an open-source, self-hosted service for sharing project memo
 
 1. 等安装器输出管理页地址。首次运行需要下载并导入镜像。
 2. 在安装器打开的初始化页输入 `admin`，设置自己的新密码后进入后台。
-3. 在后台创建项目，进入「设备与接入」，用页面生成的命令或话术配对。
+3. 进入后台「设备与接入」，点击「连接电脑」。按页面给出的命令配对本机。
 
 安装器会识别 NAS 上的原生 Tailscale 或单个官方 Tailscale 容器。[首装参数与手动部署](docs/nas-installation.md) · [已有实例升级](docs/development-runtime.md#已有实例升级保持配置和身份)
 
@@ -110,9 +110,9 @@ Cloud Memory Hub is an open-source, self-hosted service for sharing project memo
 
 ## 🔌 三步使用
 
-1. **生成连接。** 在 Hub 的「设备与接入」中选择项目、填写设备名称并选择 Agent。每台电脑分别生成链接，共享同一个项目。
-2. **安装连接。** 在目标电脑运行页面生成的一条命令，或把安装话术交给 Agent。Apple Silicon Mac 上的 Claude Code CLI 和 Codex 默认准备专用共享目录。要沿用已有项目，可以先在 Agent 中打开项目，再把话术发给它。
-3. **开始共享。** 在 Agent 中打开安装结果显示的目录。Codex 首次按界面提示信任已安装的钩子一次，然后正常对话即可。另一端先收到会话摘要，需要细节时再读 Markdown 原文。其他宿主可通过 MCP 接入。详见[接入指南](docs/client-installation.md)。
+1. **生成连接。** 在 Hub 的「设备与接入」点击「连接电脑」，为每台电脑分别生成链接。
+2. **安装连接。** 在目标电脑运行页面生成的一条命令。安装器可以自动检测本机支持的 Agent。按宿主提示审查钩子或重新加载插件。
+3. **开始会话。** 在受支持的 Agent 中打开任意目录或空白会话。Hub 会按当前问题召回相关记忆，并在回答结束后同步可见内容。后台可查看最近钩子和 Hub 回执。详见[接入指南](docs/client-installation.md)。
 
 会话接续传递任务上下文。通用 MCP 也提供显式读取和交接工具；本机旧历史与其他宿主的采集范围见[接入指南](docs/client-installation.md)。
 
@@ -120,7 +120,7 @@ Cloud Memory Hub is an open-source, self-hosted service for sharing project memo
 
 ## 配置 Claude Code 和 Codex 的 MCP
 
-**默认走一次性链接。** 在 Hub 的「设备与接入」为 Claude Code 或 Codex 生成连接，复制页面给出的安装命令到目标电脑，然后重新加载 MCP。打开安装结果显示的项目目录，检查工具列表能否看到 `session_briefs` 和 `handoff_save`。在支持的宿主上，自动召回由项目钩子触发，Codex 首次需要按宿主提示审查并信任钩子。
+在 Hub 的「设备与接入」为 Claude Code 或 Codex 生成连接，复制页面给出的安装命令到目标电脑，然后重新加载 MCP。检查工具列表是否包含 `session_briefs` 和 `handoff_save`。使用设备级自动记忆时，Codex 首次按宿主提示审查并信任用户级钩子。
 
 <details>
 <summary>手动配置 Mac 客户端（JSON / TOML）</summary>

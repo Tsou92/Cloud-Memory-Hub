@@ -1,6 +1,7 @@
 """Private route snapshots and stable per-turn bindings for automatic hooks."""
 
 import asyncio
+import os
 import shlex
 import time
 from pathlib import Path
@@ -12,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from cloud_memory_hub.agent_access import AgentAccess, AgentAccessError
 from cloud_memory_hub.automatic_memory import MAX_REPOSITORY_ROUTES, AutomaticAdapter
+from cloud_memory_hub.client_files import read_private_client_file
 from cloud_memory_hub.events import canonical_uuid
 from cloud_memory_hub.local_outbox import OutboxError
 from cloud_memory_hub.onboarding.connect import (
@@ -159,9 +161,15 @@ def save_routes(config_file, routes):
     atomic_write(path, json_bytes(routes.model_dump(mode="json")))
 
 
+def _read_routes_file(path):
+    if os.name == "nt":
+        return read_private_client_file(path, limit=128 * 1024, missing_ok=True)
+    return read_file(path, private=True)
+
+
 async def _active_routes(service, config_file, adapter, *, refresh):
     path = route_file(config_file, adapter)
-    raw = read_file(path, private=True)
+    raw = _read_routes_file(path)
     if raw is None:
         return None
     routes = _validated_routes(parse_json(raw), service.connection, adapter)
@@ -179,7 +187,7 @@ async def _active_routes(service, config_file, adapter, *, refresh):
                 return routes
             raise AgentAccessError(error.code) from None
         with exclusive_lock(path.parent):
-            on_disk = read_file(path, private=True)
+            on_disk = _read_routes_file(path)
             if on_disk is None:
                 return None
             if on_disk != raw:

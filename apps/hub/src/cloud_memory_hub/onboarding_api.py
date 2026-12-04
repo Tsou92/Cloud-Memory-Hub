@@ -43,6 +43,7 @@ PAGE = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <select id="agent"><option value="claude">Claude Code</option><option value="codex">Codex</option>
 <option value="antigravity">T3 Code (Antigravity)</option>
 <option value="opencode">OpenCode</option><option value="hermes">Hermes</option>
+<option value="workbuddy">WorkBuddy</option>
 <option value="generic">其他支持 HTTP MCP 的 Agent</option></select>
 <h2>方法一：交给 Agent 安装</h2>
 <p>把下面的话交给你要连接的 Agent。如果要沿用已有项目，可以先在 Agent 中打开该目录。</p>
@@ -252,12 +253,17 @@ byId('notice').textContent = valid
       : '这是一条限时、一次性配对链接。请只在要连接的设备使用；配对结果以脚本检查为准。')
   : '链接不完整。请在 NAS 管理页的连接入口生成新的链接。';
 if (navigator.userAgent.includes('Windows')) byId('platform').value = 'windows';
+if (deviceMode) {
+  const auto = new Option('自动检测本机 Agent', 'installed', true, true);
+  byId('agent').prepend(auto);
+}
 function render() {
   const agent = byId('agent').value;
   const windows = byId('platform').value === 'windows';
   const projectAutomation = !deviceMode
     && ['claude', 'codex', 'antigravity', 'opencode'].includes(agent);
-  const deviceAutomation = deviceMode && ['claude', 'codex', 'opencode'].includes(agent);
+  const deviceAutomation = deviceMode &&
+    ['installed', 'claude', 'codex', 'opencode', 'hermes', 'workbuddy'].includes(agent);
   const unixProgram = 'umask 077; cmh_file=$(mktemp) || exit 1; '
     + 'trap \'rm -f -- "$cmh_file"\' EXIT; '
     + __CMH_HUB_SHELL_FETCH__

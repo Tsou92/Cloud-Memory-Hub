@@ -3,9 +3,7 @@
 import asyncio
 import ipaddress
 import json
-import os
 import random
-import stat
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -14,6 +12,7 @@ import httpx
 from one_memory.http_client import create_async_client
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
+from cloud_memory_hub.client_files import read_private_client_file
 from cloud_memory_hub.events import (
     EventEnvelope,
     EventError,
@@ -114,20 +113,7 @@ class RemoteConnection(BaseModel):
     @classmethod
     def from_file(cls, path: Path):
         try:
-            # Non-blocking open lets fstat reject FIFOs before a writer can hang the watcher.
-            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(descriptor, "rb") as stream:
-                info = os.fstat(stream.fileno())
-                if (
-                    not stat.S_ISREG(info.st_mode)
-                    or info.st_mode & 0o077
-                    or info.st_uid != os.getuid()
-                    or info.st_nlink != 1
-                ):
-                    raise ValueError("unsafe_connection_file")
-                raw = stream.read(4097)
-                if len(raw) > 4096:
-                    raise ValueError("connection_file_too_large")
+            raw = read_private_client_file(path)
             return cls.model_validate(parse_json(raw))
         except (OSError, ValueError, PrivacyError, httpx.InvalidURL):
             raise TransportError("connection_configuration_invalid") from None

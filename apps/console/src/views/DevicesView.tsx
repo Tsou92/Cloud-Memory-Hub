@@ -622,7 +622,7 @@ function ConnectAgentModal({
   const deviceMode = scope === null;
   const key = invitationKey(instance, scope ?? "device");
   const [name, setName] = useState("");
-  const [agent, setAgent] = useState<Agent>("claude");
+  const [agent, setAgent] = useState<Agent>(deviceMode ? "installed" : "claude");
   const [methodTab, setMethodTab] = useState<"prompt" | "unix" | "powershell">(
     "prompt",
   );
@@ -787,7 +787,9 @@ function ConnectAgentModal({
     ? deviceAutomationAgents.has(agent) ? "Apple Silicon Mac 用户级自动记忆" : "通过 MCP 按需读写"
     : capability.projectHooks ? "Apple Silicon Mac 项目钩子" : "通过 MCP 按需读写";
   const hint = deviceMode
-    ? deviceAutomationAgents.has(agent)
+    ? agent === "installed"
+      ? "在目标电脑运行命令。安装器会检测本机支持的 Agent，并提示启用或重启。"
+      : deviceAutomationAgents.has(agent)
       ? "完成宿主信任后，直接打开任意新会话。可在同一台电脑使用同一个链接接入其他 Agent。"
       : "该宿主可通过 MCP 按需读写。"
     : capability.hint;
@@ -811,7 +813,9 @@ function ConnectAgentModal({
         <div className="cmh-field">
           <span className="cmh-field__label">1. 选择目标 AI 应用</span>
           <div className="cmh-agent-pills" role="radiogroup" aria-label="要连接的 Agent">
-            {(Object.entries(agents) as [Agent, string][]).map(([id, label]) => (
+            {(Object.entries(agents) as [Agent, string][])
+              .filter(([id]) => deviceMode || id !== "installed")
+              .map(([id, label]) => (
               <button
                 key={id}
                 type="button"
