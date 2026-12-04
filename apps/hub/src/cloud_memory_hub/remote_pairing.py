@@ -1,4 +1,4 @@
-"""ADR-0065: one-use, project-scoped enrollment in the existing access database."""
+"""One-use project and automatic device enrollment in the access database."""
 
 from __future__ import annotations
 
@@ -12,6 +12,11 @@ from uuid import uuid4
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
+from cloud_memory_hub.automatic_memory import (
+    AUTOMATIC_MODE,
+    AUTOMATIC_PERMISSIONS,
+    AutomaticMemoryStore,
+)
 from cloud_memory_hub.events import canonical_uuid
 from cloud_memory_hub.remote_access import (
     AccessError,
@@ -23,7 +28,7 @@ from cloud_memory_hub.remote_ingest import SourceRegistration
 from cloud_memory_hub.transport import RemoteConnection
 
 PAIRING_TTL_SECONDS = 600
-PAIRING_PERMISSIONS = ("events:write", "memory:read", "history:read")
+PAIRING_PERMISSIONS = AUTOMATIC_PERMISSIONS
 PAIRING_ADAPTER = "cloud-memory-hub.agent"
 _SECRET = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 
@@ -154,16 +159,24 @@ class PairingStore:
             elif names != {"cmh_pairing_schema", "cmh_pairings"}:
                 raise AccessError("pairing_store_unrecognized", 503)
             _check_schema(db)
+            self.automatic = AutomaticMemoryStore(ingest, db)
 
     def create(self, request: PairingRequest, *, now=None):
+        return self._issue(request, scope_id=request.scope_id, now=now)
+
+    def create_automatic(self, request: NamedResource, *, now=None):
+        return self._issue(request, scope_id=None, now=now)
+
+    def _issue(self, request, *, scope_id, now):
         created_at = _time(now)
         secret = secrets.token_urlsafe(32)
         pairing_id = str(uuid4())
+        automatic = scope_id is None
         with self.ingest._database(writing=True) as db:
             _check_schema(db)
-            if not db.execute(
-                "SELECT 1 FROM projects WHERE project_id=?", (request.scope_id,)
-            ).fetchone():
+            if automatic:
+                scope_id = self.automatic.ensure_scope(db)
+            if not db.execute("SELECT 1 FROM projects WHERE project_id=?", (scope_id,)).fetchone():
                 raise AccessError("unknown_scope", 422)
             db.execute(
                 "INSERT INTO cmh_pairings VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, "
@@ -171,12 +184,14 @@ class PairingStore:
                 (
                     pairing_id,
                     _digest(secret),
-                    request.scope_id,
+                    scope_id,
                     request.display_name,
                     created_at,
                     created_at + PAIRING_TTL_SECONDS,
                 ),
             )
+            if automatic:
+                self.automatic.register_invitation(db, pairing_id)
         return IssuedPairing(
             pairing={
                 "pairing_id": pairing_id,
@@ -226,14 +241,20 @@ class PairingStore:
             self.access._create_device(
                 db, NamedResource(display_name=row["display_name"]), device_id, credential
             )
+            projects = self.automatic.invitation_projects(db, request.pairing_id)
             self.access._replace_grants(
                 db,
                 device_id,
                 GrantRequest(
                     expected_revision=1,
-                    grants=[{"scope_id": row["scope_id"], "permissions": PAIRING_PERMISSIONS}],
+                    grants=[
+                        {"scope_id": scope, "permissions": PAIRING_PERMISSIONS}
+                        for scope in (row["scope_id"], *(projects or ()))
+                    ],
                 ),
             )
+            if projects is not None:
+                self.automatic.enable_device(db, device_id)
             source = self.ingest._create_source(
                 db,
                 SourceRegistration(
@@ -267,7 +288,7 @@ class PairingStore:
             db, device, row["source_id"], row["scope_id"]
         ):
             raise AccessError("pairing_result_unavailable", 409)
-        return {
+        result = {
             "schema_version": 1,
             "kind": "cloud-memory-hub-pairing",
             "origin": self.public_origin,
@@ -276,6 +297,11 @@ class PairingStore:
             "scope_id": row["scope_id"],
             "source_id": row["source_id"],
         }
+        if self.automatic.invitation_projects(db, row["pairing_id"]) is not None:
+            if not self.automatic.enabled_device(db, row["device_id"]):
+                raise AccessError("pairing_result_unavailable", 409)
+            result["automation_mode"] = AUTOMATIC_MODE
+        return result
 
     @staticmethod
     def _row(db, pairing_id):

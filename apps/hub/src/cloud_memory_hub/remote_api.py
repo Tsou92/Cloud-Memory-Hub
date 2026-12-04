@@ -11,6 +11,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from cloud_memory_hub.automatic_memory import AutomaticRoutesRequest, RepositoryRegistration
 from cloud_memory_hub.computer_inventory import ComputerAssignment, ComputerInventory
 from cloud_memory_hub.events import EventEnvelope
 from cloud_memory_hub.governance_execution import ExecuteRequest
@@ -101,15 +102,44 @@ def create_remote_api(
             raise AccessError("pairing_unavailable", 503)
         return pairing_store
 
-    async def create_pairing(request: Request):
+    async def issue_pairing(request: Request, *, automatic):
         require_admin(request)
         pairings = configured_pairings()
-        body = await read_body(request, PairingRequest)
-        issued = await run_in_threadpool(pairings.create, body)
+        body = await read_body(request, NamedResource if automatic else PairingRequest)
+        create = pairings.create_automatic if automatic else pairings.create
+        issued = await run_in_threadpool(create, body)
         return response(
             {**issued.pairing, "invitation_secret": issued.invitation_secret.get_secret_value()},
             201,
         )
+
+    async def create_pairing(request: Request):
+        return await issue_pairing(request, automatic=False)
+
+    async def create_automatic_pairing(request: Request):
+        return await issue_pairing(request, automatic=True)
+
+    async def automatic_projects(request: Request):
+        require_admin(request)
+        automatic = configured_pairings().automatic
+        if request.method in {"GET", "HEAD"}:
+            return response({"repositories": await run_in_threadpool(automatic.list_projects)})
+        body = await read_body(request, RepositoryRegistration)
+        return response(await run_in_threadpool(automatic.register_project, body), 201)
+
+    async def enable_automatic_memory(request: Request):
+        require_admin(request)
+        body = await read_body(request, RevisionRequest)
+        automatic = configured_pairings().automatic
+        return response(
+            await run_in_threadpool(automatic.activate, str(request.path_params["device_id"]), body)
+        )
+
+    async def automatic_routes(request: Request):
+        credential = device_credential(request)
+        body = await read_body(request, AutomaticRoutesRequest)
+        automatic = configured_pairings().automatic
+        return response(await run_in_threadpool(automatic.routes, credential, body.adapter))
 
     async def pairing_status(request: Request):
         require_admin(request)
@@ -277,6 +307,14 @@ def create_remote_api(
     return Starlette(
         routes=[
             Route("/hub/v1/pairings", create_pairing, methods=["POST"]),
+            Route("/hub/v1/automatic/pairings", create_automatic_pairing, methods=["POST"]),
+            Route("/hub/v1/automatic/projects", automatic_projects, methods=["GET", "POST"]),
+            Route("/hub/v1/automatic/routes", automatic_routes, methods=["POST"]),
+            Route(
+                "/hub/v1/devices/{device_id:uuid}/automatic",
+                enable_automatic_memory,
+                methods=["POST"],
+            ),
             Route("/hub/v1/pairings/claim", claim_pairing, methods=["POST"]),
             Route("/hub/v1/pairings/{pairing_id:uuid}", pairing_status, methods=["GET"]),
             Route("/hub/v1/pairings/{pairing_id:uuid}/revoke", revoke_pairing, methods=["POST"]),
