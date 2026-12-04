@@ -309,6 +309,11 @@
       "path": "patches/0061-history-import-codex-hint.patch",
       "scope": "history_import_card_names_the_codex_source_alongside_claude_code",
       "digest": "sha256:250824e24b77c4cc89c55ee8fe8964d1d2285659644064850b757619593ece0d"
+    },
+    {
+      "path": "patches/0062-soak-test-pool-accounting.patch",
+      "scope": "verify_soak_read_and_write_checkouts_on_the_test_database",
+      "digest": "sha256:fd665d6765cb0eececa9ec8c043812ad1a8d0b4f87685c7044f75b95a89e8dfb"
     }
   ]
 }

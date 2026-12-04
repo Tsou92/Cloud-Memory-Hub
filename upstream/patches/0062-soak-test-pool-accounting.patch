@@ -1,0 +1,53 @@
+--- a/memhub/apps/core/tests/test_soak_probe_effectiveness.py
++++ b/memhub/apps/core/tests/test_soak_probe_effectiveness.py
+@@ -62,16 +62,19 @@
+     path = tmp_path / "one-memory.sqlite3"
+     module._probe_initialize(path)
+
+-    before = module._sample(path)["database"]["writer_checkouts"]
++    database = module.main_database(path)
++    before = database.stats().writer_checkouts
+     written = module._run_in_process_load(path, seconds=0.3, every=0.01, batch=4)
++    checkouts = database.stats().writer_checkouts
+     after = module._sample(path)
+
+     assert written >= 1, "the in-process load must actually write"
+     assert after["queue"]["memory_write_jobs"].get("pending", 0) >= written
+-    assert after["database"]["writer_checkouts"] > before, (
+-        "in-process load must move the sampler's own checkout counter; a load "
++    assert checkouts > before, (
++        "in-process load must move this database's checkout counter; a load "
+         "delegated to another process would leave it unchanged"
+     )
++    assert after["database"]["writer_checkouts"] >= checkouts
+
+
+ def test_probe_refuses_to_overwrite_an_existing_soak_file(tmp_path, capsys) -> None:
+@@ -168,7 +171,10 @@
+     path = tmp_path / "one-memory.sqlite3"
+     module._probe_initialize(path)
+
+-    before = module._sample(path)["database"]["reader_checkouts"]
++    # Process totals can drop when an unrelated pool is retired. Hold and
++    # compare the same database while still requiring the sampler to see it.
++    database = module.main_database(path)
++    before = database.stats().reader_checkouts
+     module._run_in_process_load(
+         path,
+         seconds=0.4,
+@@ -176,12 +182,14 @@
+         batch=4,
+         readers=4,
+     )
++    checkouts = database.stats().reader_checkouts
+     after = module._sample(path)
+
+-    assert after["database"]["reader_checkouts"] > before, (
++    assert checkouts > before, (
+         "concurrent readers must issue reads in this process, or the soak "
+         "cannot observe reader/writer contention"
+     )
++    assert after["database"]["reader_checkouts"] >= checkouts
+
+
+ def test_thread_count_is_retried_before_reporting_unknown(monkeypatch) -> None:
