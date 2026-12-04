@@ -12,6 +12,8 @@
 
 2026-12-05 Windows x64 首装恢复。Windows 11 虚拟机使用实际 Python 3.12.13 复现了旧超时机制退出安装器后仍留有 `pip` 子进程。更新后，两项 Windows 原生回归通过，验证用户私有文件的访问控制，以及安装超时后子进程停止写入和同位置重试。GitHub Windows 发行门禁增加了这两项回归。
 
+同一虚拟机完成了设备配对、Windows 候选包校验，并从安装记录归档了上次中断的目录。虚拟机显示试用许可已过期，随后在依赖安装阶段自动关机。Windows 完整一键首装、接收端首问读回和 Codex 登录后的图形界面仍需目标环境实测。从 `e9fec05` 构建的 macOS arm64 和 Windows x64 本地候选包均完成清单与哈希校验。
+
 2026-12-04 上游并发采样回归（ENG-01）。GitHub 上游测试在对比进程内全部活动数据库的读取计数时失败。本地以其他数据库的池淘汰复现了总计下降、目标数据库实际读数增加。补丁 `0062-soak-test-pool-accounting.patch`改为比较同一目标库的前后计数，并检查采样结果包含这些计数。两项回归保留真实读写负载和原有时限。
 
 2026-12-04 官网 Windows NAS 首装（FR-01、FR-02、FR-03、FR-12、ENG-01）。全新 Windows 11 24H2 x64 虚拟机使用系统 PowerShell 5.1 和 OpenSSH，未安装 Docker 或 Python。旧官网命令让发行脚本的 UTF-8 BOM 进入 PowerShell 解析器。修正解码后，Windows 从正式官网读取命令，对空 Docker NAS 通过预检并取消，NAS 保持无安装目录、无容器。再次执行并确认后，测试 NAS 运行 v0.1.21 且容器达到 `healthy`。将隔离实例切到匹配测试证书的域名后，Windows 验证了 HTTPS 证书，`/healthz` 返回 `ok`，管理页返回 HTTP 200。见 [ADR-0080](adr/0080-clean-first-run.md)。
