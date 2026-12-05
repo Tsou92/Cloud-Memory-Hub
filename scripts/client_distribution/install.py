@@ -202,6 +202,10 @@ def default_install_root() -> Path:
 
 
 def main() -> int:
+    # Windows may redirect the installer to a pipe with a legacy code page.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="Cloud Memory Hub 客户端安装器")
     parser.add_argument("--target", type=Path, help="新的安装目录；不会覆盖已有版本")
     parser.add_argument("--verify-only", action="store_true", help="仅校验安装包，不安装")

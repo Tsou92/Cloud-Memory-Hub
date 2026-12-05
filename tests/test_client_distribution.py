@@ -1,5 +1,6 @@
 """ADR-0060 / FR-06: relocatable release input, tamper rejection and safe installation."""
 
+import io
 import json
 import subprocess
 import tempfile
@@ -48,6 +49,29 @@ class DistributionTests(unittest.TestCase):
         moved = self.root / "a directory with spaces"
         self.package.rename(moved)
         self.assertEqual(installer.verify(moved), self.manifest)
+
+    def test_completed_installation_reports_success_through_a_legacy_pipe(self):
+        target = self.root / "安装目录"
+        commands = target / "venv/Scripts"
+        with (
+            io.TextIOWrapper(io.BytesIO(), encoding="cp1252") as stdout,
+            io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="backslashreplace") as stderr,
+            patch.object(installer.sys, "stdout", stdout),
+            patch.object(installer.sys, "stderr", stderr),
+            patch.object(installer.sys, "argv", ["install.py", "--target", str(target)]),
+            patch.object(installer, "__file__", str(self.package / "install.py")),
+            patch.object(installer.os, "umask"),
+            patch.object(installer, "install", return_value=commands) as install,
+        ):
+            result = installer.main()
+            stdout.flush()
+            stderr.flush()
+            message = stdout.buffer.getvalue().decode("utf-8")
+            error = stderr.buffer.getvalue().decode("utf-8")
+        install.assert_called_once_with(self.package, target, self.manifest)
+        self.assertEqual(result, 0, error)
+        self.assertIn(f"客户端已安装：{commands}", message)
+        self.assertEqual(error, "")
 
     def test_tamper_missing_file_and_unlisted_file_fail_before_install(self):
         for change in ("tamper", "remove", "extra"):
