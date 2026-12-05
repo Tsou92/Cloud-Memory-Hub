@@ -48,10 +48,13 @@ def start_delivery_task(config_file):
     try:
         settings = AgentSettings.from_file(config_file)
         service = settings.open()
-        connector = checked_path(Path(sys.executable).with_name("cloud-memory-connector.exe"))
-        if not connector.is_file():
+        runner = checked_path(Path(sys.executable).with_name("pythonw.exe"))
+        if not runner.is_file():
             return "unavailable"
         args = [
+            "-I",
+            "-m",
+            "cloud_memory_hub.connector",
             "watch",
             "--connection-file",
             str(settings.connection_file),
@@ -63,7 +66,7 @@ def start_delivery_task(config_file):
         env = {key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"}
         env.update(
             CMH_DELIVERY_TASK="CloudMemoryHub-" + service.connection.device_id,
-            CMH_DELIVERY_PROGRAM=str(connector),
+            CMH_DELIVERY_PROGRAM=str(runner),
             CMH_DELIVERY_ARGUMENTS=subprocess.list2cmdline(args),
         )
         result = subprocess.run(
@@ -78,7 +81,7 @@ def start_delivery_task(config_file):
             stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,
-            timeout=45,
+            timeout=60,
         )
         return "waiting" if result.returncode == 0 else "unavailable"
     except (

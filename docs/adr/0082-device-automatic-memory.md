@@ -31,7 +31,7 @@ Windows 冷安装的依赖解包和校验使用独立的等待时限。安装器
 
 Windows 上的 Codex 用户级钩子使用 `commandWindows` 在宿主的 PowerShell 中直接启动客户端。55 秒执行上限覆盖较慢环境的进程启动，网络读写仍用单轮 3 秒预算。重新启用时只补齐产品安装记录所管理的旧配置。见 [Codex 配置参考](https://learn.chatgpt.com/docs/config-file/config-reference)。
 
-Windows 的补传任务以当前登录用户运行。注册和启动给 PowerShell 加载计划任务模块预留最多 45 秒，接入向导给自动化配置预留 90 秒。补传状态由持久接纳回执确认。
+Windows 的补传任务以当前登录用户运行，使用客户端运行环境的 `pythonw.exe` 启动，桌面无需保持控制台。注册和启动给 PowerShell 加载计划任务模块预留最多 60 秒，接入向导给自动化配置预留 120 秒。补传状态由持久接纳回执确认。
 
 ### WorkBuddy 用户级插件
 

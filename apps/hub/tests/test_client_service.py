@@ -329,17 +329,18 @@ def test_unsupported_platform_and_start_before_install(binding, launchd, monkeyp
         invoke("status", binding)
 
 
-def test_windows_delivery_waits_for_scheduler_initialization(binding, tmp_path, monkeypatch):
-    connector = tmp_path / "cloud-memory-connector.exe"
-    connector.touch()
+def test_windows_delivery_uses_the_console_free_client_runtime(binding, tmp_path, monkeypatch):
+    runner = tmp_path / "pythonw.exe"
+    runner.touch()
     monkeypatch.setattr(
         windows_delivery, "sys", SimpleNamespace(executable=str(tmp_path / "python.exe"))
     )
 
     def run_shell(arguments, *, env, timeout, **kwargs):
         assert arguments[0] == "powershell.exe"
-        assert env["CMH_DELIVERY_PROGRAM"] == str(connector)
-        assert timeout == 45
+        assert env["CMH_DELIVERY_PROGRAM"] == str(runner)
+        assert env["CMH_DELIVERY_ARGUMENTS"].startswith("-I -m cloud_memory_hub.connector watch ")
+        assert timeout == 60
         return subprocess.CompletedProcess(arguments, 0)
 
     monkeypatch.setattr(windows_delivery.subprocess, "run", run_shell)

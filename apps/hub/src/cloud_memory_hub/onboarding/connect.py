@@ -1875,7 +1875,7 @@ def configure_automation(
                 }
             ),
             capture_output=True,
-            timeout=90 if sys.platform == "win32" else 60,
+            timeout=120 if sys.platform == "win32" else 60,
             check=False,
         )
         response = (
