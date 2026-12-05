@@ -1857,7 +1857,7 @@ def configure_automation(
             cwd=project,
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            timeout=10,
+            timeout=30 if sys.platform == "win32" else 10,
             check=False,
         )
         if probe.returncode:

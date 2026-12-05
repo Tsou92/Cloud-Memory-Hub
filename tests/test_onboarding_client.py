@@ -359,6 +359,25 @@ while True:
         locate_host.assert_not_called()
         self.assertEqual(reply["status"], "unsupported_agent")
 
+    def test_windows_automation_probe_allows_cold_client_start(self):
+        setup = self.home / "cloud-memory-setup.exe"
+        reply = client.subprocess.CompletedProcess(
+            [],
+            0,
+            stdout=b'{"status":"configured","mode":"device","background_delivery":"waiting"}',
+        )
+        with (
+            patch.object(client.sys, "platform", "win32"),
+            patch.object(client, "installed_automation_setup", return_value=setup),
+            patch.object(client.subprocess, "run", return_value=reply) as launch,
+        ):
+            result = client.configure_automation(
+                "codex", self.home, {}, {**BUNDLE, "automation_mode": "device"}, "fixture", None, {}
+            )
+        self.assertEqual(result["status"], "configured")
+        self.assertEqual(launch.call_args_list[0].args[0], [str(setup), "automation", "--help"])
+        self.assertEqual(launch.call_args_list[0].kwargs["timeout"], 30)
+
     def test_home_cannot_become_an_automation_workspace(self):
         with patch.object(client, "installed_automation_setup") as runtime:
             result = client.connect(
