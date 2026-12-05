@@ -77,6 +77,17 @@ class AutomaticStatusReport(AutomaticRoutesRequest):
         return canonical_uuid(value) if value is not None else None
 
 
+class AutomaticDeliveryReport(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, hide_input_in_errors=True)
+    queued: int = Field(ge=0, le=2**31 - 1)
+    receipt_event_ids: list[str] = Field(max_length=32)
+
+    @field_validator("receipt_event_ids")
+    @classmethod
+    def event_identities(cls, values):
+        return [canonical_uuid(value) for value in values]
+
+
 def _initialize(db, *, include_invitations=True):
     for statement in _SCHEMA if include_invitations else _SCHEMA[:-1]:
         db.execute(statement)
@@ -284,6 +295,30 @@ class AutomaticMemoryStore:
                     report.recall,
                     now if receipt else None,
                     installed,
+                ),
+            )
+        return {"status": "recorded"}
+
+    def report_delivery(self, credential, report):
+        with self.ingest._database(writing=True) as db:
+            device = self._device(db, credential)
+            now = _now()
+            db.execute(
+                """UPDATE cmh_auto_status AS activity
+                SET reported_at=?, queued=?, last_receipt_at=CASE WHEN EXISTS (
+                    SELECT 1 FROM cmh_event_receipts e JOIN cmh_sources s ON s.source_id=e.source_id
+                    WHERE e.device_id=activity.device_id AND s.device_id=e.device_id
+                    AND s.adapter_id=? || activity.adapter
+                    AND e.event_id IN (SELECT value FROM json_each(?))
+                ) THEN ? ELSE last_receipt_at END
+                WHERE device_id=?""",
+                (
+                    now,
+                    report.queued,
+                    AUTOMATIC_SOURCE_PREFIX,
+                    json.dumps(report.receipt_event_ids),
+                    now,
+                    device["device_id"],
                 ),
             )
         return {"status": "recorded"}

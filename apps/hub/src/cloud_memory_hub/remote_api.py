@@ -12,6 +12,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from cloud_memory_hub.automatic_memory import (
+    AutomaticDeliveryReport,
     AutomaticRoutesRequest,
     AutomaticStatusReport,
     RepositoryRegistration,
@@ -154,6 +155,12 @@ def create_remote_api(
         body = await read_body(request, AutomaticStatusReport)
         return response(await run_in_threadpool(automatic.report, credential, body))
 
+    async def automatic_delivery_status(request: Request):
+        credential = device_credential(request)
+        body = await read_body(request, AutomaticDeliveryReport)
+        automatic = configured_pairings().automatic
+        return response(await run_in_threadpool(automatic.report_delivery, credential, body))
+
     async def pairing_status(request: Request):
         require_admin(request)
         return response(
@@ -232,6 +239,7 @@ def create_remote_api(
                     "event_upload",
                     "source_preflight",
                     "scoped_reads",
+                    *(["automatic_delivery_status"] if pairing_store is not None else []),
                 ],
             }
         )
@@ -324,6 +332,7 @@ def create_remote_api(
             Route("/hub/v1/automatic/projects", automatic_projects, methods=["GET", "POST"]),
             Route("/hub/v1/automatic/routes", automatic_routes, methods=["POST"]),
             Route("/hub/v1/automatic/status", automatic_status, methods=["GET", "POST"]),
+            Route("/hub/v1/automatic/delivery-status", automatic_delivery_status, methods=["POST"]),
             Route(
                 "/hub/v1/devices/{device_id:uuid}/automatic",
                 enable_automatic_memory,

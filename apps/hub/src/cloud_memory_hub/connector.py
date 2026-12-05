@@ -162,13 +162,13 @@ def main() -> int:
                 raise
             result = outbox.enqueue(raw)
         elif args.command == "send":
-            accepted = asyncio.run(send_pending(connection, outbox))
+            accepted = asyncio.run(send_pending(connection, outbox, report_automatic_status=True))
             result = {"accepted": accepted, "queued": outbox.status()["queued"]}
         elif args.command == "watch":
 
             async def attempt():
                 current, queue = open_outbox(args)
-                return await send_pending(current, queue)
+                return await send_pending(current, queue, report_automatic_status=True)
 
             asyncio.run(watch_delivery(attempt, lambda state: print(json.dumps(state), flush=True)))
             return 0

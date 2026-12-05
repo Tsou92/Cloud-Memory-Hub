@@ -48,7 +48,7 @@ export function AutomaticMemoryPanel({
                             </Badge>
                           </div>
                           <span className="cmh-muted">
-                            待传 {agent.queued} 条 ·{" "}
+                            上报待传 {agent.queued} 条 ·{" "}
                             {agent.last_recall && Object.hasOwn(recallText, agent.last_recall)
                               ? recallText[agent.last_recall]
                               : "尚未召回"}{" "}·{" "}

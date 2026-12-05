@@ -315,7 +315,25 @@ async def _deliver_event(client, connection, outbox, item, event, *, allow_sourc
     return "accepted"
 
 
-async def send_pending(connection: RemoteConnection, outbox: LocalOutbox, *, transport=None) -> int:
+async def _report_automatic_delivery(client, connection, outbox, receipt_event_ids):
+    try:
+        payload = json.dumps(
+            {"queued": outbox.status()["queued"], "receipt_event_ids": receipt_event_ids}
+        )
+        async with asyncio.timeout(0.4):
+            await _request(client, connection, "/hub/v1/automatic/delivery-status", payload=payload)
+    except (TimeoutError, TransportError, OutboxError):
+        # The durable receipts were already applied locally before reporting.
+        return
+
+
+async def send_pending(
+    connection: RemoteConnection,
+    outbox: LocalOutbox,
+    *,
+    transport=None,
+    report_automatic_status: bool = False,
+) -> int:
     """One bounded batch. Only matching durable receipts acknowledge local records."""
     if (connection.instance_id, connection.device_id) != (outbox.instance_id, outbox.device_id):
         raise TransportError("connection_binding_mismatch")
@@ -329,7 +347,8 @@ async def send_pending(connection: RemoteConnection, outbox: LocalOutbox, *, tra
             )
         )
     )
-    sent = 0
+    accepted = []
+    rejected = False
     blocked = set()
     multiple_scopes = outbox.uses_automatic_bindings()
     async with create_async_client(
@@ -364,16 +383,25 @@ async def send_pending(connection: RemoteConnection, outbox: LocalOutbox, *, tra
                     client, connection, outbox, item, event, allow_source_denial=multiple_scopes
                 )
                 if status == "accepted":
-                    sent += 1
+                    accepted.append(item.event_id)
                 elif status == "denied":
                     blocked.add(event.source_id)
-            if len(blocked) == blocked_before or sent >= 32:
+                elif status == "rejected":
+                    rejected = True
+            if len(blocked) == blocked_before or len(accepted) >= 32:
                 break
             # Keep pending revoked-source events for inspection or a later re-grant.
-            pending = outbox.pending(limit=32 - sent, excluded_sources=blocked)
-    if blocked and not sent:
+            pending = outbox.pending(limit=32 - len(accepted), excluded_sources=blocked)
+        if (
+            report_automatic_status
+            and multiple_scopes
+            and (accepted or rejected)
+            and "automatic_delivery_status" in features
+        ):
+            await _report_automatic_delivery(client, connection, outbox, accepted)
+    if blocked and not accepted:
         raise TransportError("source_permission_required", retryable=True)
-    return sent
+    return len(accepted)
 
 
 async def _read_remote_verified(

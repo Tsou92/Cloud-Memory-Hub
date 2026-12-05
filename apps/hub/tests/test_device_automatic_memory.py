@@ -291,3 +291,92 @@ def test_all_sessions_capture_and_recall_across_agents_on_two_device_credentials
             assert personal_marker not in json.dumps(dashboard)
 
     asyncio.run(scenario())
+
+
+def test_background_delivery_updates_receipts_and_queue_without_a_new_hook(live_hub, tmp_path):
+    config, app, uploaded = live_hub
+    base = tmp_path.resolve()
+    home = base / "fixture-home"
+    home.mkdir()
+    cli = Path(sys.executable).absolute().with_name("cloud-memory-agent")
+    marker = "CMH_BACKGROUND_" + secrets.token_hex(9)
+
+    async def scenario():
+        admin = {"Authorization": "Bearer " + config.admin_token}
+        async with httpx.AsyncClient(base_url=config.public_origin, trust_env=False) as client:
+            binding, _ = await enroll(
+                client, admin, "Synthetic background delivery", base / "client"
+            )
+            for agent in ("codex", "claude"):
+                result = await install_device_automation(
+                    binding, agent=agent, home=home, executable=cli, background=False
+                )
+                assert result["status"] == "configured"
+
+            async def activity():
+                response = await client.get("/hub/v1/automatic/status", headers=admin)
+                response.raise_for_status()
+                return {
+                    entry["adapter"]: entry for entry in response.json()["devices"][0]["agents"]
+                }
+
+            app.core.state.transport_test_offline = True
+            try:
+                for role in ("user", "assistant"):
+                    invoke(
+                        "codex",
+                        binding,
+                        base,
+                        cwd=None,
+                        session="background-delivery",
+                        turn="first",
+                        role=role,
+                        text=f"Synthetic {role} {marker}",
+                    )
+                assert not uploaded
+                assert (await disable_device_automation(binding, agent="codex", home=home))[
+                    "status"
+                ] == "disabled"
+                before = (await activity())["codex"]
+                assert before["queued"] == 2 and before["last_receipt_at"] is None
+                assert before["last_hook_at"] and before["installed"] is False
+            finally:
+                app.core.state.transport_test_offline = False
+
+            settings = AgentSettings.from_file(binding)
+            with subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "cloud_memory_hub.connector",
+                    "watch",
+                    "--connection-file",
+                    str(settings.connection_file),
+                    "--state-dir",
+                    str(settings.state_dir),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ) as watcher:
+                try:
+                    for _ in range(100):
+                        status = await activity()
+                        if status["codex"]["last_receipt_at"] is not None:
+                            break
+                        assert watcher.poll() is None
+                        await asyncio.sleep(0.1)
+                    else:
+                        pytest.fail("background delivery did not update automatic diagnostics")
+                    assert len(uploaded) == 2 and settings.open().outbox.status()["queued"] == 0
+                    assert status["codex"]["queued"] == status["claude-code"]["queued"] == 0
+                    assert status["claude-code"]["last_receipt_at"] is None
+                    assert status["codex"]["last_hook_at"] == before["last_hook_at"]
+                    assert status["codex"]["last_recall"] == before["last_recall"]
+                    assert status["codex"]["installed"] is False
+                    assert marker not in json.dumps(status)
+                finally:
+                    if watcher.poll() is None:
+                        watcher.terminate()
+
+    asyncio.run(scenario())
