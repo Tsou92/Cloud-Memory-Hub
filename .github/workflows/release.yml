@@ -206,7 +206,7 @@ jobs:
         with:
           name: release-windows
           path: ${{ runner.temp }}/windows-artifact
-      - name: Verify and install the exact Windows bundle
+      - name: Install the verified Windows bundle through device onboarding
         shell: pwsh
         run: |
           $root = $env:RUNNER_TEMP
@@ -214,7 +214,41 @@ jobs:
           Remove-Item -LiteralPath "$root/windows-artifact/windows_client-receipt.json"
           python -m scripts.release_artifacts windows-client --tag $tag --commit $env:SOURCE_COMMIT --directory "$root/windows-artifact" --unpack-to "$root/windows-final"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -I "$root/windows-final/cloud-memory-hub-client-$tag-windows-amd64/install.py" --target "$root/windows-client-installed"
+          if ($tag -match 'rc[0-9]+$') {
+            python -I "$root/windows-final/cloud-memory-hub-client-$tag-windows-amd64/install.py" --target "$root/windows-client-installed"
+            exit $LASTEXITCODE
+          }
+          @'
+          import hashlib
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          workspace = Path(os.environ["GITHUB_WORKSPACE"])
+          sys.path.insert(0, str(workspace / "apps/hub/src"))
+          from cloud_memory_hub.onboarding import connect
+
+          root = Path(os.environ["RUNNER_TEMP"])
+          assets = root / "windows-artifact"
+          tag = os.environ["RELEASE_TAG"]
+          receipt = json.loads((assets / "windows_client-receipt.json").read_bytes())
+          metadata = json.dumps(
+              {"schema_version": 1, "tag": tag, "windows_client": receipt}
+          ).encode("utf-8")
+          (assets / "release.json").write_bytes(metadata)
+          (assets / "SHA256SUMS").write_text(
+              f"{hashlib.sha256(metadata).hexdigest()}  release.json\n", encoding="ascii"
+          )
+          home = root / "windows-onboarding-home"
+          home.mkdir()
+          connect.CLIENT_RELEASE_TAG = tag
+          setup = connect.prepare_automation_setup(
+              home, connect.agent_environment(home), release_assets=assets
+          )
+          if setup is None or connect.installed_automation_setup(home) != setup:
+              raise SystemExit("Verified bundle did not install a reusable Windows automation client")
+          '@ | python -I -
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
   assemble:
