@@ -225,7 +225,7 @@ async def import_bundle(bundle, *, client_root=None, transport=None):
             device_id=bundle.device_id,
             privacy=CredentialFilter((connection.credential.get_secret_value(),)),
         )
-        with (stage / "state" / "outbox.sqlite3").open("rb") as stream:
+        with (stage / "state" / "outbox.sqlite3").open("r+b") as stream:
             os.fsync(stream.fileno())
         _sync_directory(stage / "state")
         _sync_directory(stage)

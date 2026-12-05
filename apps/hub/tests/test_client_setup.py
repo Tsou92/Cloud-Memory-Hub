@@ -5,6 +5,8 @@ import json
 import os
 import runpy
 import shlex
+import sqlite3
+import stat
 import subprocess
 import sys
 import tomllib
@@ -125,6 +127,30 @@ def test_import_checks_remote_and_tightens_download_and_configs(tmp_path):
     assert raw["credential"] not in config.read_text()
     assert str(config.parent) not in path.read_text()
     assert not list(config.parent.parent.glob(".pairing-*"))
+
+
+def test_import_flushes_the_new_queue_and_closes_its_connections(tmp_path, monkeypatch):
+    open_database, flush = sqlite3.connect, os.fsync
+    connections = []
+
+    def track_database(*args, **kwargs):
+        connection = open_database(*args, **kwargs)
+        connections.append(connection)
+        return connection
+
+    def flush_writable_file(descriptor):
+        if stat.S_ISREG(os.fstat(descriptor).st_mode):
+            os.write(descriptor, b"")
+        flush(descriptor)
+
+    monkeypatch.setattr(sqlite3, "connect", track_database)
+    monkeypatch.setattr(os, "fsync", flush_writable_file)
+    _, _, config = install(tmp_path)
+    assert config.is_file()
+    assert connections
+    for connection in connections:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            connection.execute("SELECT 1")
 
 
 def test_repeat_import_keeps_pending_event_and_original_binding(tmp_path):

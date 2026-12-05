@@ -125,7 +125,7 @@ class LocalOutbox:
                 path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 _private(path.parent, directory=True)
             _create_private_file(path)
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 db.executescript("""
                     BEGIN IMMEDIATE;
                     CREATE TABLE binding (
@@ -216,7 +216,7 @@ class LocalOutbox:
             if target.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                 raise OutboxError("outbox_backup_invalid")
         _private(backup)
-        with backup.open("rb") as stream:
+        with backup.open("r+b") as stream:
             os.fsync(stream.fileno())
         if os.name != "nt":
             descriptor = os.open(backup.parent, os.O_RDONLY)
