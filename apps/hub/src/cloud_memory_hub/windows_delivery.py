@@ -78,7 +78,7 @@ def start_delivery_task(config_file):
             stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,
-            timeout=20,
+            timeout=45,
         )
         return "waiting" if result.returncode == 0 else "unavailable"
     except (

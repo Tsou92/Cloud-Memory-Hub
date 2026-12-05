@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import pytest
 from cloud_memory_hub import client_service as service
+from cloud_memory_hub import windows_delivery
 from cloud_memory_hub.agent_config import AgentSettings
 from test_agent_mcp import config_file
 from test_transport import connection_data
@@ -326,6 +327,23 @@ def test_unsupported_platform_and_start_before_install(binding, launchd, monkeyp
     monkeypatch.setattr(service.sys, "platform", "linux")
     with pytest.raises(service.ClientServiceError, match="^service_platform_unsupported$"):
         invoke("status", binding)
+
+
+def test_windows_delivery_waits_for_scheduler_initialization(binding, tmp_path, monkeypatch):
+    connector = tmp_path / "cloud-memory-connector.exe"
+    connector.touch()
+    monkeypatch.setattr(
+        windows_delivery, "sys", SimpleNamespace(executable=str(tmp_path / "python.exe"))
+    )
+
+    def run_shell(arguments, *, env, timeout, **kwargs):
+        assert arguments[0] == "powershell.exe"
+        assert env["CMH_DELIVERY_PROGRAM"] == str(connector)
+        assert timeout == 45
+        return subprocess.CompletedProcess(arguments, 0)
+
+    monkeypatch.setattr(windows_delivery.subprocess, "run", run_shell)
+    assert windows_delivery.start_delivery_task(binding.config) == "waiting"
 
 
 @pytest.mark.skipif(
