@@ -272,6 +272,9 @@ _PRIOR_HERMES_PLUGIN = (
 )
 _WINDOWS_HOOK_MARKER = "# Cloud Memory Hub user hook\r\n"
 _POWERSHELL_HOOK = "powershell.exe -NoProfile -NonInteractive -EncodedCommand "
+_WINDOWS_UTF8_ENV = "$env:PYTHONUTF8 = '1'; $env:PYTHONIOENCODING = 'utf-8'; "
+_DEFAULT_HOOK_TIMEOUT = 12
+_WINDOWS_CODEX_HOOK_TIMEOUT = 55
 
 
 def _managed_hook_command(value):
@@ -357,11 +360,14 @@ def _merge_antigravity_hooks(raw, command):
     return json_bytes(document) if changed else raw
 
 
-def _merge_automation_hooks(raw, command):
+def _merge_automation_hooks(raw, command, *, windows_command=None, upgrade_owned_windows=False):
     document = json_config(raw)
     hooks = document.setdefault("hooks", {})
     if type(hooks) is not dict:
         raise ClientSetupError("automation_configuration_conflict")
+    handler = {"type": "command", "command": command, "timeout": _DEFAULT_HOOK_TIMEOUT}
+    if windows_command is not None:
+        handler.update(commandWindows=windows_command, timeout=_WINDOWS_CODEX_HOOK_TIMEOUT)
     changed = False
     for event in ("UserPromptSubmit", "Stop"):
         entries = hooks.setdefault(event, [])
@@ -375,12 +381,17 @@ def _merge_automation_hooks(raw, command):
                 value = hook.get("command") if isinstance(hook, dict) else None
                 if value == command and hook.get("type") == "command":
                     matching += 1
+                    if upgrade_owned_windows and "commandWindows" not in hook:
+                        hook["commandWindows"] = windows_command
+                        if hook.get("timeout") == _DEFAULT_HOOK_TIMEOUT:
+                            hook["timeout"] = _WINDOWS_CODEX_HOOK_TIMEOUT
+                        changed = True
                 elif _managed_hook_command(value):
                     raise ClientSetupError("automation_configuration_conflict")
         if matching > 1:
             raise ClientSetupError("automation_configuration_conflict")
         if not matching:
-            entries.append({"hooks": [{"type": "command", "command": command, "timeout": 12}]})
+            entries.append({"hooks": [handler.copy()]})
             changed = True
     return json_bytes(document) if changed else raw
 
@@ -523,16 +534,22 @@ def _device_command(config_file, agent, executable):
     return [str(command), "--config-file", str(config_file), f"{agent}-hook", "--device"]
 
 
+def _powershell_agent_invocation(argv):
+    command = " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)
+    return f"& {command}; exit $LASTEXITCODE"
+
+
 def _hook_invocation(argv):
     if os.name != "nt":
         return shlex.join(argv)
-    command = " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)
     script = (
         _WINDOWS_HOOK_MARKER
         + "$utf8 = [System.Text.UTF8Encoding]::new($false); "
         + "[Console]::InputEncoding = $utf8; [Console]::OutputEncoding = $utf8; "
-        + "$OutputEncoding = $utf8; $env:PYTHONUTF8 = '1'; $env:PYTHONIOENCODING = 'utf-8'; "
-        + f"[Console]::In.ReadToEnd() | & {command}; exit $LASTEXITCODE"
+        + "$OutputEncoding = $utf8; "
+        + _WINDOWS_UTF8_ENV
+        + "[Console]::In.ReadToEnd() | "
+        + _powershell_agent_invocation(argv)
     )
     return _POWERSHELL_HOOK + base64.b64encode(script.encode("utf-16-le")).decode()
 
@@ -566,7 +583,15 @@ def _replace_device_hook(raw, agent, argv, previous):
         return _opencode_plugin(current, None, argv)
     if agent in {"dsh", "hermes"}:
         return _device_binding_registry(current, argv)
-    return _merge_automation_hooks(current, _hook_invocation(argv))
+    invocation = _hook_invocation(argv)
+    if os.name == "nt" and agent == "codex":
+        return _merge_automation_hooks(
+            current,
+            invocation,
+            windows_command=_WINDOWS_UTF8_ENV + _powershell_agent_invocation(argv),
+            upgrade_owned_windows=previous == argv,
+        )
+    return _merge_automation_hooks(current, invocation)
 
 
 async def install_device_automation(

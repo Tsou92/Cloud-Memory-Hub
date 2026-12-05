@@ -29,6 +29,8 @@ Windows 冷安装的依赖解包和校验使用独立的等待时限。安装器
 
 首次配对先关闭队列初始化使用的 SQLite 连接，再同步新数据库并发布临时目录。同步使用可写文件句柄，以兼容 Windows。旧客户端队列的迁移备份采用同样的同步方式。
 
+Windows 上的 Codex 用户级钩子使用 `commandWindows` 在宿主的 PowerShell 中直接启动客户端。55 秒执行上限覆盖较慢环境的进程启动，网络读写仍用单轮 3 秒预算。重新启用时只补齐产品安装记录所管理的旧配置。见 [Codex 配置参考](https://learn.chatgpt.com/docs/config-file/config-reference)。
+
 ### WorkBuddy 用户级插件
 
 WorkBuddy 沿用固定上游 `codebuddy-plugin.ts` 的市场清单与钩子路径。桌面包内置的插件安装器负责注册并启用本地插件。适配器使用 `UserPromptSubmit` 和 `Stop`，两端用宿主的 `session_id` 与 `generation_id` 关联同一轮。只处理直接提问和最终可见回复，内部续跑和截断恢复交由宿主。转发复用 Hub 现有设备级路由、凭证过滤和持久队列。MCP 与 Skill 沿用已有配置入口，现有项目数据无需迁移。

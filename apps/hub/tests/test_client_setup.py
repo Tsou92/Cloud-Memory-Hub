@@ -17,6 +17,7 @@ from uuid import uuid4
 import httpx
 import pytest
 import test_transport
+from cloud_memory_hub import client_setup
 from cloud_memory_hub.agent_config import AgentSettings
 from cloud_memory_hub.client_setup import (
     ClientSetupError,
@@ -151,6 +152,42 @@ def test_import_flushes_the_new_queue_and_closes_its_connections(tmp_path, monke
     for connection in connections:
         with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
             connection.execute("SELECT 1")
+
+
+def test_windows_codex_reuses_the_host_shell_and_updates_owned_hooks(monkeypatch):
+    monkeypatch.setattr(client_setup, "os", SimpleNamespace(name="nt"))
+    argv = [
+        r"C:\个人资料\O'Neil\cloud-memory-agent.exe",
+        "--config-file",
+        r"C:\个人资料\agent.json",
+        "codex-hook",
+        "--device",
+    ]
+    fallback = client_setup._hook_invocation(argv)
+    fresh = json.loads(client_setup._replace_device_hook(None, "codex", argv, None))["hooks"]
+    for event in ("UserPromptSubmit", "Stop"):
+        handler = fresh[event][0]["hooks"][0]
+        assert handler["command"] == fallback
+        assert handler["timeout"] == 55
+        assert r"& 'C:\个人资料\O''Neil\cloud-memory-agent.exe'" in handler["commandWindows"]
+        assert "ReadToEnd" not in handler["commandWindows"]
+
+    other = {"type": "command", "command": "echo independent", "timeout": 9}
+    old = {"type": "command", "command": fallback, "timeout": 12}
+    custom = {**old, "commandWindows": "echo custom", "timeout": 17}
+    original = json.dumps(
+        {"hooks": {"UserPromptSubmit": [{"hooks": [old, other]}], "Stop": [{"hooks": [custom]}]}}
+    ).encode()
+    assert client_setup._replace_device_hook(original, "codex", argv, None) == original
+
+    upgraded = client_setup._replace_device_hook(original, "codex", argv, argv)
+    handlers = json.loads(upgraded)["hooks"]
+    assert handlers["UserPromptSubmit"][0]["hooks"] == [
+        fresh["UserPromptSubmit"][0]["hooks"][0],
+        other,
+    ]
+    assert handlers["Stop"][0]["hooks"] == [custom]
+    assert client_setup._replace_device_hook(upgraded, "codex", argv, argv) == upgraded
 
 
 def test_repeat_import_keeps_pending_event_and_original_binding(tmp_path):

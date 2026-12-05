@@ -20,6 +20,8 @@
 
 新建的 Windows Server 2025 x64 虚拟机通过首次启动检查，未预装 Docker 或 Python。官方运行时下载完成，`b9442cf` 候选包通过校验。Apple Silicon 上的 x64 模拟器运行标准依赖安装时达到 20 分钟上限。Windows 稳定版发行门禁改为运行设备接入所用的安装器和相同的超时机制，并检查安装再次可被接入流程识别。
 
+同一虚拟机用单独校验的依赖准备 `831897e` 候选包。四个客户端入口均可启动，原生 SQLite 验证了首次建队列、立即重命名和旧队列备份升级。Windows 上完成真实 Hub 配对，Codex 桌面包内置 App Server 识别并信任了用户级钩子。带回环代理的客户端直接调用从 Hub 读回 Mac 写入的合成值。App Server 的原始钩子在模拟环境中触发了执行超时，完整会话读回仍在验收中。
+
 2026-12-04 上游并发采样回归（ENG-01）。GitHub 上游测试在对比进程内全部活动数据库的读取计数时失败。本地以其他数据库的池淘汰复现了总计下降、目标数据库实际读数增加。补丁 `0062-soak-test-pool-accounting.patch`改为比较同一目标库的前后计数，并检查采样结果包含这些计数。两项回归保留真实读写负载和原有时限。
 
 2026-12-04 官网 Windows NAS 首装（FR-01、FR-02、FR-03、FR-12、ENG-01）。全新 Windows 11 24H2 x64 虚拟机使用系统 PowerShell 5.1 和 OpenSSH，未安装 Docker 或 Python。旧官网命令让发行脚本的 UTF-8 BOM 进入 PowerShell 解析器。修正解码后，Windows 从正式官网读取命令，对空 Docker NAS 通过预检并取消，NAS 保持无安装目录、无容器。再次执行并确认后，测试 NAS 运行 v0.1.21 且容器达到 `healthy`。将隔离实例切到匹配测试证书的域名后，Windows 验证了 HTTPS 证书，`/healthz` 返回 `ok`，管理页返回 HTTP 200。见 [ADR-0080](adr/0080-clean-first-run.md)。
