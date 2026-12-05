@@ -6,6 +6,7 @@ import os
 import runpy
 import shlex
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +29,31 @@ from test_read_transport import json_response
 from test_transport import bind_live, connection_data, queue_for
 
 live_hub = test_transport.live_hub
+
+
+@pytest.mark.parametrize("entrypoint", ["setup_cli", "agent_cli", "connector"])
+def test_client_entrypoint_starts_without_posix_only_modules(entrypoint, tmp_path):
+    script = """\
+import sys
+from importlib import import_module
+
+sys.modules['fcntl'] = None
+sys.modules['pwd'] = None
+entrypoint = sys.argv[1]
+sys.argv = [entrypoint, '--help']
+raise SystemExit(import_module('cloud_memory_hub.' + entrypoint).main())
+"""
+    completed = subprocess.run(
+        [sys.executable, "-I", "-X", "utf8", "-c", script, entrypoint],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        cwd=tmp_path,
+        timeout=15,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "--help" in completed.stdout
 
 
 def pairing(tmp_path, **overrides):

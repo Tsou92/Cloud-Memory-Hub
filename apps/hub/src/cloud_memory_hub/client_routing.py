@@ -12,7 +12,7 @@ from one_memory.http_client import create_async_client
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from cloud_memory_hub.agent_access import AgentAccess, AgentAccessError
-from cloud_memory_hub.automatic_memory import MAX_REPOSITORY_ROUTES, AutomaticAdapter
+from cloud_memory_hub.automatic_contract import MAX_REPOSITORY_ROUTES, AutomaticAdapter
 from cloud_memory_hub.client_files import read_private_client_file
 from cloud_memory_hub.events import canonical_uuid
 from cloud_memory_hub.local_outbox import OutboxError

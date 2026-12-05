@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from cloud_memory_hub.automatic_contract import MAX_REPOSITORY_ROUTES, AutomaticAdapter
 from cloud_memory_hub.events import canonical_uuid
 from cloud_memory_hub.remote_access import AccessError, GrantRequest, _now
 from cloud_memory_hub.remote_ingest import SourceRegistration
@@ -14,10 +15,6 @@ from cloud_memory_hub.remote_ingest import SourceRegistration
 AUTOMATIC_MODE = "device"
 AUTOMATIC_PERMISSIONS = ("events:write", "history:read", "memory:read")
 AUTOMATIC_SOURCE_PREFIX = "cloud-memory-hub.auto."
-MAX_REPOSITORY_ROUTES = 128
-AutomaticAdapter = Literal[
-    "claude-code", "codex", "deepseek-harness", "opencode", "hermes", "workbuddy"
-]
 _ADAPTER_NAMES = {
     "claude-code": "Claude Code",
     "codex": "Codex",
