@@ -59,6 +59,20 @@ raise SystemExit(import_module('cloud_memory_hub.' + entrypoint).main())
     assert "--help" in completed.stdout
 
 
+def test_automation_help_is_utf8_with_a_legacy_pipe(tmp_path):
+    completed = subprocess.run(
+        [sys.executable, "-m", "cloud_memory_hub.setup_cli", "automation", "--help"],
+        env={**os.environ, "PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252"},
+        cwd=tmp_path,
+        capture_output=True,
+        timeout=15,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr.decode("utf-8", errors="replace")
+    assert "复用已有配对" in completed.stdout.decode("utf-8")
+
+
 def pairing(tmp_path, **overrides):
     raw = {
         **connection_data(),

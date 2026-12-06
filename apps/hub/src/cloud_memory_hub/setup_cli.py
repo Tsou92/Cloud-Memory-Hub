@@ -35,6 +35,10 @@ from cloud_memory_hub.transport import TransportError
 
 
 def main():
+    # The connection wizard captures this CLI's help and JSON output in a pipe.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     os.umask(0o077)
     parser = argparse.ArgumentParser(prog="cloud-memory-setup")
     commands = parser.add_subparsers(dest="command", required=True)
