@@ -131,6 +131,8 @@ async def request_routes(connection, adapter, *, transport=None):
 
 async def report_activity(service, adapter, *, action, recall=None, receipt_event_id=None):
     connection = service.connection
+    # Installation runs outside the host's response path.
+    deadline = 3.0 if action in {"installed", "disabled"} else 0.4
     try:
         report = {
             "adapter": adapter,
@@ -140,11 +142,11 @@ async def report_activity(service, adapter, *, action, recall=None, receipt_even
             "receipt_event_id": receipt_event_id,
         }
         async with (
-            asyncio.timeout(0.4),
+            asyncio.timeout(deadline),
             create_async_client(
                 trust_env=connection.trust_proxy_environment,
                 follow_redirects=False,
-                timeout=httpx.Timeout(0.4),
+                timeout=httpx.Timeout(deadline),
                 transport=service.transport,
             ) as client,
         ):

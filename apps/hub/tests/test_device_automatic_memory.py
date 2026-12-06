@@ -15,6 +15,7 @@ import pytest
 import test_agent_access
 import test_transport
 from cloud_memory_hub.agent_config import AgentSettings
+from cloud_memory_hub.client_routing import report_activity
 from cloud_memory_hub.client_setup import (
     PairingBundle,
     disable_device_automation,
@@ -289,6 +290,32 @@ def test_all_sessions_capture_and_recall_across_agents_on_two_device_credentials
             assert activity["codex"]["last_receipt_at"]
             assert activity["claude-code"]["last_recall"] == "retrieved"
             assert personal_marker not in json.dumps(dashboard)
+
+    asyncio.run(scenario())
+
+
+def test_slow_install_and_disable_requests_still_update_device_diagnostics(live_hub, tmp_path):
+    config, _, _ = live_hub
+
+    class SlowStatusRequest(httpx.AsyncHTTPTransport):
+        async def handle_async_request(self, request):
+            await asyncio.sleep(0.65)
+            return await super().handle_async_request(request)
+
+    async def scenario():
+        admin = {"Authorization": "Bearer " + config.admin_token}
+        async with httpx.AsyncClient(base_url=config.public_origin, trust_env=False) as client:
+            agent_file, bundle = await enroll(client, admin, "Synthetic setup", tmp_path / "a")
+            service = AgentSettings.from_file(agent_file).open()
+            for action, expected in (("installed", True), ("disabled", False)):
+                service.transport = SlowStatusRequest()
+                await report_activity(service, "codex", action=action)
+                response = await client.get("/hub/v1/automatic/status", headers=admin)
+                response.raise_for_status()
+                (device,) = response.json()["devices"]
+                assert device["device_id"] == bundle.device_id
+                (activity,) = device["agents"]
+                assert activity["adapter"] == "codex" and activity["installed"] is expected
 
     asyncio.run(scenario())
 
