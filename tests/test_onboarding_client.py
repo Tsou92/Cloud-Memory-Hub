@@ -486,7 +486,7 @@ while True:
         self.assertEqual(result["status"], "configured")
         self.assertEqual(launch.call_args_list[0].args[0], [str(setup), "automation", "--help"])
         self.assertEqual(launch.call_args_list[0].kwargs["timeout"], 30)
-        self.assertEqual(launch.call_args_list[1].kwargs["timeout"], 120)
+        self.assertEqual(launch.call_args_list[1].kwargs["timeout"], 180)
 
     def test_home_cannot_become_an_automation_workspace(self):
         with patch.object(client, "installed_automation_setup") as runtime:

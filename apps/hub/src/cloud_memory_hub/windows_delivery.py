@@ -20,7 +20,14 @@ $existing = Get-ScheduledTask -TaskPath '\' -TaskName $name -ErrorAction Silentl
 if ($existing) {
   $actions = @($existing.Actions)
   $principal = $existing.Principal.UserId
-  if ($principal -ne $account.User.Value -and $principal -ne $account.Name) { exit 3 }
+  if ($principal -ne $account.User.Value -and $principal -ne $account.Name) {
+    # Task Scheduler can return a local account name without its computer name.
+    try {
+      $principalSid = [Security.Principal.NTAccount]::new($principal).Translate(
+        [Security.Principal.SecurityIdentifier]).Value
+    } catch { exit 3 }
+    if ($principalSid -ne $account.User.Value) { exit 3 }
+  }
   if ($actions.Count -ne 1 -or $actions[0].Execute -ne $program -or
       $actions[0].Arguments -cne $arguments) { exit 3 }
 } else {
@@ -69,21 +76,30 @@ def start_delivery_task(config_file):
             CMH_DELIVERY_PROGRAM=str(runner),
             CMH_DELIVERY_ARGUMENTS=subprocess.list2cmdline(args),
         )
-        result = subprocess.run(
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-NonInteractive",
-                "-EncodedCommand",
-                base64.b64encode(_REGISTER.encode("utf-16-le")).decode(),
-            ],
-            env=env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            check=False,
-            timeout=60,
-        )
-        return "waiting" if result.returncode == 0 else "unavailable"
+        command = [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-EncodedCommand",
+            base64.b64encode(_REGISTER.encode("utf-16-le")).decode(),
+        ]
+        # Registration may complete before a slow scheduler accepts the start request.
+        # Reuse the same task and revalidate its owner and action on the second attempt.
+        for _ in range(2):
+            try:
+                result = subprocess.run(
+                    command,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    check=False,
+                    timeout=60,
+                )
+            except subprocess.TimeoutExpired:
+                continue
+            if result.returncode != 1:
+                return "waiting" if result.returncode == 0 else "unavailable"
+        return "unavailable"
     except (
         OSError,
         ValueError,
