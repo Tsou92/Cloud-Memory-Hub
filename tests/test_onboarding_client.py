@@ -151,16 +151,50 @@ class ClientTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows DACL requires a real Windows filesystem")
     def test_windows_bootstrap_runtime_owner_and_interrupted_retry(self):
+        native_probe = self.home / "native_probe.py"
+        native_probe.write_text(
+            "import sys\n"
+            'assert sys.stdin.buffer.read().strip() == b"synthetic-invitation"\n'
+            'print("Native runtime preparation", file=sys.stderr)\n'
+            'print("NATIVE_CONNECTOR_REACHED")\n'
+            "raise SystemExit(int(sys.argv[1]))\n",
+            encoding="ascii",
+        )
         probe = self.home / "runtime.ps1"
         probe.write_text(
-            r"""param([string]$installer, [string]$fixture)
+            r"""param([string]$installer, [string]$fixture, [string]$python, [string]$nativeProbe)
 $ErrorActionPreference = 'Stop'
 $ast = [Management.Automation.Language.Parser]::ParseFile($installer, [ref]$null, [ref]$null)
-$definition = $ast.Find({param($node)
-    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
-        $node.Name -eq 'Get-CmhPrivatePythonDirectory'
-}, $false)
-. ([ScriptBlock]::Create($definition.Extent.Text))
+$definitions = @(
+    'Get-CmhOsArchitecture', 'Get-CmhPrivatePythonDirectory', 'Invoke-CmhConnector'
+)
+foreach ($name in $definitions) {
+    $definition = $ast.Find({param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+    }, $false)
+    . ([ScriptBlock]::Create($definition.Extent.Text))
+}
+$baseArchitecture = $env:PROCESSOR_ARCHITECTURE
+$nativeArchitecture = $env:PROCESSOR_ARCHITEW6432
+try {
+    $env:PROCESSOR_ARCHITEW6432 = $null
+    $env:PROCESSOR_ARCHITECTURE = 'AMD64'
+    if ((Get-CmhOsArchitecture) -ne 'X64') { throw 'wrong_desktop_architecture' }
+    $env:PROCESSOR_ARCHITECTURE = 'x86'
+    $env:PROCESSOR_ARCHITEW6432 = 'ARM64'
+    if ((Get-CmhOsArchitecture) -ne 'Arm64') { throw 'wrong_native_architecture' }
+} finally {
+    $env:PROCESSOR_ARCHITECTURE = $baseArchitecture
+    $env:PROCESSOR_ARCHITEW6432 = $nativeArchitecture
+}
+foreach ($expected in @(0, 7)) {
+    $code = 99
+    $nativeArgs = @('-I', $nativeProbe, "$expected")
+    $output = @(Invoke-CmhConnector $python $nativeArgs 'synthetic-invitation' ([ref]$code))
+    if ($code -ne $expected -or $output -notcontains 'NATIVE_CONNECTOR_REACHED') {
+        throw 'native_output_not_preserved'
+    }
+}
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $sid = $identity.User
 $administrator = [Security.Principal.WindowsPrincipal]::new($identity)
@@ -213,6 +247,8 @@ Write-Output 'RUNTIME_OWNER_VERIFIED'
                 str(probe),
                 str(SCRIPT.with_name("install.ps1")),
                 str(self.home),
+                sys.executable,
+                str(native_probe),
             ],
             capture_output=True,
             timeout=90,

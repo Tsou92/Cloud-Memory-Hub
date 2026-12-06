@@ -8,7 +8,16 @@ $cmhScriptSha = '__CMH_CONNECT_SHA256__'
 $cmhTemp = Join-Path ([IO.Path]::GetTempPath()) ('cmh-connect-' + [Guid]::NewGuid().ToString('N'))
 $cmhFailure = $false
 $cmhStage = 'component_download'
-$cmhArch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+function Get-CmhOsArchitecture {
+    $native = $env:PROCESSOR_ARCHITEW6432
+    if (-not $native) { $native = $env:PROCESSOR_ARCHITECTURE }
+    switch ($native) {
+        'AMD64' { return 'X64' }
+        'ARM64' { return 'Arm64' }
+        default { return [string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture }
+    }
+}
+$cmhArch = Get-CmhOsArchitecture
 $cmhDevice = $cmhArch -eq 'X64' -and $Link.EndsWith('&mode=device') -and
     $Agent -in @('installed', 'claude', 'codex', 'opencode', 'hermes')
 __CMH_HUB_POWERSHELL_FETCH__
@@ -62,6 +71,18 @@ function Get-CmhPrivatePythonDirectory([string]$base = [Environment]::GetFolderP
     }
     return $path
 }
+function Invoke-CmhConnector {
+    param([string]$Executable, [string[]]$Arguments, [string]$Invitation, [ref]$ExitCode)
+    # PowerShell 5.1 reports native stderr as ErrorRecord when the command is redirected.
+    # uv writes download progress there. Only the child exit code indicates success.
+    $ErrorActionPreference = 'Continue'
+    $PSNativeCommandUseErrorActionPreference = $false
+    $Invitation | & $Executable @Arguments 2>&1 | ForEach-Object {
+        if ($_ -is [Management.Automation.ErrorRecord]) { Write-Host $_.Exception.Message }
+        else { Write-Output $_ }
+    }
+    $ExitCode.Value = $LASTEXITCODE
+}
 try {
     New-Item -ItemType Directory -Path $cmhTemp | Out-Null
     $cmhScript = Join-Path $cmhTemp 'connect.py'
@@ -92,10 +113,11 @@ try {
             if ($cmhProbePassed) { $cmhPython = $cmhExecutable.Source; break }
         }
     }
+    $cmhConnectArgs = @('-I', $cmhScript, '--link-stdin', '--agent', $Agent)
+    $cmhExit = 1
     if ($cmhPython) {
         $cmhStage = 'python_run'
-        & $cmhPython -I $cmhScript --link $Link --agent $Agent
-        $cmhExit = $LASTEXITCODE
+        Invoke-CmhConnector $cmhPython $cmhConnectArgs $Link ([ref]$cmhExit)
     } else {
         $cmhStage = 'runtime_prepare'
         # Avoid PowerShell 5.1 repainting progress for every block of the runtime archive.
@@ -120,8 +142,9 @@ try {
             $env:UV_CACHE_DIR = Join-Path $cmhTemp 'cache'
             $env:UV_PYTHON_INSTALL_DIR = Join-Path $cmhTemp 'python'
             if ($cmhDevice) { $env:UV_PYTHON_INSTALL_DIR = Get-CmhPrivatePythonDirectory }
-            & $cmhUv run --no-project --no-config --no-env-file --isolated --managed-python --python 3.12.13 --no-progress python -I $cmhScript --link $Link --agent $Agent
-            $cmhExit = $LASTEXITCODE
+            $cmhUvArgs = @('run', '--no-project', '--no-config', '--no-env-file', '--isolated',
+                '--managed-python', '--python', '3.12.13', '--no-progress', 'python')
+            Invoke-CmhConnector $cmhUv ($cmhUvArgs + $cmhConnectArgs) $Link ([ref]$cmhExit)
         } finally {
             $env:UV_CACHE_DIR = $cmhOldCache
             $env:UV_PYTHON_INSTALL_DIR = $cmhOldPython
