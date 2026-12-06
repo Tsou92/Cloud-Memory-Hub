@@ -13,47 +13,56 @@ export const agents = {
 };
 
 export type Agent = keyof typeof agents;
-export const deviceAutomationAgents = new Set<Agent>([
-  "installed", "claude", "codex", "opencode", "hermes", "workbuddy",
-]);
 
-const mcpOnly = { projectHooks: false, history: "暂无内置导入", hint: "" };
+const desktopPlatforms = "Apple Silicon Mac、Windows x64";
+const mcpOnly = { devicePlatforms: null, projectHooks: false, history: "暂无内置导入", hint: "" };
 
 export const agentCapabilities = {
-  installed: { ...mcpOnly, history: "按检测到的宿主能力" },
+  installed: { ...mcpOnly, devicePlatforms: desktopPlatforms, history: "按检测到的宿主能力" },
   claude: {
+    devicePlatforms: desktopPlatforms,
     projectHooks: true,
     history: "可按目录导入",
     hint: "在绑定的项目目录打开 Claude Code CLI，加载已安装的项目钩子。",
   },
   codex: {
+    devicePlatforms: desktopPlatforms,
     projectHooks: true,
     history: "可按目录导入",
     hint: "在绑定的项目目录打开会话，并按 Codex 的提示审查和信任项目钩子。",
   },
   antigravity: {
+    devicePlatforms: null,
     projectHooks: true,
     history: "T3 Code 本地来源导入",
     hint: "选择 Antigravity 线程，并在绑定的项目目录加载钩子。",
   },
   opencode: {
     ...mcpOnly,
+    devicePlatforms: desktopPlatforms,
     projectHooks: true,
     hint: "OpenCode 2.2 或更新的 2.x 版本可加载项目插件。请在绑定目录重启 OpenCode。",
   },
   hermes: {
     ...mcpOnly,
+    devicePlatforms: desktopPlatforms,
     hint: "远程 MCP 支持手动读写。Apple Silicon Mac 上的 Hermes v0.23.6 可从高级选项下载配对文件，按接入指南启用终端插件。",
   },
   workbuddy: {
     ...mcpOnly,
+    devicePlatforms: "Apple Silicon Mac",
     hint: "添加 MCP 后重新加载 WorkBuddy。使用「连接电脑」可在 Apple Silicon Mac 上安装用户级自动记忆插件。",
   },
   generic: {
     ...mcpOnly,
     hint: "将生成的 MCP 配置导入宿主。额外自动化取决于所用扩展。",
   },
-} satisfies Record<Agent, { projectHooks: boolean; history: string; hint: string }>;
+} satisfies Record<Agent, {
+  devicePlatforms: string | null;
+  projectHooks: boolean;
+  history: string;
+  hint: string;
+}>;
 
 export interface Invitation {
   pairing_id: string;
@@ -294,7 +303,7 @@ export function invitationInstructions(
   const program = unixInstallProgram + workspaceOption + 'sh "$cmh_file" "$@"';
   const codexNotice =
     agent === "codex" ? "Codex 首次由我按界面提示审查并信任钩子。" : "";
-  const workspace = deviceMode && deviceAutomationAgents.has(agent)
+  const workspace = deviceMode && agentCapabilities[agent].devicePlatforms
     ? "请按设备级自动记忆方式启用，完成后我会直接开启新会话。" + codexNotice
     : projectAutomation
       ? "在 Apple Silicon Mac 上，如果我已明确打开要共享的本地项目目录，请用 --workspace 指定该目录。" +

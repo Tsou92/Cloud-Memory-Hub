@@ -34,9 +34,7 @@ PAGE = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>连接 Agent · Cloud Memory Hub</title><style>__STYLE__</style>
 <main><h1>把你的 Agent 连接到 Cloud Memory Hub</h1>
-<p>记忆保存在 NAS。Apple Silicon Mac 上的 Claude Code CLI、Codex 和 T3 Code
-（Antigravity）支持自动共享对话和接续。
-安装器可为这个 Hub 项目准备专用目录，无须安装独立 App。</p>
+<p>记忆保存在 NAS。连接组件会为所选 Agent 配置 MCP 和 Skill，并按需准备本机运行环境。</p>
 <p>请确保这台设备能访问你的 NAS，例如已加入同一个 Tailscale 网络。</p>
 <p id="notice" role="status">正在检查连接链接……</p>
 <label for="agent">你要使用的 Agent</label>
@@ -46,20 +44,18 @@ PAGE = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <option value="workbuddy">WorkBuddy</option>
 <option value="generic">其他支持 HTTP MCP 的 Agent</option></select>
 <h2>方法一：交给 Agent 安装</h2>
-<p>把下面的话交给你要连接的 Agent。如果要沿用已有项目，可以先在 Agent 中打开该目录。</p>
+<p>把下方的安装话术交给你要连接的 Agent。</p>
 <textarea id="prompt" rows="5" readonly></textarea>
 <button id="copy-prompt">复制安装话术</button>
 <h2>方法二：运行一条命令</h2>
 <label for="platform">运行命令的位置</label>
 <select id="platform"><option value="unix">Mac / Linux 终端</option>
 <option value="windows">Windows PowerShell</option></select>
-<p>复制后在终端运行。安装器会保留其他配置，并准备 MCP、Skill 和当前设备支持的功能。
-Linux 和 Windows 可使用 MCP；项目钩子的自动安装目前适用于 Apple Silicon Mac。</p>
+<p id="automation-capability"></p>
 <textarea id="command" rows="5" readonly></textarea>
 <button id="copy-command">复制命令</button>
-<p>安装结果显示共享目录时，请在 Agent 中打开它。安装器会写好钩子配置。
-Codex 首次使用需要按提示审查并信任项目钩子一次。</p>
-<h2>开始接续</h2><p>自动化配置后，正常对话即可。另一端连接同一项目时先读摘要，需要细节再读原文。</p>
+<p>按安装提示重载配置。Codex 首次使用需要审查并信任钩子。</p>
+<h2>开始接续</h2><p>启用自动记忆后，可在同一记忆空间开启新会话或继续已有会话。</p>
 <details><summary>Agent 安装说明与高级入口</summary>
 <p>只使用当前 Hub 提供的同源安装脚本。
 Mac/Linux 调用 /hub/install.sh，Windows 调用 /hub/install.ps1。
@@ -68,8 +64,8 @@ Mac/Linux 调用 /hub/install.sh，Windows 调用 /hub/install.ps1。
 若要绑定已有项目，请改用 --workspace 并指定项目目录。不要输出长期设备凭证。
 有 Python 3.11 以上时，可下载同源 /hub/connect.py，以隔离模式 python -I 执行同样参数。
 保留其他 MCP 连接；安装失败时重试原链接以恢复进度。没有合适适配器时选择 generic 生成私有配置。</p>
-<p>项目自动化只采集绑定目录中接入后的用户消息和最终可见回答，断网时由本机队列补传。
-没有绑定目录或宿主不支持时，仅配置远程 MCP。</p>
+<p>设备级自动记忆采集接入后的可见提问与最终回复。项目模式采集绑定目录中的会话。
+断网时由本机队列保留待传记录。</p>
 </details><p><a href="/">返回 NAS 管理页面</a></p></main>
 <script>__SCRIPT__</script></html>"""
 
@@ -263,7 +259,14 @@ function render() {
   const projectAutomation = !deviceMode
     && ['claude', 'codex', 'antigravity', 'opencode'].includes(agent);
   const deviceAutomation = deviceMode &&
-    ['installed', 'claude', 'codex', 'opencode', 'hermes', 'workbuddy'].includes(agent);
+    ['installed', 'claude', 'codex', 'opencode', 'hermes', 'workbuddy'].includes(agent)
+    && (!windows || agent !== 'workbuddy');
+  const capability = deviceAutomation
+    ? (windows ? 'Windows x64' : 'Apple Silicon Mac') + ' 可配置用户级自动记忆。'
+    : projectAutomation && !windows
+      ? 'Apple Silicon Mac 可配置项目钩子。安装后请在提示的目录打开会话。'
+      : '当前接入方式通过 MCP 按需读写。';
+  byId('automation-capability').textContent = valid ? capability : '';
   const unixProgram = 'umask 077; cmh_file=$(mktemp) || exit 1; '
     + 'trap \'rm -f -- "$cmh_file"\' EXIT; '
     + __CMH_HUB_SHELL_FETCH__

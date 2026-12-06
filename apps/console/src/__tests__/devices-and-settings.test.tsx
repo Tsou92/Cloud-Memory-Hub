@@ -113,6 +113,13 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
       render(<DevicesView instance={INSTANCE} project={null} onOpenCreateProject={vi.fn()} />);
       await userEvent.click(screen.getByRole("button", { name: "连接电脑" }));
       const dialog = screen.getByRole("dialog", { name: "连接电脑并启用自动记忆" });
+      const capabilities = within(within(dialog).getByLabelText("所选 Agent 的能力"));
+      await userEvent.click(within(dialog).getByRole("radio", { name: "Codex" }));
+      expect(capabilities.getAllByText(/Windows x64/)).toHaveLength(2);
+      await userEvent.click(within(dialog).getByRole("radio", { name: "WorkBuddy" }));
+      expect(capabilities.getAllByText(/Apple Silicon Mac/)).toHaveLength(2);
+      expect(capabilities.queryByText(/Windows x64/)).toBeNull();
+      await userEvent.click(within(dialog).getByRole("radio", { name: "自动检测本机 Agent" }));
       await userEvent.type(within(dialog).getByRole("textbox"), "合成电脑");
       await userEvent.click(within(dialog).getByRole("button", { name: "生成 10 分钟连接链接" }));
       expect(await within(dialog).findByText(/已配对。设备凭证已签发/)).toBeTruthy();

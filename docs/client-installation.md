@@ -6,6 +6,8 @@ Cloud Memory Hub 主体运行在 NAS Docker。电脑通过连接组件为已有 
 
 在「设备与接入」点击「连接电脑」，选择「自动检测本机 Agent」，然后在目标电脑运行生成的命令。安装器检测支持的宿主、准备连接组件，并用同一设备身份配置检测到的 Agent。也可以只选择其中一个。安装后按宿主提示审查钩子或重新加载，再打开普通目录、仓库、工作树或空白会话。自动记忆会收集启用后的可见提问与最终回复。后台可查看最近钩子、待传数量、Hub 回执和召回状态。宿主实际能力见[验证记录](verification.md)。
 
+Apple Silicon Mac 和 Windows x64 提供 Claude Code、Codex、OpenCode 和 Hermes 的设备级接入。WorkBuddy 的设备级插件可在 Apple Silicon Mac 上安装。其他平台或未提供用户级钩子的 Agent 可通过 MCP 按需读写。
+
 默认写入个人记忆。要把已有共享项目关联到 Git 仓库，使用对应项目下的「让仓库自动归属当前项目」，登记 `cloud-memory-setup repository-key` 输出的指纹。同仓库的工作树遵循同一映射。已知仓库需要对应项目授权。
 
 旧配对可以在后台开启设备级权限，升级客户端后使用原配置运行 `cloud-memory-setup automation --device --agent codex --config-file <原配置>`。停用时用 `cloud-memory-setup automation-disable --agent codex --config-file <原配置>`。切换宿主时使用对应的宿主参数。

@@ -22,7 +22,6 @@ import {
   agentCapabilities,
   agents,
   createInvitation,
-  deviceAutomationAgents,
   type Invitation,
   InvitationError,
   type InvitationProgress,
@@ -783,15 +782,18 @@ function ConnectAgentModal({
 
   const instructions = invitation && invitationInstructions(invitation, agent, deviceMode);
   const capability = agentCapabilities[agent];
-  const automatic = deviceMode
-    ? deviceAutomationAgents.has(agent) ? "Apple Silicon Mac 用户级自动记忆" : "通过 MCP 按需读写"
-    : capability.projectHooks ? "Apple Silicon Mac 项目钩子" : "通过 MCP 按需读写";
+  const deviceLabel = agent === "installed" ? "按本机检测结果" : "用户级";
+  const automatic = deviceMode && capability.devicePlatforms
+    ? `${deviceLabel} · ${capability.devicePlatforms}`
+    : !deviceMode && capability.projectHooks
+      ? "Apple Silicon Mac 项目钩子"
+      : "通过 MCP 按需读写";
   const hint = deviceMode
     ? agent === "installed"
       ? "在目标电脑运行命令。安装器会检测本机支持的 Agent，并提示启用或重启。"
-      : deviceAutomationAgents.has(agent)
-      ? "完成宿主信任后，直接打开任意新会话。可在同一台电脑使用同一个链接接入其他 Agent。"
-      : "该宿主可通过 MCP 按需读写。"
+      : capability.devicePlatforms
+        ? "完成宿主信任后，直接打开任意新会话。可在同一台电脑使用同一个链接接入其他 Agent。"
+        : "该宿主可通过 MCP 按需读写。"
     : capability.hint;
   const terminal = status && status.state !== "pending";
   const showInstructions = instructions && (!terminal || (deviceMode && status?.state === "claimed"));
