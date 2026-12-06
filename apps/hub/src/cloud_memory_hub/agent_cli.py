@@ -78,11 +78,9 @@ def main():
     if (args.command == "upgrade-outbox") != (args.backup_file is not None):
         parser.error("--backup-file is required only for upgrade-outbox")
     if args.command == "antigravity-hook":
-        if args.device:
-            parser.error("This host requires a project workspace.")
         from cloud_memory_hub.antigravity_hook import run_antigravity_hook_process
 
-        return run_antigravity_hook_process(args.config_file, args.workspace)
+        return run_antigravity_hook_process(args.config_file, args.workspace, automatic=args.device)
     if args.command in hooks:
         from cloud_memory_hub.agent_hook import run_hook_process
 

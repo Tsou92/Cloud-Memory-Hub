@@ -1798,7 +1798,7 @@ def prepare_automation_setup(home, env, *, release_assets=None):
 
 
 AUTOMATION_AGENTS = {"claude", "codex", "antigravity", "opencode"}
-DEVICE_AUTOMATION_AGENTS = {"claude", "codex", "opencode", "hermes", "workbuddy"}
+DEVICE_AUTOMATION_AGENTS = {"claude", "codex", "opencode", "hermes", "workbuddy", "antigravity"}
 
 
 def configure_automation(
@@ -1816,6 +1816,8 @@ def configure_automation(
     device_mode = bundle.get("automation_mode") == "device"
     supported = DEVICE_AUTOMATION_AGENTS if device_mode else AUTOMATION_AGENTS
     if agent not in supported:
+        return {"status": "unsupported_agent"}
+    if device_mode and agent == "antigravity" and sys.platform != "darwin":
         return {"status": "unsupported_agent"}
     if agent == "workbuddy" and workbuddy_runtime(home) is None:
         return {"status": "unsupported_agent"}
@@ -2055,6 +2057,14 @@ def detect_device_agents(home, env):
                 detected.append(agent)
         except (ConnectError, OSError):
             continue
+    if sys.platform == "darwin" and (
+        shutil.which("agy", path=env.get("PATH"))
+        or any(
+            (applications / "Antigravity.app/Contents/MacOS/Antigravity").is_file()
+            for applications in (Path("/Applications"), home / "Applications")
+        )
+    ):
+        detected.append("antigravity")
     try:
         if workbuddy_runtime(home):
             detected.append("workbuddy")

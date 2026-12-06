@@ -243,9 +243,21 @@ async def process_message(
     return output, status
 
 
-async def _run_message(config_file, raw, message, adapter, *, automatic):
+async def _run_message(
+    config_file,
+    raw,
+    message,
+    adapter,
+    *,
+    automatic,
+    recall_event="UserPromptSubmit",
+    processor=process_message,
+    silent_output=SILENT,
+    fallback_native_prompt=None,
+):
     service = AgentSettings.from_file(config_file).open()
     include_global = False
+    at_prompt = message[0] == recall_event
     if automatic:
         from cloud_memory_hub.client_routing import (
             automatic_service,
@@ -256,29 +268,32 @@ async def _run_message(config_file, raw, message, adapter, *, automatic):
 
         event, _, _, native_session, native_prompt = message
         cwd = reported_directory(raw.get("cwd"))
-        if event == "UserPromptSubmit" and managed_project_hook(
-            cwd, adapter, event, service.connection.instance_id
-        ):
-            return SILENT, None
+        if at_prompt and managed_project_hook(cwd, adapter, event, service.connection.instance_id):
+            return silent_output, None
         prepared = await automatic_service(
             service,
             config_file,
             adapter,
             turn_key=_identity("device-turn", adapter, native_session, native_prompt),
             cwd=cwd,
-            at_prompt=event == "UserPromptSubmit",
+            at_prompt=at_prompt,
+            fallback_turn_key=(
+                _identity("device-turn", adapter, native_session, fallback_native_prompt)
+                if fallback_native_prompt is not None
+                else None
+            ),
         )
         if prepared is None:
-            return SILENT, None
+            return silent_output, None
         service, include_global = prepared
-    output, status = await process_message(
+    output, status = await processor(
         service, message, adapter=adapter, automatic=automatic, include_global=include_global
     )
     if automatic:
         await report_activity(
             service,
             adapter,
-            action="prompt" if message[0] == "UserPromptSubmit" else "stop",
+            action="prompt" if at_prompt else "stop",
             recall=status["recall"],
             receipt_event_id=status.pop("receipt_event_id", None),
         )

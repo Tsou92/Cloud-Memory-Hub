@@ -4,5 +4,5 @@ from typing import Literal
 
 MAX_REPOSITORY_ROUTES = 128
 AutomaticAdapter = Literal[
-    "claude-code", "codex", "deepseek-harness", "opencode", "hermes", "workbuddy"
+    "claude-code", "codex", "deepseek-harness", "opencode", "hermes", "workbuddy", "antigravity"
 ]

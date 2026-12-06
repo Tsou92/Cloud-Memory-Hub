@@ -20,6 +20,7 @@ import {
 import {
   type Agent,
   agentCapabilities,
+  agentLabel,
   agents,
   createInvitation,
   type Invitation,
@@ -815,9 +816,9 @@ function ConnectAgentModal({
         <div className="cmh-field">
           <span className="cmh-field__label">1. 选择目标 AI 应用</span>
           <div className="cmh-agent-pills" role="radiogroup" aria-label="要连接的 Agent">
-            {(Object.entries(agents) as [Agent, string][])
-              .filter(([id]) => deviceMode || id !== "installed")
-              .map(([id, label]) => (
+            {(Object.keys(agents) as Agent[])
+              .filter((id) => deviceMode || id !== "installed")
+              .map((id) => (
               <button
                 key={id}
                 type="button"
@@ -826,7 +827,7 @@ function ConnectAgentModal({
                 className={`cmh-agent-pill${agent === id ? " is-active" : ""}`}
                 onClick={() => setAgent(id)}
               >
-                {label}
+                {agentLabel(id, deviceMode)}
               </button>
             ))}
           </div>
@@ -967,7 +968,7 @@ function ConnectAgentModal({
 
                 {methodTab === "prompt" ? (
                   <CopyBlock
-                    label={`直接粘贴发给 ${agents[agent]}`}
+                    label={`直接粘贴发给 ${agentLabel(agent, deviceMode)}`}
                     code={instructions.prompt}
                     copyLabel="复制安装话术"
                   />

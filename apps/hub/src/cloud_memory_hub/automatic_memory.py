@@ -22,6 +22,7 @@ _ADAPTER_NAMES = {
     "opencode": "OpenCode",
     "hermes": "Hermes",
     "workbuddy": "WorkBuddy",
+    "antigravity": "Antigravity",
 }
 _AUTHORITY_TABLES = ("cmh_auto_space", "cmh_auto_projects", "cmh_auto_devices")
 _SCHEMA = (

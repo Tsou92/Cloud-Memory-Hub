@@ -39,7 +39,7 @@ PAGE = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <p id="notice" role="status">正在检查连接链接……</p>
 <label for="agent">你要使用的 Agent</label>
 <select id="agent"><option value="claude">Claude Code</option><option value="codex">Codex</option>
-<option value="antigravity">T3 Code (Antigravity)</option>
+<option id="agent-antigravity" value="antigravity">T3 Code (Antigravity)</option>
 <option value="opencode">OpenCode</option><option value="hermes">Hermes</option>
 <option value="workbuddy">WorkBuddy</option>
 <option value="generic">其他支持 HTTP MCP 的 Agent</option></select>
@@ -252,15 +252,18 @@ if (navigator.userAgent.includes('Windows')) byId('platform').value = 'windows';
 if (deviceMode) {
   const auto = new Option('自动检测本机 Agent', 'installed', true, true);
   byId('agent').prepend(auto);
+  byId('agent-antigravity').textContent = 'Antigravity';
 }
 function render() {
   const agent = byId('agent').value;
   const windows = byId('platform').value === 'windows';
   const projectAutomation = !deviceMode
     && ['claude', 'codex', 'antigravity', 'opencode'].includes(agent);
-  const deviceAutomation = deviceMode &&
-    ['installed', 'claude', 'codex', 'opencode', 'hermes', 'workbuddy'].includes(agent)
-    && (!windows || agent !== 'workbuddy');
+  const deviceAgents = [
+    'installed', 'claude', 'codex', 'opencode', 'hermes', 'workbuddy', 'antigravity',
+  ];
+  const deviceAutomation = deviceMode && deviceAgents.includes(agent)
+    && (!windows || !['workbuddy', 'antigravity'].includes(agent));
   const capability = deviceAutomation
     ? (windows ? 'Windows x64' : 'Apple Silicon Mac') + ' 可配置用户级自动记忆。'
     : projectAutomation && !windows

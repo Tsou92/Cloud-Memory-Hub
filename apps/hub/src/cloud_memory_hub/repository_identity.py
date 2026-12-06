@@ -13,6 +13,11 @@ _SCP_REMOTE = re.compile(
 )
 _PORTS = {"http": 80, "https": 443, "ssh": 22, "git": 9418}
 _HOSTED = {"github.com", "gitlab.com", "bitbucket.org", "gitee.com"}
+_GIT_LOOKUP_TIMEOUT = 1.5
+
+
+class RepositoryIdentityUnavailable(ValueError):
+    """A Git workspace may have a registered route, but its identity is unavailable."""
 
 
 def repository_fingerprint(remote: str) -> str | None:
@@ -55,7 +60,17 @@ def repository_fingerprint(remote: str) -> str | None:
     return hashlib.sha256(identity.encode()).hexdigest()
 
 
-def workspace_fingerprint(directory: Path | None) -> str | None:
+def _require_resolved_repository(directory):
+    try:
+        resolved = directory.resolve()
+        if not any((parent / ".git").exists() for parent in (resolved, *resolved.parents)):
+            return
+    except (OSError, RuntimeError):
+        pass
+    raise RepositoryIdentityUnavailable("repository_identity_unavailable") from None
+
+
+def workspace_fingerprint(directory: Path | None, *, require_resolved=False) -> str | None:
     if directory is None or not directory.is_absolute():
         return None
     environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
@@ -78,11 +93,17 @@ def workspace_fingerprint(directory: Path | None) -> str | None:
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             check=False,
-            timeout=0.6,
+            timeout=_GIT_LOOKUP_TIMEOUT,
         )
-        if result.returncode or len(result.stdout) > 4096:
+        if result.returncode == 1 and not result.stdout:
+            # Git found no remote.origin.url in the repository.
             return None
-        keys = {repository_fingerprint(url) for url in result.stdout.decode().splitlines()}
-        return keys.pop() if len(keys) == 1 else None
-    except (OSError, UnicodeError, ValueError, subprocess.TimeoutExpired):
-        return None
+        if not result.returncode and len(result.stdout) <= 4096:
+            keys = {repository_fingerprint(url) for url in result.stdout.decode().splitlines()}
+            if len(keys) == 1:
+                return keys.pop()
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    if require_resolved:
+        _require_resolved_repository(directory)
+    return None

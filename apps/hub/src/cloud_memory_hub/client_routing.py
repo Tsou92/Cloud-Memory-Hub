@@ -24,7 +24,10 @@ from cloud_memory_hub.onboarding.connect import (
     read_file,
 )
 from cloud_memory_hub.privacy import PrivacyError, parse_json
-from cloud_memory_hub.repository_identity import workspace_fingerprint
+from cloud_memory_hub.repository_identity import (
+    RepositoryIdentityUnavailable,
+    workspace_fingerprint,
+)
 from cloud_memory_hub.transport import RemoteConnection, TransportError, _request
 
 ROUTES_REFRESH_SECONDS = 30.0
@@ -32,6 +35,12 @@ ROUTES_REFRESH_DEADLINE = 1.25
 _LEGACY_SETTINGS = {
     "claude-code": (".claude/settings.local.json", ".claude/settings.json"),
     "codex": (".codex/hooks.json",),
+    "antigravity": (".agents/hooks.json",),
+}
+_LEGACY_COMMANDS = {
+    "claude-code": "claude-hook",
+    "codex": "codex-hook",
+    "antigravity": "antigravity-hook",
 }
 
 
@@ -199,13 +208,25 @@ async def _active_routes(service, config_file, adapter, *, refresh):
     return routes
 
 
-async def automatic_service(service, config_file, adapter, *, turn_key, cwd, at_prompt):
+async def automatic_service(
+    service, config_file, adapter, *, turn_key, cwd, at_prompt, fallback_turn_key=None
+):
     routes = await _active_routes(service, config_file, adapter, refresh=at_prompt)
     if routes is None:
         return None
-    candidate = routes.binding_for(workspace_fingerprint(cwd)) if at_prompt else None
+    candidate = None
+    if at_prompt:
+        key = None
+        if routes.repositories:
+            try:
+                key = workspace_fingerprint(cwd, require_resolved=True)
+            except RepositoryIdentityUnavailable as error:
+                raise AgentAccessError(str(error)) from None
+        candidate = routes.binding_for(key)
     proposed = (candidate.scope_id, candidate.source_id) if candidate else None
     prior = service.outbox.automatic_binding(turn_key, proposed)
+    if prior is None and not at_prompt and fallback_turn_key is not None:
+        prior = service.outbox.automatic_binding(fallback_turn_key, None)
     if prior is None and not at_prompt:
         # A hook enabled halfway through a response does not collect that response.
         return None
@@ -233,6 +254,23 @@ def reported_directory(value):
     return None
 
 
+def _project_handlers(document, adapter, event):
+    if adapter == "antigravity":
+        group = document.get("cloud-memory-hub")
+        if not isinstance(group, dict) or group.get("enabled") is False:
+            return []
+        handlers = group.get(event)
+        return handlers if isinstance(handlers, list) else []
+    entries = document["hooks"].get(event)
+    if not isinstance(entries, list):
+        return []
+    handlers = []
+    for entry in entries:
+        if isinstance(entry, dict) and isinstance(entry.get("hooks"), list):
+            handlers.extend(entry["hooks"])
+    return handlers
+
+
 def managed_project_hook(cwd, adapter, event, instance_id):
     """Keep an existing exact project binding authoritative where both are configured."""
     if cwd is None or adapter not in _LEGACY_SETTINGS:
@@ -245,34 +283,31 @@ def managed_project_hook(cwd, adapter, event, instance_id):
             raw = read_file(cwd / relative)
             if raw is None:
                 continue
-            entries = parse_json(raw)["hooks"].get(event, ())
+            handlers = _project_handlers(parse_json(raw), adapter, event)
         except (ConnectError, OSError, TypeError, ValueError, AttributeError, KeyError):
             continue
-        if not isinstance(entries, list):
-            continue
-        for entry in entries:
-            hooks = entry.get("hooks") if isinstance(entry, dict) else None
-            if not isinstance(hooks, list):
+        for hook in handlers:
+            if not isinstance(hook, dict):
                 continue
-            for hook in hooks:
-                command = hook.get("command") if isinstance(hook, dict) else None
-                if not isinstance(command, str) or hook.get("type") != "command":
+            command = hook.get("command")
+            default_type = "command" if adapter == "antigravity" else None
+            if not isinstance(command, str) or hook.get("type", default_type) != "command":
+                continue
+            try:
+                argv = shlex.split(command)
+                if (
+                    len(argv) != 6
+                    or Path(argv[0]).name != "cloud-memory-agent"
+                    or argv[1] != "--config-file"
+                    or argv[3] != _LEGACY_COMMANDS[adapter]
+                    or argv[4] != "--workspace"
+                    or Path(argv[5]).resolve() != cwd.resolve()
+                ):
                     continue
-                try:
-                    argv = shlex.split(command)
-                    if (
-                        len(argv) != 6
-                        or Path(argv[0]).name != "cloud-memory-agent"
-                        or argv[1] != "--config-file"
-                        or argv[3] != ("claude-hook" if adapter == "claude-code" else "codex-hook")
-                        or argv[4] != "--workspace"
-                        or Path(argv[5]).resolve() != cwd.resolve()
-                    ):
-                        continue
-                    settings = AgentSettings.from_file(Path(argv[2]))
-                    connection = RemoteConnection.from_file(settings.connection_file)
-                    if connection.instance_id == instance_id:
-                        return True
-                except (OSError, RuntimeError, TransportError, ValueError):
-                    continue
+                settings = AgentSettings.from_file(Path(argv[2]))
+                connection = RemoteConnection.from_file(settings.connection_file)
+                if connection.instance_id == instance_id:
+                    return True
+            except (OSError, RuntimeError, TransportError, ValueError):
+                continue
     return False

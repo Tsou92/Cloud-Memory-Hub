@@ -119,6 +119,8 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
       await userEvent.click(within(dialog).getByRole("radio", { name: "WorkBuddy" }));
       expect(capabilities.getAllByText(/Apple Silicon Mac/)).toHaveLength(2);
       expect(capabilities.queryByText(/Windows x64/)).toBeNull();
+      await userEvent.click(within(dialog).getByRole("radio", { name: "Antigravity" }));
+      expect(capabilities.getAllByText(/Apple Silicon Mac/)).toHaveLength(2);
       await userEvent.click(within(dialog).getByRole("radio", { name: "自动检测本机 Agent" }));
       await userEvent.type(within(dialog).getByRole("textbox"), "合成电脑");
       await userEvent.click(within(dialog).getByRole("button", { name: "生成 10 分钟连接链接" }));

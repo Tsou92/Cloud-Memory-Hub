@@ -32,7 +32,7 @@ export const agentCapabilities = {
     hint: "在绑定的项目目录打开会话，并按 Codex 的提示审查和信任项目钩子。",
   },
   antigravity: {
-    devicePlatforms: null,
+    devicePlatforms: "Apple Silicon Mac",
     projectHooks: true,
     history: "T3 Code 本地来源导入",
     hint: "选择 Antigravity 线程，并在绑定的项目目录加载钩子。",
@@ -63,6 +63,10 @@ export const agentCapabilities = {
   history: string;
   hint: string;
 }>;
+
+export function agentLabel(agent: Agent, deviceMode: boolean) {
+  return deviceMode && agent === "antigravity" ? "Antigravity" : agents[agent];
+}
 
 export interface Invitation {
   pairing_id: string;
@@ -312,7 +316,7 @@ export function invitationInstructions(
       : "";
   return {
     link,
-    prompt: `请按连接页说明，使用官方连接器为 ${agents[agent]} 安装 MCP 和 Skill 并验证连接。请打开下面的连接页。\n${link}\n${workspace}保留其他配置，不输出长期凭证，需要重新加载时告诉我。`,
+    prompt: `请按连接页说明，使用官方连接器为 ${agentLabel(agent, deviceMode)} 安装 MCP 和 Skill 并验证连接。请打开下面的连接页。\n${link}\n${workspace}保留其他配置，不输出长期凭证，需要重新加载时告诉我。`,
     unix: `sh -c ${shellQuote(program)} cmh-connect ${shellQuote(origin)} ${shellQuote(link)} ${agent}`,
     powershell: `& { $ErrorActionPreference = 'Stop'; $cmhScript = irm -ErrorAction Stop '${origin}/hub/install.ps1'; & ([scriptblock]::Create($cmhScript)) -Link '${link}' -Agent ${agent} }`,
   };

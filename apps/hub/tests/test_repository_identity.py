@@ -4,7 +4,11 @@ import shutil
 import subprocess
 
 import pytest
-from cloud_memory_hub.repository_identity import repository_fingerprint, workspace_fingerprint
+from cloud_memory_hub.repository_identity import (
+    RepositoryIdentityUnavailable,
+    repository_fingerprint,
+    workspace_fingerprint,
+)
 
 
 def git(directory, *arguments):
@@ -60,3 +64,19 @@ def test_worktree_in_an_unrelated_directory_uses_common_repository_config(tmp_pa
     assert workspace_fingerprint(child) == workspace_fingerprint(main) == key
     assert workspace_fingerprint(other) is None
     assert workspace_fingerprint(None) is None
+
+
+def test_timed_out_git_does_not_treat_a_worktree_as_a_personal_directory(tmp_path, monkeypatch):
+    worktree = tmp_path / "linked"
+    subdirectory = worktree / "src"
+    subdirectory.mkdir(parents=True)
+    (worktree / ".git").write_text("gitdir: synthetic linked metadata\n")
+
+    def slow_git(command, *, timeout, **kwargs):
+        raise subprocess.TimeoutExpired(command[0], timeout)
+
+    monkeypatch.setattr(subprocess, "run", slow_git)
+    assert workspace_fingerprint(tmp_path, require_resolved=True) is None
+    assert workspace_fingerprint(subdirectory) is None
+    with pytest.raises(RepositoryIdentityUnavailable, match="repository_identity_unavailable"):
+        workspace_fingerprint(subdirectory, require_resolved=True)

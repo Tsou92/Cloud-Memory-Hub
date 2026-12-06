@@ -193,6 +193,13 @@ class CopiedCommandTests(unittest.TestCase):
         mac = self.instructions(origin, windows=False, agent="workbuddy", device=True)
         self.assertIn("Apple Silicon Mac", mac["capability"])
         self.assertIn("设备级自动记忆", mac["prompt"])
+        antigravity = self.instructions(origin, windows=False, agent="antigravity", device=True)
+        self.assertIn("设备级自动记忆", antigravity["prompt"])
+        antigravity_windows = self.instructions(
+            origin, windows=True, agent="antigravity", device=True
+        )
+        self.assertIn("MCP 按需读写", antigravity_windows["capability"])
+        self.assertNotIn("设备级自动记忆", antigravity_windows["prompt"])
 
     def check_download(self, *, windows, powershell_runtime=None):
         for mode in ("not_found", "partial", "empty", "redirect", "complete", "installer_failure"):

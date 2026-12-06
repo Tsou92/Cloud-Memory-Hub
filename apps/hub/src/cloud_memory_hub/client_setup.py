@@ -247,12 +247,14 @@ _HOOK_TARGETS = {
     "opencode": ".opencode/plugins/cloud-memory-hub.js",
 }
 _AGENT_ALIASES = {"t3-code": "antigravity"}
+_ANTIGRAVITY_DEVICE_GROUP = "cloud-memory-hub-device"
 DEVICE_AGENTS = {
     "claude": "claude-code",
     "codex": "codex",
     "opencode": "opencode",
     "hermes": "hermes",
     "workbuddy": "workbuddy",
+    "antigravity": "antigravity",
     "dsh": "deepseek-harness",
 }
 # DeepSeek Harness has no shell hooks. packages/dsh-plugin reads this home-relative
@@ -314,7 +316,7 @@ def _opencode_plugin(raw, project, argv):
     return proposed
 
 
-def _merge_antigravity_hooks(raw, command):
+def _merge_antigravity_hooks(raw, command, *, group_name="cloud-memory-hub"):
     document = json_config(raw)
     for hook_name, spec in document.items():
         if not isinstance(spec, dict):
@@ -330,16 +332,16 @@ def _merge_antigravity_hooks(raw, command):
                     raise ClientSetupError("automation_configuration_conflict")
                 value = handler.get("command")
                 if _managed_hook_command(value) and (
-                    hook_name != "cloud-memory-hub"
+                    hook_name != group_name
                     or event not in {"PreInvocation", "Stop"}
                     or value != command
                     or handler.get("type", "command") != "command"
                 ):
                     raise ClientSetupError("automation_configuration_conflict")
-    entry = document.get("cloud-memory-hub")
+    entry = document.get(group_name)
     if entry is None:
         entry = {}
-        document["cloud-memory-hub"] = entry
+        document[group_name] = entry
     changed = False
     for event in ("PreInvocation", "Stop"):
         handlers = entry.setdefault(event, [])
@@ -520,7 +522,7 @@ def _device_target(agent, home):
     if agent == "workbuddy":
         return workbuddy_hook_target(base)
     native, _ = paths_for(agent, base, env)
-    if agent == "codex":
+    if agent in {"codex", "antigravity"}:
         return checked_path(native.parent) / "hooks.json"
     if agent == "hermes":
         return checked_path(native.parent) / "plugins" / HERMES_PLUGIN / "bindings.json"
@@ -578,12 +580,17 @@ def _replace_device_hook(raw, agent, argv, previous):
         elif agent in {"dsh", "hermes"}:
             current = _device_binding_registry(raw, previous, disable=True)
         else:
-            current = _remove_device_hooks(raw, _hook_invocation(previous))
+            remove = (
+                _remove_antigravity_device_hooks if agent == "antigravity" else _remove_device_hooks
+            )
+            current = remove(raw, _hook_invocation(previous))
     if agent == "opencode":
         return _opencode_plugin(current, None, argv)
     if agent in {"dsh", "hermes"}:
         return _device_binding_registry(current, argv)
     invocation = _hook_invocation(argv)
+    if agent == "antigravity":
+        return _merge_antigravity_hooks(current, invocation, group_name=_ANTIGRAVITY_DEVICE_GROUP)
     if os.name == "nt" and agent == "codex":
         return _merge_automation_hooks(
             current,
@@ -597,7 +604,7 @@ def _replace_device_hook(raw, agent, argv, previous):
 async def install_device_automation(
     config_file, *, agent, home=None, executable=None, transport=None, background=True
 ):
-    if agent not in DEVICE_AGENTS:
+    if agent not in DEVICE_AGENTS or (agent == "antigravity" and os.name == "nt"):
         raise ClientSetupError("automation_agent_unsupported")
     try:
         config_file = checked_path(config_file)
@@ -677,6 +684,34 @@ def _remove_device_hooks(raw, command):
     return json_bytes(document) if changed else raw
 
 
+def _remove_antigravity_device_hooks(raw, command):
+    if raw is None:
+        return raw
+    document = json_config(raw)
+    group = document.get(_ANTIGRAVITY_DEVICE_GROUP)
+    if not isinstance(group, dict):
+        return raw
+    changed = False
+    for event in ("PreInvocation", "Stop"):
+        handlers = group.get(event)
+        if not isinstance(handlers, list):
+            continue
+        retained = [
+            handler
+            for handler in handlers
+            if not (isinstance(handler, dict) and handler.get("command") == command)
+        ]
+        if len(retained) != len(handlers):
+            changed = True
+            if retained:
+                group[event] = retained
+            else:
+                group.pop(event)
+    if not group:
+        document.pop(_ANTIGRAVITY_DEVICE_GROUP)
+    return json_bytes(document) if changed else raw
+
+
 async def disable_device_automation(config_file, *, agent, home=None):
     if agent not in DEVICE_AGENTS:
         raise ClientSetupError("automation_agent_unsupported")
@@ -701,11 +736,15 @@ async def disable_device_automation(config_file, *, agent, home=None):
                 if raw is not None and raw == _opencode_plugin(None, None, argv):
                     target.unlink()
             else:
-                proposed = (
-                    _device_binding_registry(raw, argv, disable=True)
-                    if agent in {"dsh", "hermes"}
-                    else _remove_device_hooks(raw, _hook_invocation(argv))
-                )
+                if agent in {"dsh", "hermes"}:
+                    proposed = _device_binding_registry(raw, argv, disable=True)
+                else:
+                    remove = (
+                        _remove_antigravity_device_hooks
+                        if agent == "antigravity"
+                        else _remove_device_hooks
+                    )
+                    proposed = remove(raw, _hook_invocation(argv))
                 if raw != proposed:
                     if read_file(target) != raw:
                         raise ClientSetupError("automation_configuration_conflict")
