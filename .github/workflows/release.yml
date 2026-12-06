@@ -222,6 +222,7 @@ jobs:
           import hashlib
           import json
           import os
+          import subprocess
           import sys
           from pathlib import Path
 
@@ -243,11 +244,17 @@ jobs:
           home = root / "windows-onboarding-home"
           home.mkdir()
           connect.CLIENT_RELEASE_TAG = tag
-          setup = connect.prepare_automation_setup(
-              home, connect.agent_environment(home), release_assets=assets
-          )
+          environment = connect.agent_environment(home)
+          environment.update(PYTHONUTF8="0", PYTHONIOENCODING="cp1252")
+          setup = connect.prepare_automation_setup(home, environment, release_assets=assets)
           if setup is None or connect.installed_automation_setup(home) != setup:
               raise SystemExit("Verified bundle did not install a reusable Windows automation client")
+          probe = subprocess.run(
+              [str(setup), "automation", "--help"], env=environment,
+              stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=True,
+          )
+          if "\u590d\u7528\u5df2\u6709\u914d\u5bf9" not in probe.stdout.decode("utf-8"):
+              raise SystemExit("Automation setup did not preserve its UTF-8 help through the pipe")
           '@ | python -I -
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
