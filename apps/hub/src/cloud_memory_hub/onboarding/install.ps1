@@ -12,41 +12,54 @@ $cmhArch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString
 $cmhDevice = $cmhArch -eq 'X64' -and $Link.EndsWith('&mode=device') -and
     $Agent -in @('installed', 'claude', 'codex', 'opencode', 'hermes')
 __CMH_HUB_POWERSHELL_FETCH__
-function Get-CmhPrivatePythonDirectory {
-    $base = [Environment]::GetFolderPath('LocalApplicationData')
+function Get-CmhPrivatePythonDirectory([string]$base = [Environment]::GetFolderPath('LocalApplicationData')) {
     if (-not $base -or -not [IO.Path]::IsPathRooted($base)) { throw 'runtime_path_invalid' }
     $path = Join-Path (Join-Path $base 'CloudMemoryHub') 'python'
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $privateAccess = [Security.AccessControl.FileSystemAccessRule]::new(
+        $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
     foreach ($item in @($base, (Split-Path -Parent $path), $path)) {
-        if (-not (Test-Path -LiteralPath $item)) {
+        $created = -not (Test-Path -LiteralPath $item)
+        if ($created) {
             New-Item -ItemType Directory -Path $item | Out-Null
-            if ($item -eq $path) {
-                $acl = Get-Acl -LiteralPath $item
-                $acl.SetAccessRuleProtection($true, $false)
-                $rule = [Security.AccessControl.FileSystemAccessRule]::new(
-                    $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
-                $acl.AddAccessRule($rule)
-                Set-Acl -LiteralPath $item -AclObject $acl
-            }
         }
         $info = Get-Item -LiteralPath $item -Force
         if (-not $info.PSIsContainer -or ($info.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             throw 'runtime_path_invalid'
         }
+        if ($created -and $item -eq $path) {
+            $acl = Get-Acl -LiteralPath $item
+            $acl.SetOwner($sid)
+            $acl.SetAccessRuleProtection($true, $false)
+            $acl.AddAccessRule($privateAccess)
+            Set-Acl -LiteralPath $item -AclObject $acl
+        }
     }
     $acl = Get-Acl -LiteralPath $path
-    if (-not $acl.AreAccessRulesProtected -or
-        $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) {
-        throw 'runtime_permissions_invalid'
-    }
     $rules = @($acl.Access)
+    if (-not $acl.AreAccessRulesProtected -or $rules.Count -eq 0) { throw 'runtime_permissions_invalid' }
     foreach ($rule in $rules) {
         if ($rule.AccessControlType -ne 'Allow' -or
             $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) {
             throw 'runtime_permissions_invalid'
         }
     }
-    if ($rules.Count -eq 0) { throw 'runtime_permissions_invalid' }
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -ne $sid.Value) {
+        # Older runs under an elevated token could leave an empty private directory owned by Administrators.
+        if ($owner -ne 'S-1-5-32-544' -or $rules.Count -ne 1 -or
+            $rules[0].FileSystemRights -ne $privateAccess.FileSystemRights -or
+            $rules[0].InheritanceFlags -ne $privateAccess.InheritanceFlags -or
+            $rules[0].PropagationFlags -ne $privateAccess.PropagationFlags -or
+            (Get-ChildItem -LiteralPath $path -Force | Select-Object -First 1)) {
+            throw 'runtime_permissions_invalid'
+        }
+        $acl.SetOwner($sid)
+        Set-Acl -LiteralPath $path -AclObject $acl
+        if ((Get-Acl -LiteralPath $path).GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) {
+            throw 'runtime_permissions_invalid'
+        }
+    }
     return $path
 }
 try {
@@ -85,6 +98,8 @@ try {
         $cmhExit = $LASTEXITCODE
     } else {
         $cmhStage = 'runtime_prepare'
+        # Avoid PowerShell 5.1 repainting progress for every block of the runtime archive.
+        $ProgressPreference = 'SilentlyContinue'
         switch ($cmhArch) {
             'X64' { $cmhTarget = 'x86_64-pc-windows-msvc'; $cmhUvSha = '4c4d49d8738847d9b71ba319e49a5688c93eac0fe6204b1df24e98528dddf39a' } # pragma: allowlist secret
             'Arm64' { $cmhTarget = 'aarch64-pc-windows-msvc'; $cmhUvSha = '724279317fee6e5fa8ad1908e4eba2bbe764ef1ece5b3f4597927b62b1fe562a' } # pragma: allowlist secret

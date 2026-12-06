@@ -200,6 +200,7 @@ jobs:
         run: |
           python -I tests/test_onboarding_client.py -v `
             ClientTests.test_windows_acl_empty_directory_and_file_roundtrip `
+            ClientTests.test_windows_bootstrap_runtime_owner_and_interrupted_retry `
             ClientTests.test_windows_release_timeout_stops_dependency_process_before_retry
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333

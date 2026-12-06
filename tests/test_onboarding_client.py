@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -147,6 +148,78 @@ class ClientTests(unittest.TestCase):
             for data in (b"synthetic first write", b"synthetic replacement"):
                 client.atomic_write(target, data)
                 self.assertEqual(client.read_file(target, private=True), data)
+
+    @unittest.skipUnless(os.name == "nt", "Windows DACL requires a real Windows filesystem")
+    def test_windows_bootstrap_runtime_owner_and_interrupted_retry(self):
+        probe = self.home / "runtime.ps1"
+        probe.write_text(
+            r"""param([string]$installer, [string]$fixture)
+$ErrorActionPreference = 'Stop'
+$ast = [Management.Automation.Language.Parser]::ParseFile($installer, [ref]$null, [ref]$null)
+$definition = $ast.Find({param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq 'Get-CmhPrivatePythonDirectory'
+}, $false)
+. ([ScriptBlock]::Create($definition.Extent.Text))
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$sid = $identity.User
+$administrator = [Security.Principal.WindowsPrincipal]::new($identity)
+$base = Join-Path $fixture 'clean'
+$runtime = Get-CmhPrivatePythonDirectory $base
+if ($runtime -ne (Join-Path $base 'CloudMemoryHub\python')) { throw 'unexpected_runtime_path' }
+$acl = Get-Acl -LiteralPath $runtime
+if (-not $acl.AreAccessRulesProtected -or
+    $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) {
+    throw 'new_runtime_not_private'
+}
+if ($administrator.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    $adminSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+    $acl.SetOwner($adminSid)
+    Set-Acl -LiteralPath $runtime -AclObject $acl
+    $marker = Join-Path $runtime 'synthetic.txt'
+    Set-Content -LiteralPath $marker 'synthetic marker'
+    try {
+        $null = Get-CmhPrivatePythonDirectory $base
+        throw 'nonempty_directory_unexpectedly_reclaimed'
+    } catch { if ($_.Exception.Message -ne 'runtime_permissions_invalid') { throw } }
+    if ((Get-Content -LiteralPath $marker) -ne 'synthetic marker') { throw 'nonempty_data_changed' }
+    Remove-Item -LiteralPath $marker
+    $null = Get-CmhPrivatePythonDirectory $base
+    $acl = Get-Acl -LiteralPath $runtime
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) {
+        throw 'interrupted_runtime_not_recovered'
+    }
+    Write-Output 'ADMIN_OWNED_DIRECTORY_RECOVERY_VERIFIED'
+}
+$null = Get-CmhPrivatePythonDirectory $base
+$unsafe = Join-Path $fixture 'inherited'
+$null = [IO.Directory]::CreateDirectory((Join-Path $unsafe 'CloudMemoryHub\python'))
+try {
+    $null = Get-CmhPrivatePythonDirectory $unsafe
+    throw 'inherited_directory_unexpectedly_reclaimed'
+} catch { if ($_.Exception.Message -ne 'runtime_permissions_invalid') { throw } }
+Write-Output 'RUNTIME_OWNER_VERIFIED'
+""",
+            encoding="utf-8-sig",
+        )
+        result = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(probe),
+                str(SCRIPT.with_name("install.ps1")),
+                str(self.home),
+            ],
+            capture_output=True,
+            timeout=90,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+        self.assertIn(b"RUNTIME_OWNER_VERIFIED", result.stdout)
+        client.windows_acl(self.home / "clean/CloudMemoryHub/python")
 
     @unittest.skipUnless(os.name == "nt", "Windows jobs require the Win32 process API")
     def test_windows_release_timeout_stops_dependency_process_before_retry(self):
