@@ -189,7 +189,7 @@ try {
 }
 $entryEncoding = $OutputEncoding
 try {
-    $OutputEncoding = [Text.Encoding]::Unicode
+    $OutputEncoding = [Text.UTF8Encoding]::new($true)
     foreach ($expected in @(0, 7)) {
         $code = 99
         $nativeArgs = @('-I', $nativeProbe, "$expected")
