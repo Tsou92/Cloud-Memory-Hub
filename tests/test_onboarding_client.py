@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 import uuid
+from codecs import BOM_UTF8
 from pathlib import Path
 from unittest.mock import patch
 
@@ -153,8 +154,9 @@ class ClientTests(unittest.TestCase):
     def test_windows_bootstrap_runtime_owner_and_interrupted_retry(self):
         native_probe = self.home / "native_probe.py"
         native_probe.write_text(
-            "import sys\n"
-            'assert sys.stdin.buffer.read().strip() == b"synthetic-invitation"\n'
+            "import runpy,sys\n"
+            'read_link_stdin = runpy.run_path(sys.argv[2])["read_link_stdin"]\n'
+            'assert read_link_stdin() == "synthetic-invitation"\n'
             'print("Native runtime preparation", file=sys.stderr)\n'
             'print("NATIVE_CONNECTOR_REACHED")\n'
             "raise SystemExit(int(sys.argv[1]))\n",
@@ -162,7 +164,9 @@ class ClientTests(unittest.TestCase):
         )
         probe = self.home / "runtime.ps1"
         probe.write_text(
-            r"""param([string]$installer, [string]$fixture, [string]$python, [string]$nativeProbe)
+            r"""param(
+    [string]$installer, [string]$fixture, [string]$python, [string]$nativeProbe, [string]$connector
+)
 $ErrorActionPreference = 'Stop'
 $ast = [Management.Automation.Language.Parser]::ParseFile($installer, [ref]$null, [ref]$null)
 $definitions = @(
@@ -192,7 +196,7 @@ try {
     $OutputEncoding = [Text.UTF8Encoding]::new($true)
     foreach ($expected in @(0, 7)) {
         $code = 99
-        $nativeArgs = @('-I', $nativeProbe, "$expected")
+        $nativeArgs = @('-I', $nativeProbe, "$expected", $connector)
         $output = @(Invoke-CmhConnector $python $nativeArgs 'synthetic-invitation' ([ref]$code))
         if ($code -ne $expected) {
             throw "native_exit_not_preserved_expected_${expected}_received_${code}"
@@ -258,6 +262,7 @@ Write-Output 'RUNTIME_OWNER_VERIFIED'
                 str(self.home),
                 sys.executable,
                 str(native_probe),
+                str(SCRIPT),
             ],
             capture_output=True,
             timeout=90,
@@ -1211,8 +1216,21 @@ while True:
                 self.assertNotIn(INVITATION, output.getvalue() + errors.getvalue())
                 self.assertEqual(errors.getvalue(), "")
 
+    def test_stdin_reads_the_same_link_after_a_windows_utf8_bom(self):
+        with (
+            io.TextIOWrapper(io.BytesIO(BOM_UTF8 + (LINK + "\r\n").encode())) as stream,
+            patch.object(client.sys, "stdin", stream),
+        ):
+            self.assertEqual(client.read_link_stdin(), LINK)
+
     def test_stdin_rejects_unbounded_or_multiline_input_before_pairing(self):
-        for data in (b"", (LINK + "\n" + LINK).encode(), b"x" * (client.MAX_LINK_BYTES + 1)):
+        for data in (
+            b"",
+            (LINK + "\n" + LINK).encode(),
+            b"x" * (client.MAX_LINK_BYTES + 1),
+            BOM_UTF8 + b"x" * (client.MAX_LINK_BYTES + 1),
+            BOM_UTF8 + BOM_UTF8 + LINK.encode(),
+        ):
             with (
                 self.subTest(length=len(data)),
                 io.TextIOWrapper(io.BytesIO(data)) as stream,

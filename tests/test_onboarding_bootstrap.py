@@ -21,9 +21,11 @@ from urllib.parse import urlsplit
 
 RESOURCES = Path(__file__).resolve().parents[1] / "apps/hub/src/cloud_memory_hub/onboarding"
 CONNECTOR = (
-    b"import json,sys\n"
-    b"invitation = sys.stdin.buffer.readline().rstrip(b'\\r\\n').decode('ascii') "
-    b"if '--link-stdin' in sys.argv else None\n"
+    b"import codecs,json,sys\n"
+    b"invitation = None\n"
+    b"if '--link-stdin' in sys.argv:\n"
+    b"    line = sys.stdin.buffer.readline().removeprefix(codecs.BOM_UTF8)\n"
+    b"    invitation = line.rstrip(b'\\r\\n').decode('ascii')\n"
     b"print(json.dumps({'bootstrap_probe':sys.argv[1:], 'invitation':invitation,"
     b"'python_version':list(sys.version_info[:3])}))\n"
 )

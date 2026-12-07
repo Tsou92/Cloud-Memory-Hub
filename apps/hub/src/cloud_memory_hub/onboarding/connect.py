@@ -27,6 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from codecs import BOM_UTF8
 from ctypes import wintypes
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -2217,7 +2218,8 @@ def show_recovery_directory(args):
 def read_link_stdin():
     if sys.stdin.isatty():
         fail("invalid_link_input")
-    data = sys.stdin.buffer.read(MAX_LINK_BYTES + 1)
+    # Windows PowerShell can prepend a UTF-8 BOM to the native input stream.
+    data = sys.stdin.buffer.read(MAX_LINK_BYTES + len(BOM_UTF8) + 1).removeprefix(BOM_UTF8)
     if len(data) > MAX_LINK_BYTES:
         fail("invalid_link_input")
     data = data.removesuffix(b"\n").removesuffix(b"\r")
