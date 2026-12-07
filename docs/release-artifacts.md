@@ -93,7 +93,7 @@ manifest 使用相同的配置绑定检查。平台、源码 revision 和发行�
 并核对实例身份、版本及数据卷。实际 GitHub 发行附件的下载校验与切换结果需要分别记录。
 
 验收通过后，在该标签对应的干净源码 checkout 中调用既有发布器，`RELEASE_DIRECTORY`
-指向刚才下载并验收的原九附件目录：
+指向刚才下载并验收的原附件目录：
 
 ```sh
 python -m scripts.release_artifacts verify --tag v0.1.2 --commit "$(git rev-parse HEAD)" --directory RELEASE_DIRECTORY
@@ -117,7 +117,7 @@ python -m scripts.release_artifacts publish --tag v0.1.2 --commit "$(git rev-par
 工作流与 publish 任务各自按标签串行，不取消正在进行的同标签任务。
 publish 使用可见草稿的完整分页列表确认远端没有同名 release；只有成功遍历完的列表
 才能判定不存在，404、网络、鉴权和限流错误均中止。不会用只查已发布版本的 by-tag 接口查询草稿。
-创建草稿后固定其 release ID，再上传明确的九个附件。完整分页检查远端附件集合、大小和状态后，
+创建草稿后固定其 release ID，再上传清单规定的附件。完整分页检查远端附件集合、大小和状态后，
 下载到新的空目录，重新验证全部摘要与元数据，最后才将草稿改为公开。
 额外、缺失、重名、损坏附件和标签移动均拒绝发布。
 
