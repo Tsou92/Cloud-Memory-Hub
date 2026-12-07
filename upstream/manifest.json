@@ -319,6 +319,11 @@
       "path": "patches/0063-sedimentation-test-relative-time.patch",
       "scope": "keep_sedimentation_switch_fixtures_inside_the_current_extraction_window",
       "digest": "sha256:8166d8430f9ffa0e82263cbd6cf76f3b617e8ff915e0699f7f80d2788ec4ab55"
+    },
+    {
+      "path": "patches/0064-claim-source-before-queue-writer.patch",
+      "scope": "check_current_source_authority_before_the_queue_writer_to_avoid_a_lock_cycle_with_device_ingest",
+      "digest": "sha256:fbb47cb92fc63c627200d8ad569b58aecf2343129bad5fd6fab0490883d62705"
     }
   ]
 }
