@@ -12,8 +12,7 @@ from unittest.mock import Mock
 from urllib.error import HTTPError
 
 import pytest
-from cloud_memory_hub import update_release, update_state, update_worker
-from cloud_memory_hub.update_api import update_routes
+from cloud_memory_hub import update_api, update_release, update_state, update_worker
 from cloud_memory_hub.update_docker import VOLUMES, Deployment, UpdateError
 from httpx import ASGITransport, AsyncClient
 from test_pairing_api import configured
@@ -307,8 +306,9 @@ def test_admin_update_api_and_maintenance_fence(tmp_path, monkeypatch):
         {"protocol": update_state.PROTOCOL, "updated": int(time.time()), "job": None},
     )
     monkeypatch.setattr(update_release, "fetch_latest", lambda: TARGET)
+    monkeypatch.setattr(update_api, "version", lambda package: PREVIOUS.removeprefix("v"))
     boundary.update_root = root
-    boundary.remote_api.routes.extend(update_routes(root))
+    boundary.remote_api.routes.extend(update_api.update_routes(root))
     admin = {"Authorization": "Bearer " + config.admin_token}
     request = "/hub/v1/updates/request"
 

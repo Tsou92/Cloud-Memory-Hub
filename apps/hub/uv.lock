@@ -435,7 +435,7 @@ wheels = [
 
 [[package]]
 name = "cloud-memory-hub"
-version = "0.1.23rc1"
+version = "0.1.23"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
