@@ -2,13 +2,18 @@
 
 import asyncio
 import json
+import os
+import shlex
+import shutil
 import subprocess
 import sys
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
 import pytest
 import test_agent_access
+import test_device_automatic_memory
 import test_transport
 from cloud_memory_hub.agent_access import AgentAccessError
 from cloud_memory_hub.agent_hook import MAX_HOOK_BYTES
@@ -17,6 +22,7 @@ from cloud_memory_hub.antigravity_hook import (
     antigravity_message,
     process_antigravity_message,
 )
+from cloud_memory_hub.client_setup import disable_device_automation, install_device_automation
 from cloud_memory_hub.privacy import CredentialFilter
 from cloud_memory_hub.read_contract import SESSION_MARKDOWN_CHARS
 from test_agent_access import access_for, read_grants, second_device
@@ -77,7 +83,7 @@ def write_jsonl(path, records):
     path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in records))
 
 
-def run_antigravity_hook(workspace, raw, config=None, *, cwd=None, arguments=()):
+def run_antigravity_hook(workspace, raw, config=None, *, cwd=None, arguments=(), env=None):
     return subprocess.run(
         [
             sys.executable,
@@ -90,10 +96,194 @@ def run_antigravity_hook(workspace, raw, config=None, *, cwd=None, arguments=())
         ],
         input=raw if isinstance(raw, str) else json.dumps(raw),
         cwd=cwd or workspace,
+        env=env,
         text=True,
         capture_output=True,
         timeout=15,
     )
+
+
+def native_transcript(home, conversation="agy-synthetic-conv"):
+    path = (
+        home
+        / ".gemini/antigravity/brain"
+        / conversation
+        / ".system_generated/logs/transcript.jsonl"
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def test_device_turn_pairs_by_user_step_and_checks_transcript_provenance(tmp_path, monkeypatch):
+    home = tmp_path.resolve()
+    monkeypatch.setenv("HOME", str(home))
+    transcript = native_transcript(home)
+    payload = pre_payload("", text="Continue", workspace_paths=[], transcript_path=transcript)
+    turn_id = antigravity_message(payload, None, automatic=True)[-1]
+    assert turn_id.startswith("step:0:")
+    write_jsonl(
+        transcript,
+        [
+            {"type": "USER_INPUT", "step_index": 0, "content": "Continue"},
+            {"type": "PLANNER_RESPONSE", "step_index": 1, "content": "Final reply"},
+        ],
+    )
+    stop = {
+        **stop_payload("", transcript, text="Continue"),
+        "workspacePaths": [],
+    }
+    assert antigravity_message(stop, None, automatic=True)[-1] == turn_id
+    assert antigravity_message({**stop, "fullyIdle": False}, None, automatic=True) is None
+    assert antigravity_message({**stop, "lastUserInput": "different"}, None, automatic=True) is None
+    repeated = antigravity_message({**payload, "initialNumSteps": 2}, None, automatic=True)
+    assert repeated[-1].startswith("step:2:")
+    with pytest.raises(AgentAccessError, match="hook_visible_text_invalid"):
+        antigravity_message(
+            {**payload, "transcriptPath": str(home / "arbitrary.jsonl")}, None, automatic=True
+        )
+    with pytest.raises(AgentAccessError, match="hook_workspace_mismatch"):
+        antigravity_message({**payload, "cwd": "relative"}, None, automatic=True)
+    transcript.unlink()
+    transcript.symlink_to(home / "arbitrary.jsonl")
+    with pytest.raises(AgentAccessError, match="hook_visible_text_invalid"):
+        antigravity_message(payload, None, automatic=True)
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or shutil.which("git") is None, reason="Mac device hook and Git"
+)
+def test_antigravity_device_hooks_route_replay_and_keep_legacy_project_authority(
+    live_hub, tmp_path
+):
+    config, _, uploaded = live_hub
+    root = tmp_path.resolve()
+    source_home, peer_home = root / "host-a", root / "host-b"
+    for home in (source_home, peer_home):
+        home.mkdir()
+    helpers = test_device_automatic_memory
+    workspace = root / "repository"
+    key = helpers.new_repository(workspace, "synthetic-antigravity")
+    worktree = root / "worktree"
+    helpers.git(workspace, "worktree", "add", "-b", "separate", str(worktree))
+    home_hooks = source_home / ".gemini/config/hooks.json"
+    home_hooks.parent.mkdir(parents=True)
+    unrelated = {"other-hook": {"Stop": [{"type": "command", "command": "existing-check"}]}}
+    home_hooks.write_text(json.dumps(unrelated))
+
+    async def scenario():
+        headers = {"Authorization": "Bearer " + config.admin_token}
+        async with httpx.AsyncClient(base_url=config.public_origin, trust_env=False) as client:
+            project = await client.post(
+                "/hub/v1/projects", headers=headers, json={"display_name": "Synthetic Antigravity"}
+            )
+            scope = project.json()["project_id"]
+            route = await client.post(
+                "/hub/v1/automatic/projects",
+                headers=headers,
+                json={"repository_key": key, "scope_id": scope},
+            )
+            assert route.status_code == 201
+            first, sender = await helpers.enroll(client, headers, "Synthetic A", root / "source-a")
+            second, receiver = await helpers.enroll(
+                client, headers, "Synthetic B", root / "source-b"
+            )
+        assert sender.device_id != receiver.device_id
+        executable = Path(sys.executable).absolute().with_name("cloud-memory-agent")
+        for home, agent_config in ((source_home, first), (peer_home, second)):
+            result = await install_device_automation(
+                agent_config,
+                agent="antigravity",
+                home=home,
+                executable=executable,
+                background=False,
+            )
+            assert result["status"] == "configured"
+        managed = json.loads(home_hooks.read_text())["cloud-memory-hub-device"]
+        assert set(managed) == {"PreInvocation", "Stop"}
+        assert all("--device" in handlers[0]["command"] for handlers in managed.values())
+        assert not (workspace / ".agents/hooks.json").exists()
+
+        def invoke(raw, binding, home):
+            result = run_antigravity_hook(
+                root, raw, binding, arguments=("--device",), env={**os.environ, "HOME": str(home)}
+            )
+            assert result.returncode == 0
+            return json.loads(result.stdout), json.loads(result.stderr) if result.stderr else None
+
+        marker = "CMH_AGY_REPOSITORY_" + uuid4().hex
+        text = "Remember this deployment code " + marker
+        transcript = native_transcript(source_home)
+        pre_event = pre_payload(
+            workspace, text=text, initial_num_steps=1, transcript_path=transcript
+        )
+        _, pre = invoke(pre_event, first, source_home)
+        assert pre["capture"] == "queued"
+        _, replayed = invoke(pre_event, first, source_home)
+        assert replayed["capture"] == "replayed"
+        user = {"type": "USER_INPUT", "step_index": 0, "content": text}
+        write_jsonl(
+            transcript,
+            [
+                user,
+                {"type": "PLANNER_RESPONSE", "step_index": 1, "tool_calls": [{}]},
+            ],
+        )
+        output, followup = invoke(
+            {**pre_event, "initialNumSteps": 3, "invocationNum": 2}, first, source_home
+        )
+        assert output == SILENT and followup is None
+        write_jsonl(
+            transcript,
+            [
+                user,
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "step_index": 1,
+                    "content": "Final deployment code recorded.",
+                },
+            ],
+        )
+        # Stop uses the original binding even when the native workspace is absent at completion.
+        stop = {**stop_payload("", transcript, text=text), "workspacePaths": []}
+        _, done = invoke(stop, first, source_home)
+        assert done["capture"] == "accepted"
+        invoke(stop, first, source_home)
+        assert len(uploaded) == 2 and {json.loads(event)["scope_id"] for event in uploaded} == {
+            scope
+        }
+
+        request = "Read the synthetic deployment code from context."
+        answer, state = invoke(pre_payload(worktree, text=request), second, peer_home)
+        assert state["recall"] == "retrieved" and marker in json.dumps(answer)
+        personal = pre_payload("", text=request, conversation_id="agy-ordinary", workspace_paths=[])
+        answer, _ = invoke(personal, second, peer_home)
+        assert marker not in json.dumps(answer)
+
+        legacy = workspace / ".agents/hooks.json"
+        legacy.parent.mkdir()
+        command = shlex.join(
+            [
+                str(executable),
+                "--config-file",
+                str(first),
+                "antigravity-hook",
+                "--workspace",
+                str(workspace),
+            ]
+        )
+        legacy.write_text(
+            json.dumps({"cloud-memory-hub": {"PreInvocation": [{"command": command}]}})
+        )
+        answer, state = invoke(
+            pre_payload(workspace, conversation_id="agy-legacy"), first, source_home
+        )
+        assert answer == SILENT and state is None
+        assert (await disable_device_automation(first, agent="antigravity", home=source_home))[
+            "status"
+        ] == "disabled"
+        assert json.loads(home_hooks.read_text()) == unrelated and legacy.is_file()
+
+    asyncio.run(scenario())
 
 
 def test_pre_invocation_accepts_agents_hook_cwd_and_extracts_visible_prompt(tmp_path, monkeypatch):

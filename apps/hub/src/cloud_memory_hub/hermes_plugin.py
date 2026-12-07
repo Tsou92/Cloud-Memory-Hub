@@ -1,4 +1,4 @@
-"""Opt-in Hermes terminal hooks for an explicitly bound workspace."""
+"""Opt-in Hermes terminal hooks for device and project bindings."""
 
 import json
 import os
@@ -8,6 +8,19 @@ from pathlib import Path
 
 MAX_BYTES = 64 * 1024
 MAX_BINDINGS_BYTES = 1024 * 1024
+
+
+def _supported_command(command, arguments):
+    return (
+        isinstance(command, list)
+        and all(isinstance(argument, str) for argument in command)
+        and len(command) == 3 + len(arguments)
+        and Path(command[0]).is_absolute()
+        and Path(command[0]).name in {"cloud-memory-agent", "cloud-memory-agent.exe"}
+        and command[1] == "--config-file"
+        and Path(command[2]).is_absolute()
+        and command[3:] == arguments
+    )
 
 
 def _binding(workspace):
@@ -26,21 +39,16 @@ def _binding(workspace):
     entries = value.get("bindings")
     if not isinstance(entries, list):
         return None
-    for entry in entries:
-        if not isinstance(entry, dict) or entry.get("workspace") != str(workspace):
-            continue
-        command = entry.get("command")
-        if (
-            isinstance(command, list)
-            and len(command) == 6
-            and all(isinstance(argument, str) for argument in command)
-            and Path(command[0]).is_absolute()
-            and Path(command[0]).name == "cloud-memory-agent"
-            and command[1] == "--config-file"
-            and Path(command[2]).is_absolute()
-            and command[3:] == ["hermes-hook", "--workspace", str(workspace)]
-        ):
-            return command
+    if workspace is not None:
+        for entry in entries:
+            if not isinstance(entry, dict) or entry.get("workspace") != str(workspace):
+                continue
+            command = entry.get("command")
+            if _supported_command(command, ["hermes-hook", "--workspace", str(workspace)]):
+                return command
+    device = value.get("device_command")
+    if _supported_command(device, ["hermes-hook", "--device"]):
+        return device
     return None
 
 
@@ -56,15 +64,17 @@ def _forward(context, event, field, text, session_id, turn_id):
         ):
             return None
         reported = context.session_cwd()
-        if not reported or not Path(reported).is_absolute():
-            return None
-        workspace = Path(reported).resolve(strict=True)
+        workspace = (
+            Path(reported).resolve()
+            if isinstance(reported, str) and reported and Path(reported).is_absolute()
+            else None
+        )
         command = _binding(workspace)
         if not command:
             return None
         hook = {
             "hook_event_name": event,
-            "cwd": str(workspace),
+            "cwd": str(workspace) if workspace is not None else None,
             "session_id": session_id,
             "turn_id": turn_id,
             field: text,

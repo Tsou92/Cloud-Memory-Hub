@@ -15,7 +15,7 @@ Share project memory. Pick up next turn.</p>
   <a href="https://memoryhub.tsounas.cn"><img src="https://img.shields.io/badge/Website-Cloud_Memory_Hub-5644cb?style=flat-square" alt="产品主页"></a>
 </p>
 
-Cloud Memory Hub 是可部署在 **NAS 或本机 Docker** 上的开源服务。设备配对到同一个项目后，已启用项目钩子的 Agent 可在下一轮召回相关会话摘要。需要更多细节时可读取已采集的 Markdown 原文，通用 MCP 也支持显式读写和交接。
+Cloud Memory Hub 是可部署在 **NAS 或本机 Docker** 上的开源服务。每台电脑配对一次，受支持的 Agent 即可从普通会话同步可见消息，并在下一轮召回相关记忆。共享项目可关联 Git 仓库，也可以单独配对一个项目。需要更多细节时，可通过 MCP 读取 Markdown 原文、写入记忆或保存交接。
 
 Cloud Memory Hub is an open-source, self-hosted service for sharing project memory across authorized devices and agents. Supported hosts can recall session context on the next turn. MCP tools also let agents save and load task handoffs explicitly.
 
@@ -48,7 +48,7 @@ Cloud Memory Hub is an open-source, self-hosted service for sharing project memo
 **Windows NAS 安装向导。** 在 PowerShell 运行下方命令，按提示输入 NAS 的 SSH 信息并检查环境。电脑无需预装 Docker 或 Python。 [向导使用说明](docs/nas-installation.md#windows-nas-安装向导)
 
 ```powershell
-& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.22/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Wizard
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.23/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Wizard
 ```
 
 已有 Hub 可在原实例上升级。支持后台更新的发行版在「系统设置 → 版本更新」显示可用版本。 [GitHub Releases](https://github.com/Tsou92/Cloud-Memory-Hub/releases) · [升级指南](docs/development-runtime.md#已有实例升级保持配置和身份)
@@ -59,20 +59,20 @@ Cloud Memory Hub is an open-source, self-hosted service for sharing project memo
 
 在 NAS 开启 Docker Compose 和 SSH，并准备已登录的 Tailscale 或可访问的 HTTPS 入口。NAS 上还需要 `curl`、`sha256sum`、`tar`、`flock` 和 `python3`，安装器只检查、不代装。在任意目录运行对应电脑系统的命令，把 `USER@NAS` 换成 NAS 的 SSH 用户名与地址，或已有的 SSH 别名。
 
-命令使用 [v0.1.22 的正式附件](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.22)。
+命令使用 [v0.1.23 的正式附件](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.23)。
 
 <!-- website-install:nas -->
 
 **Mac / Linux 终端**
 
 ```sh
-(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.22/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --nas USER@NAS --nas-only)
+(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.23/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --nas USER@NAS --nas-only)
 ```
 
 **Windows PowerShell**
 
 ```powershell
-& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.22/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Nas 'USER@NAS'
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.23/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Nas 'USER@NAS'
 ```
 
 <!-- /website-install -->
@@ -81,7 +81,7 @@ Cloud Memory Hub is an open-source, self-hosted service for sharing project memo
 
 1. 等安装器输出管理页地址。首次运行需要下载并导入镜像。
 2. 在安装器打开的初始化页输入 `admin`，设置自己的新密码后进入后台。
-3. 在后台创建项目，进入「设备与接入」，用页面生成的命令或话术配对。
+3. 进入后台「设备与接入」，点击「连接电脑」。按页面给出的命令配对本机。
 
 安装器会识别 NAS 上的原生 Tailscale 或单个官方 Tailscale 容器。[首装参数与手动部署](docs/nas-installation.md) · [已有实例升级](docs/development-runtime.md#已有实例升级保持配置和身份)
 
@@ -95,13 +95,13 @@ Cloud Memory Hub is an open-source, self-hosted service for sharing project memo
 **Mac / Linux 终端**
 
 ```sh
-(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.22/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --local)
+(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.23/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --local)
 ```
 
 **Windows PowerShell**
 
 ```powershell
-& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.22/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Local
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.23/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Local
 ```
 
 <!-- /website-install -->
@@ -110,9 +110,9 @@ Cloud Memory Hub is an open-source, self-hosted service for sharing project memo
 
 ## 🔌 三步使用
 
-1. **生成连接。** 在 Hub 的「设备与接入」中选择项目、填写设备名称并选择 Agent。每台电脑分别生成链接，共享同一个项目。
-2. **安装连接。** 在目标电脑运行页面生成的一条命令，或把安装话术交给 Agent。Apple Silicon Mac 上的 Claude Code CLI 和 Codex 默认准备专用共享目录。要沿用已有项目，可以先在 Agent 中打开项目，再把话术发给它。
-3. **开始共享。** 在 Agent 中打开安装结果显示的目录。Codex 首次按界面提示信任已安装的钩子一次，然后正常对话即可。另一端先收到会话摘要，需要细节时再读 Markdown 原文。其他宿主可通过 MCP 接入。详见[接入指南](docs/client-installation.md)。
+1. **生成连接。** 在 Hub 的「设备与接入」点击「连接电脑」，为每台电脑分别生成链接。
+2. **安装连接。** 在目标电脑运行页面生成的一条命令。安装器可以自动检测本机支持的 Agent。按宿主提示审查钩子或重新加载插件。
+3. **开始会话。** 在受支持的 Agent 中打开任意目录或空白会话。Hub 会按当前问题召回相关记忆，并在回答结束后同步可见内容。后台可查看最近钩子和 Hub 回执。详见[接入指南](docs/client-installation.md)。
 
 会话接续传递任务上下文。通用 MCP 也提供显式读取和交接工具；本机旧历史与其他宿主的采集范围见[接入指南](docs/client-installation.md)。
 
@@ -120,7 +120,7 @@ Cloud Memory Hub is an open-source, self-hosted service for sharing project memo
 
 ## 配置 Claude Code 和 Codex 的 MCP
 
-**默认走一次性链接。** 在 Hub 的「设备与接入」为 Claude Code 或 Codex 生成连接，复制页面给出的安装命令到目标电脑，然后重新加载 MCP。打开安装结果显示的项目目录，检查工具列表能否看到 `session_briefs` 和 `handoff_save`。在支持的宿主上，自动召回由项目钩子触发，Codex 首次需要按宿主提示审查并信任钩子。
+在 Hub 的「设备与接入」为 Claude Code 或 Codex 生成连接，复制页面给出的安装命令到目标电脑，然后重新加载 MCP。检查工具列表是否包含 `session_briefs` 和 `handoff_save`。使用设备级自动记忆时，Codex 首次按宿主提示审查并信任用户级钩子。
 
 <details>
 <summary>手动配置 Mac 客户端（JSON / TOML）</summary>
@@ -163,8 +163,9 @@ args = ["--config-file", "/path/to/private/agent.json"]
 | 能力 | 已做到什么 |
 | --- | --- |
 | 跨设备共享与交接 | 已有真实 NAS、两台 Mac 的 MCP 读写与任务交接验证；不同版本的复验范围见[验收记录](docs/reviews/2026-11-10-final-artifact-acceptance.md)。 |
+| 设备级自动记忆 | 每台电脑配对一次，普通目录和空白会话也可参与接续。Claude Code、Codex、OpenCode、Hermes、WorkBuddy 的实际验证范围见[验证记录](docs/verification.md)。 |
 | Claude Code CLI / Codex 桌面 | Apple Silicon Mac 可安装项目钩子。Codex 桌面已在 NAS 上用两个真实聊天验证自动上传与接续；新项目首次按宿主提示信任钩子。 |
-| 更多 Agent | 提供通用 MCP / Skill 接口；OpenCode、Hermes 等可按接口接入，但尚未完成所有宿主的读写实测。 |
+| 其他接入方式 | DeepSeek Harness 支持用户级插件。T3 Code 支持按项目接入和来源增量采集。通用 Agent 可通过 MCP / Skill 按需读写。见[接入指南](docs/client-installation.md)。 |
 | 网页与备份 | 管理项目、记忆、原文、设备连接和备份；恢复操作与演练范围见[备份与恢复](docs/backup-and-recovery.md)。 |
 
 记忆提炼需要可用的模型接口。使用外部 API 时，相关内容会发送给你配置的服务商；密钥只填在自己的 Hub 设置页，不要放进共享记忆或公开仓库。

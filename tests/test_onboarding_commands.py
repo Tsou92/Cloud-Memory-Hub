@@ -29,17 +29,18 @@ const document = {getElementById(id) {
   if (!elements.has(id)) elements.set(id, {
     value: id === 'agent' ? input.agent : 'unix',
     selectedOptions: [{text: input.agent === 'antigravity' ? 'T3 Code (Antigravity)' : 'Codex'}],
-    addEventListener() {}, focus() {}, select() {}
+    addEventListener() {}, focus() {}, select() {}, prepend() {}
   });
   return elements.get(id);
 }};
 vm.runInNewContext(input.script, {
-  URLSearchParams, document,
+  URLSearchParams, document, Option: function () {},
   location: {hash: input.fragment, pathname:'/hub/connect'},
   history: {replaceState() {}}, navigator: {userAgent: input.windows ? 'Windows' : 'Mac'}
 });
 process.stdout.write(JSON.stringify({
-  command: elements.get('command').value, prompt: elements.get('prompt').value
+  command: elements.get('command').value, prompt: elements.get('prompt').value,
+  capability: elements.get('automation-capability').textContent
 }));
 """
 
@@ -91,7 +92,7 @@ def bootstrap_server(mode, windows, *, expect_managed=None):
 
 @unittest.skipUnless(shutil.which("node"), "Command generation needs a JavaScript runtime")
 class CopiedCommandTests(unittest.TestCase):
-    def instructions(self, origin, *, windows, agent="codex"):
+    def instructions(self, origin, *, windows, agent="codex", device=False):
         assignment = next(
             node
             for node in ast.parse(SOURCE.read_text(encoding="utf-8")).body
@@ -111,6 +112,8 @@ class CopiedCommandTests(unittest.TestCase):
             "__CMH_HUB_POWERSHELL_FETCH__", json.dumps(values["HUB_POWERSHELL_FETCH"])
         )
         fragment = "#pairing_id=00000000-0000-4000-8000-000000000001&secret=" + "A" * 43
+        if device:
+            fragment += "&mode=device"
         result = subprocess.run(
             [shutil.which("node"), "-e", NODE_HARNESS],
             input=json.dumps(
@@ -176,6 +179,27 @@ class CopiedCommandTests(unittest.TestCase):
         self.assertIn("T3 Code (Antigravity)", agy_prompt)
         self.assertNotIn("Codex", agy_prompt)
         self.assertNotIn("审查并信任钩子", agy_prompt)
+
+    def test_device_prompt_shows_automation_only_on_supported_platforms(self):
+        origin = "https://example.invalid"
+        codex = self.instructions(origin, windows=True, device=True)
+        self.assertIn("Windows x64", codex["capability"])
+        self.assertIn("设备级自动记忆", codex["prompt"])
+        self.assertNotIn("--managed-workspace", codex["command"])
+
+        workbuddy = self.instructions(origin, windows=True, agent="workbuddy", device=True)
+        self.assertIn("MCP 按需读写", workbuddy["capability"])
+        self.assertNotIn("设备级自动记忆", workbuddy["prompt"])
+        mac = self.instructions(origin, windows=False, agent="workbuddy", device=True)
+        self.assertIn("Apple Silicon Mac", mac["capability"])
+        self.assertIn("设备级自动记忆", mac["prompt"])
+        antigravity = self.instructions(origin, windows=False, agent="antigravity", device=True)
+        self.assertIn("设备级自动记忆", antigravity["prompt"])
+        antigravity_windows = self.instructions(
+            origin, windows=True, agent="antigravity", device=True
+        )
+        self.assertIn("MCP 按需读写", antigravity_windows["capability"])
+        self.assertNotIn("设备级自动记忆", antigravity_windows["prompt"])
 
     def check_download(self, *, windows, powershell_runtime=None):
         for mode in ("not_found", "partial", "empty", "redirect", "complete", "installer_failure"):

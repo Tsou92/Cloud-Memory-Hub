@@ -1,10 +1,9 @@
 """Explicit, private configuration shared by MCP and the small Agent CLI."""
 
-import os
-import stat
 from dataclasses import dataclass
 from pathlib import Path
 
+from cloud_memory_hub.client_files import read_private_client_file
 from cloud_memory_hub.events import canonical_uuid
 from cloud_memory_hub.local_outbox import LocalOutbox
 from cloud_memory_hub.privacy import CredentialFilter, PrivacyError, parse_json
@@ -17,20 +16,7 @@ class AgentConfigurationError(ValueError):
 
 
 def _private_json(path):
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(descriptor, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_mode & 0o077
-            or info.st_uid != os.getuid()
-            or info.st_nlink != 1
-        ):
-            raise ValueError
-        data = stream.read(4097)
-    if len(data) > 4096:
-        raise ValueError
-    return parse_json(data)
+    return parse_json(read_private_client_file(path))
 
 
 @dataclass(frozen=True, slots=True)

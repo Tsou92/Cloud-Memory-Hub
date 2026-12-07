@@ -1,0 +1,12 @@
+--- a/memhub/apps/core/tests/test_sedimentation_switch.py
++++ b/memhub/apps/core/tests/test_sedimentation_switch.py
+@@ -33,7 +33,8 @@
+ )
+ from one_memory.secrets import InMemorySecretStore
+
+-NOW = datetime(2026, 9, 9, tzinfo=UTC)
++# These fixtures must stay within the supervisor's real extraction window.
++NOW = datetime.now(UTC)
+
+
+ class _Flag:

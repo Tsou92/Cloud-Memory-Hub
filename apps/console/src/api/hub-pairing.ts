@@ -32,6 +32,31 @@ export interface DeviceInventory {
   computers: AuthorizedComputer[] | null;
 }
 
+export const automaticAgentNames = {
+  "claude-code": "Claude Code",
+  codex: "Codex",
+  opencode: "OpenCode",
+  hermes: "Hermes",
+  "deepseek-harness": "DeepSeek Harness",
+};
+
+type AutomaticAgent = keyof typeof automaticAgentNames;
+export interface AutomaticAgentStatus {
+  adapter: AutomaticAgent;
+  installed: boolean;
+  queued: number;
+  reported_at: string;
+  last_hook_at: string | null;
+  last_recall: string | null;
+  last_receipt_at: string | null;
+}
+
+export interface AutomaticDevice {
+  device_id: string;
+  display_name: string;
+  agents: AutomaticAgentStatus[];
+}
+
 export interface PairSource {
   source_id: string;
   device_id: string;
@@ -101,6 +126,9 @@ const phases = [
 ];
 
 const messages: Record<string, string> = {
+  automatic_repository_already_assigned: "此仓库已归属另一个项目。",
+  automatic_repository_limit: "已达到自动归属仓库数量上限。",
+  automatic_project_required: "请使用有效的共享项目。",
   revision_conflict: "设备或来源已被其他操作修改，请刷新列表核对后再继续。",
   computer_assignment_changed: "这条授权的所属电脑已被修改，请刷新列表后重试。",
   computer_name_in_use: "这个电脑名称已存在，请从列表中选择，或为另一台电脑填写新名称。",
@@ -309,6 +337,47 @@ export async function getDeviceInventory(signal?: AbortSignal): Promise<DeviceIn
     devices.some((item) => item.computer_id && !knownIds.has(item.computer_id))
   ) invalid();
   return { devices, computers };
+}
+
+export async function getAutomaticDevices(signal: AbortSignal): Promise<AutomaticDevice[]> {
+  const response = object(await request("automatic/status", "GET", undefined, signal));
+  if (!Array.isArray(response.devices)) invalid();
+  return response.devices.map((value) => {
+    const row = object(value);
+    if (!identity(row.device_id) || typeof row.display_name !== "string" || !Array.isArray(row.agents))
+      invalid();
+    const agents = row.agents.map((record) => {
+      const item = object(record);
+      if (
+        typeof item.adapter !== "string" ||
+        !Object.hasOwn(automaticAgentNames, item.adapter) ||
+        typeof item.installed !== "boolean" ||
+        typeof item.queued !== "number" ||
+        !Number.isSafeInteger(item.queued) || item.queued < 0 ||
+        typeof item.reported_at !== "string" ||
+        !["last_hook_at", "last_recall", "last_receipt_at"].every(
+          (key) => item[key] === null || typeof item[key] === "string",
+        )
+      ) invalid();
+      return item as unknown as AutomaticAgentStatus;
+    });
+    return { device_id: row.device_id, display_name: row.display_name, agents };
+  });
+}
+
+export async function registerAutomaticRepository(scope: string, key: string) {
+  const repository_key = key.trim().toLowerCase();
+  if (!identity(scope) || !/^[a-f0-9]{64}$/.test(repository_key))
+    throw new PairingError("invalid_request");
+  const result = object(await request("automatic/projects", "POST", { scope_id: scope, repository_key }));
+  if (result.scope_id !== scope || result.repository_key !== repository_key) invalid();
+}
+
+export async function enableDeviceAutomaticMemory(current: PairDevice) {
+  const result = object(await request(`devices/${current.device_id}/automatic`, "POST", {
+    expected_revision: current.revision,
+  }));
+  if (device(result.device).device_id !== current.device_id || !identity(result.scope_id)) invalid();
 }
 
 export async function assignDeviceComputer(

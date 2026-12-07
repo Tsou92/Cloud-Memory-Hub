@@ -7,14 +7,14 @@
  * and recall stay in that command; this file only translates events.
  *
  * Bindings come from ~/.cloud-memory-hub/dsh-capture.json, written by
- * `cloud-memory-setup automation --agent dsh`. A session is captured only when
- * its cwd equals a bound workspace exactly; nothing is guessed from paths.
+ * `cloud-memory-setup automation --agent dsh`. Exact workspace bindings take
+ * priority. An enabled device binding forwards all other ordinary sessions.
  */
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 
 export const name = 'cloud-memory-hub-capture'
 export const inject = ['agents']
@@ -26,13 +26,22 @@ export function bindingsFile() {
 }
 
 export function bindingFor(cwd, file = bindingsFile()) {
-  if (!cwd) return undefined
   try {
     const document = JSON.parse(readFileSync(file, 'utf8'))
     if (document?.schema_version !== 1 || !Array.isArray(document.bindings)) return undefined
-    return document.bindings.find(
+    const project = cwd && document.bindings.find(
       (item) => item?.workspace === cwd && Array.isArray(item.command) && item.command.length > 0,
     )
+    if (project) return project
+    const command = document.device_command
+    if (Array.isArray(command) && command.length === 5 &&
+      command.every((part) => typeof part === 'string') && isAbsolute(command[0]) &&
+      ['cloud-memory-agent', 'cloud-memory-agent.exe'].includes(basename(command[0])) &&
+      command[1] === '--config-file' && isAbsolute(command[2]) &&
+      command[3] === 'dsh-hook' && command[4] === '--device') {
+      return { workspace: cwd || undefined, command, device: true }
+    }
+    return undefined
   } catch {
     return undefined
   }
@@ -109,16 +118,22 @@ export function createHooks({ resolveBinding = bindingFor, run = runHook } = {})
       const binding = session && resolveBinding(session.cwd)
       if (!binding) return decision
       const injected = []
-      for (const message of decision.messages || []) {
-        if (message?.source?.kind !== 'user') continue
-        const prompt = textOf(message)
-        if (!prompt) continue
+      const messages = (decision.messages || [])
+        .filter((message) => message?.source?.kind === 'user')
+        .map((message) => ({ turnId: message.id || `turn:${turn}:user`, text: textOf(message) }))
+        .filter((message) => message.text)
+      const key = typeof turn === 'number' || typeof turn === 'string' ? `turn:${turn}` : undefined
+      if (binding.device && !key) return decision
+      const prompts = binding.device && messages.length
+        ? [{ turnId: key, text: messages.map((message) => message.text).join('\n\n') }]
+        : messages
+      for (const { turnId, text } of prompts) {
         const output = await run(binding, {
           hook_event_name: 'UserPromptSubmit',
           cwd: session.cwd,
           session_id: session.id,
-          turn_id: message.id || `turn:${turn}:user`,
-          prompt,
+          turn_id: turnId,
+          prompt: text,
         })
         const context = output?.hookSpecificOutput?.additionalContext
         if (typeof context === 'string' && context.trim()) {
@@ -136,6 +151,7 @@ export function createHooks({ resolveBinding = bindingFor, run = runHook } = {})
       const session = sessionOf(agent)
       const binding = session && resolveBinding(session.cwd)
       if (!binding) return
+      if (binding.device && typeof turn !== 'number' && typeof turn !== 'string') return
       const events = agent.session.snapshotEvents?.() ?? []
       const text = finalAssistantText(events)
       if (!text) return
@@ -144,7 +160,7 @@ export function createHooks({ resolveBinding = bindingFor, run = runHook } = {})
         hook_event_name: 'Stop',
         cwd: session.cwd,
         session_id: session.id,
-        turn_id: `turn:${turn}:assistant`,
+        turn_id: binding.device ? `turn:${turn}` : `turn:${turn}:assistant`,
         last_assistant_message: text,
       })
     },

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from cloud_memory_hub.client_files import check_windows_private_path
 from cloud_memory_hub.events import (
     EventEnvelope,
     EventError,
@@ -18,6 +19,7 @@ from cloud_memory_hub.events import (
     prepare_event,
     require_current_filter,
 )
+from cloud_memory_hub.onboarding.connect import ConnectError, ensure_dir, secure
 from cloud_memory_hub.privacy import CredentialFilter, PrivacyError, parse_json
 
 OUTBOX_VERSION = 2
@@ -51,6 +53,12 @@ class EventMetadata:
 
 
 def _private(path: Path, *, directory=False):
+    if os.name == "nt":
+        try:
+            check_windows_private_path(path, directory=directory)
+        except ValueError:
+            raise OutboxError("unsafe_outbox_path") from None
+        return
     info = path.lstat()
     kind = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
     if (
@@ -60,6 +68,16 @@ def _private(path: Path, *, directory=False):
         or (not directory and info.st_nlink != 1)
     ):
         raise OutboxError("unsafe_outbox_path")
+
+
+def _create_private_file(path):
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+    os.close(os.open(path, flags, 0o600))
+    if os.name == "nt":
+        try:
+            secure(path)
+        except ConnectError:
+            raise OutboxError("unsafe_outbox_path") from None
 
 
 class LocalOutbox:
@@ -98,11 +116,16 @@ class LocalOutbox:
             raise OutboxError("invalid_binding") from None
         path = path.absolute()
         try:
-            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            _private(path.parent, directory=True)
-            descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-            os.close(descriptor)
-            with sqlite3.connect(path) as db:
+            if os.name == "nt":
+                try:
+                    ensure_dir(path.parent, private=True)
+                except ConnectError:
+                    raise OutboxError("unsafe_outbox_path") from None
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                _private(path.parent, directory=True)
+            _create_private_file(path)
+            with closing(sqlite3.connect(path)) as db, db:
                 db.executescript("""
                     BEGIN IMMEDIATE;
                     CREATE TABLE binding (
@@ -174,8 +197,7 @@ class LocalOutbox:
 
     @staticmethod
     def _backup_locked(path: Path, backup: Path) -> None:
-        descriptor = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-        os.close(descriptor)
+        _create_private_file(backup)
         # A distinct reader can back up while the migration connection excludes
         # other writers. backup() on that write connection can wait on itself.
         started = time.monotonic()
@@ -194,13 +216,14 @@ class LocalOutbox:
             if target.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                 raise OutboxError("outbox_backup_invalid")
         _private(backup)
-        with backup.open("rb") as stream:
+        with backup.open("r+b") as stream:
             os.fsync(stream.fileno())
-        descriptor = os.open(backup.parent, os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+        if os.name != "nt":
+            descriptor = os.open(backup.parent, os.O_RDONLY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
 
     @staticmethod
     def _check_base_schema(db):
@@ -254,6 +277,35 @@ class LocalOutbox:
                 db.close()
         except (sqlite3.Error, OSError):
             raise OutboxError("outbox_unavailable") from None
+
+    def automatic_binding(self, turn_id, proposed):
+        """Persist the first authorized scope before either half of a turn is sent."""
+        with self._connection(writing=True) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS automatic_turn_bindings (
+                turn_id TEXT PRIMARY KEY, scope_id TEXT NOT NULL, source_id TEXT NOT NULL
+            ) WITHOUT ROWID""")
+            db.execute("""CREATE TABLE IF NOT EXISTS automatic_turn_repositories (
+                turn_id TEXT PRIMARY KEY REFERENCES automatic_turn_bindings(turn_id),
+                repository_key TEXT
+            ) WITHOUT ROWID""")
+            if proposed is not None:
+                scope_id, source_id, repository_key = proposed
+                added = db.execute(
+                    "INSERT OR IGNORE INTO automatic_turn_bindings VALUES (?, ?, ?)",
+                    (turn_id, scope_id, source_id),
+                )
+                if added.rowcount:
+                    db.execute(
+                        "INSERT INTO automatic_turn_repositories VALUES (?, ?)",
+                        (turn_id, repository_key),
+                    )
+            row = db.execute(
+                "SELECT b.scope_id,b.source_id,r.repository_key "
+                "FROM automatic_turn_bindings b JOIN automatic_turn_repositories r USING(turn_id) "
+                "WHERE turn_id=?",
+                (turn_id,),
+            ).fetchone()
+            return tuple(row) if row is not None else None
 
     def enqueue(self, raw: object) -> dict:
         try:
@@ -324,16 +376,39 @@ class LocalOutbox:
             return "missing"
         return "matching" if row[0] == payload_digest else "conflict"
 
-    def pending(self, *, limit: int = 32) -> tuple[PendingEvent, ...]:
-        if type(limit) is not int or not 1 <= limit <= 256:
+    def uses_automatic_bindings(self):
+        with self._connection() as db:
+            return (
+                db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='automatic_turn_bindings'"
+                ).fetchone()
+                is not None
+            )
+
+    def pending(
+        self, *, limit: int = 32, excluded_sources=(), after_sequence: int = 0
+    ) -> tuple[PendingEvent, ...]:
+        if (
+            type(limit) is not int
+            or not 1 <= limit <= 256
+            or type(after_sequence) is not int
+            or after_sequence < 0
+        ):
             raise OutboxError("invalid_batch_limit")
+        excluded = tuple(excluded_sources)
+        source_filter = ""
+        if excluded:
+            placeholders = ",".join("?" for _ in excluded)
+            source_filter = f"AND json_extract(payload,'$.source_id') NOT IN ({placeholders}) "
         with self._connection() as db:
             rows = db.execute(
-                "SELECT * FROM events WHERE status='queued' AND NOT EXISTS "
+                "SELECT * FROM events WHERE sequence>? AND status='queued' AND NOT EXISTS "
                 "(SELECT 1 FROM delivery_rejections "
                 "WHERE delivery_rejections.event_id=events.event_id) "
-                "ORDER BY sequence LIMIT ?",
-                (limit,),
+                + source_filter
+                + "ORDER BY sequence LIMIT ?",
+                (after_sequence, *excluded, limit),
             ).fetchall()
         result = []
         for row in rows:

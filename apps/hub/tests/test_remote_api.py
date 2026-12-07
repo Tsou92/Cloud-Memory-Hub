@@ -59,6 +59,8 @@ def test_device_lifecycle_through_real_core_boundary(tmp_path):
                     "event_upload",
                     "source_preflight",
                     "scoped_reads",
+                    "automatic_delivery_status",
+                    "automatic_repository_guard",
                 ]
                 assert token not in session.text
                 instance_id = session.json()["instance_id"]

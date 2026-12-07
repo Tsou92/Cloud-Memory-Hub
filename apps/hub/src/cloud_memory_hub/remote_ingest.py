@@ -16,6 +16,7 @@ from one_memory.imports.models import (
 from one_memory.memory_server.contracts import BatchIdentity, WriteRequest, internal_session_id_for
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
 
+from cloud_memory_hub.automatic_contract import AUTOMATIC_SOURCE_PREFIX, REPOSITORY_FIELD
 from cloud_memory_hub.events import (
     EventEnvelope,
     EventError,
@@ -79,7 +80,10 @@ def write_request(event: EventEnvelope, *, request_id: str | None = None) -> Wri
     """Deterministic SDK inputs: retry timestamps must never change the job."""
     if event.kind == "conversation_turn":
         content = Conversation.model_validate(event.content)
-        messages, metadata = content.messages, content.metadata
+        messages = content.messages
+        metadata = {
+            key: value for key, value in content.metadata.items() if key != REPOSITORY_FIELD
+        }
     else:
         operation = Operation.model_validate(event.content)
         metadata = operation.metadata
@@ -178,45 +182,51 @@ class RemoteIngest:
         self.suppressed = lambda scope: {}
         self.require_source_allowed = lambda event: None
         self.require_source_rules = lambda scope: None
+        self.require_event_repository = None
         self.enroll_request = None
         with access._connection(writing=not self.read_only) as db:
-            extension = db.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='cmh_ingest_schema'"
-            ).fetchone()
-            if extension is None:
-                if self.read_only:
-                    raise AccessError("ingest_store_missing", 503)
-                if db.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' "
-                    "AND name IN ('cmh_sources','cmh_event_receipts')"
-                ).fetchone():
-                    raise AccessError("ingest_store_unrecognized", 503)
-                db.execute(
-                    "CREATE TABLE cmh_ingest_schema (id INTEGER PRIMARY KEY CHECK(id=1), "
-                    "version INTEGER NOT NULL)"
-                )
-                db.execute("""CREATE TABLE cmh_sources (
-                    source_id TEXT PRIMARY KEY,
-                    device_id TEXT NOT NULL REFERENCES devices(device_id),
-                    scope_id TEXT NOT NULL REFERENCES projects(project_id),
-                    adapter_id TEXT NOT NULL, display_name TEXT NOT NULL,
-                    revision INTEGER NOT NULL,
-                    status TEXT NOT NULL CHECK(status IN ('active','revoked'))
-                )""")
-                db.execute("""CREATE TABLE cmh_event_receipts (
-                    device_id TEXT NOT NULL REFERENCES devices(device_id), event_id TEXT NOT NULL,
-                    source_id TEXT NOT NULL REFERENCES cmh_sources(source_id),
-                    scope_id TEXT NOT NULL,
-                    conversation_id TEXT NOT NULL, record_id TEXT NOT NULL,
-                    revision INTEGER NOT NULL,
-                    payload_digest TEXT NOT NULL, receipt_id TEXT NOT NULL,
-                    request_id TEXT NOT NULL, payload_json TEXT NOT NULL,
-                    PRIMARY KEY(device_id,event_id),
-                    UNIQUE(source_id,conversation_id,record_id,revision)
-                )""")
-                create_archive_indexes(db)
-                db.execute("INSERT INTO cmh_ingest_schema VALUES (1,?)", (ARCHIVE_VERSION,))
-            self._check_schema(db)
+            self._initialize_schema(db, read_only=self.read_only)
+
+    @classmethod
+    def _initialize_schema(cls, db, *, read_only=False):
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cmh_ingest_schema'"
+        ).fetchone():
+            cls._check_schema(db)
+            return
+        if read_only:
+            raise AccessError("ingest_store_missing", 503)
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name IN ('cmh_sources','cmh_event_receipts')"
+        ).fetchone():
+            raise AccessError("ingest_store_unrecognized", 503)
+        db.execute(
+            "CREATE TABLE cmh_ingest_schema (id INTEGER PRIMARY KEY CHECK(id=1), "
+            "version INTEGER NOT NULL)"
+        )
+        db.execute("""CREATE TABLE cmh_sources (
+            source_id TEXT PRIMARY KEY,
+            device_id TEXT NOT NULL REFERENCES devices(device_id),
+            scope_id TEXT NOT NULL REFERENCES projects(project_id),
+            adapter_id TEXT NOT NULL, display_name TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('active','revoked'))
+        )""")
+        db.execute("""CREATE TABLE cmh_event_receipts (
+            device_id TEXT NOT NULL REFERENCES devices(device_id), event_id TEXT NOT NULL,
+            source_id TEXT NOT NULL REFERENCES cmh_sources(source_id),
+            scope_id TEXT NOT NULL,
+            conversation_id TEXT NOT NULL, record_id TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            payload_digest TEXT NOT NULL, receipt_id TEXT NOT NULL,
+            request_id TEXT NOT NULL, payload_json TEXT NOT NULL,
+            PRIMARY KEY(device_id,event_id),
+            UNIQUE(source_id,conversation_id,record_id,revision)
+        )""")
+        create_archive_indexes(db)
+        db.execute("INSERT INTO cmh_ingest_schema VALUES (1,?)", (ARCHIVE_VERSION,))
+        cls._check_schema(db)
 
     @staticmethod
     def _check_schema(db):
@@ -247,7 +257,7 @@ class RemoteIngest:
         with self._database(writing=True) as db:
             return self._create_source(db, registration)
 
-    def _create_source(self, db, registration):
+    def _create_source(self, db, registration, *, source_id=None):
         """Register in the existing access transaction; never open a nested checkout."""
         device = db.execute(
             "SELECT status FROM devices WHERE device_id=?", (registration.device_id,)
@@ -259,7 +269,7 @@ class RemoteIngest:
         ).fetchone():
             raise AccessError("unknown_scope", 422)
         source = {
-            "source_id": str(uuid4()),
+            "source_id": source_id if source_id is not None else str(uuid4()),
             **registration.model_dump(),
             "revision": 1,
             "status": "active",
@@ -383,6 +393,13 @@ class RemoteIngest:
                 (event.source_id, event.conversation_id, event.record_id, event.revision),
             ).fetchone():
                 raise AccessError("record_revision_conflict", 409)
+            source_adapter = db.execute(
+                "SELECT adapter_id FROM cmh_sources WHERE source_id=?", (event.source_id,)
+            ).fetchone()[0]
+            if source_adapter.startswith(AUTOMATIC_SOURCE_PREFIX):
+                if self.require_event_repository is None:
+                    raise AccessError("automatic_memory_not_enabled", 403)
+                self.require_event_repository(db, event)
             self.require_source_allowed(event)
             # Compatibility for forget operations created before durable source
             # targets: their retained receipts still prove the stable identity.

@@ -1,5 +1,7 @@
 # Hy-Memory / MemHub 复用评估
 
+2026-12-04 WorkBuddy 设备级接入复用固定上游 `memhub/packages/host-bridge/src/codebuddy-plugin.ts` 的市场清单、插件清单和钩子入口，以及 `one_memory.live_capture` 的可见内容过滤。本项目调用 WorkBuddy 桌面包内置的插件管理器维护宿主注册表，沿用 NAS 设备授权、用户级路由和持久队列。原生探针验证同一轮两个事件的 `generation_id` 一致。见 [ADR-0082](../adr/0082-device-automatic-memory.md) 和[验证记录](../verification.md)。
+
 2026-11-11 一次首装：既有发行 Compose 和 Hub 初始化负责服务安装，现有项目／邀请 API 和一次性链接安装器负责首台接入。固定上游的桌面初始化不部署独立 NAS，也不串联 Hub 的 SSH、持久卷和设备授权，因此增加小型入口编排，继续使用原鉴权和采集。见 [ADR-0070](../adr/0070-first-install.md)。
 
 2026-11-11 自动会话接续：复用固定上游 `one_memory.live_capture._messages` 的 Claude／Codex 可见消息处理、已安装客户端私有队列和 macOS 补传服务，以及现有原文接纳、读取授权和 SDK 模型整理。固定上游摘要函数未接入 Hub 的接纳队列，已有手动交接合同也只读取显式交接原文；因此增加从现有归档投影的接续摘录与 Markdown 分页，避免另存一份正文或让接续等待记忆产物。见 [ADR-0069](../adr/0069-automatic-session-handoff.md)。
