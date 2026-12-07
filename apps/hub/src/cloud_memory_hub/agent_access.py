@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from cloud_memory_hub.automatic_contract import REPOSITORY_FIELD
 from cloud_memory_hub.events import EventEnvelope, EventError, canonical_uuid, prepare_event
 from cloud_memory_hub.local_outbox import LocalOutbox, OutboxError
 from cloud_memory_hub.privacy import CredentialFilter, PrivacyError, parse_json
@@ -89,6 +90,9 @@ def _identity(value: str | None) -> str:
 class AgentOperations:
     """Shared validation, reads and handoff format; subclasses choose durable delivery."""
 
+    automatic = False
+    repository_key = None
+
     async def _save(self, content, *, request_id, session_id):
         raise NotImplementedError
 
@@ -141,6 +145,11 @@ class AgentOperations:
     def prepare_event(self, content: dict, *, request_id, session_id, kind="operation"):
         event_id = _identity(request_id)
         conversation_id = event_id if session_id is None else _identity(session_id)
+        if kind == "conversation_turn" and self.automatic:
+            content = {
+                **content,
+                "metadata": {**content["metadata"], REPOSITORY_FIELD: self.repository_key},
+            }
         try:
             # A retry has no fresh timestamp or identity that could change its digest.
             event = prepare_event(
@@ -180,6 +189,7 @@ class AgentOperations:
                 {**request, "scope_id": scope_id},
                 privacy=self.privacy,
                 transport=self.transport,
+                repository_key=self.repository_key if scope_id != "global" else None,
             )
         except TransportError as error:
             raise AgentAccessError(error.code, retryable=error.retryable) from None
@@ -301,6 +311,8 @@ class AgentAccess(AgentOperations):
         source_id: str,
         transport=None,
         cache=None,
+        automatic=False,
+        repository_key=None,
     ):
         try:
             canonical_uuid(source_id)
@@ -329,6 +341,8 @@ class AgentAccess(AgentOperations):
         self.source_id = source_id
         self.transport = transport
         self.cache = cache
+        self.automatic = automatic
+        self.repository_key = repository_key
 
     async def capture_message(
         self, role: str, text: str, *, request_id, session_id, adapter_id="claude-code"
@@ -398,7 +412,9 @@ class AgentAccess(AgentOperations):
 
     async def _deliver(self):
         try:
-            await send_pending(self.connection, self.outbox, transport=self.transport)
+            await send_pending(
+                self.connection, self.outbox, transport=self.transport, report_automatic_status=True
+            )
         except TransportError as error:
             return error
         return None

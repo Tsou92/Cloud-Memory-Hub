@@ -16,6 +16,7 @@ from one_memory.imports.models import (
 from one_memory.memory_server.contracts import BatchIdentity, WriteRequest, internal_session_id_for
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
 
+from cloud_memory_hub.automatic_contract import AUTOMATIC_SOURCE_PREFIX, REPOSITORY_FIELD
 from cloud_memory_hub.events import (
     EventEnvelope,
     EventError,
@@ -79,7 +80,10 @@ def write_request(event: EventEnvelope, *, request_id: str | None = None) -> Wri
     """Deterministic SDK inputs: retry timestamps must never change the job."""
     if event.kind == "conversation_turn":
         content = Conversation.model_validate(event.content)
-        messages, metadata = content.messages, content.metadata
+        messages = content.messages
+        metadata = {
+            key: value for key, value in content.metadata.items() if key != REPOSITORY_FIELD
+        }
     else:
         operation = Operation.model_validate(event.content)
         metadata = operation.metadata
@@ -178,6 +182,7 @@ class RemoteIngest:
         self.suppressed = lambda scope: {}
         self.require_source_allowed = lambda event: None
         self.require_source_rules = lambda scope: None
+        self.require_event_repository = None
         self.enroll_request = None
         with access._connection(writing=not self.read_only) as db:
             self._initialize_schema(db, read_only=self.read_only)
@@ -388,6 +393,13 @@ class RemoteIngest:
                 (event.source_id, event.conversation_id, event.record_id, event.revision),
             ).fetchone():
                 raise AccessError("record_revision_conflict", 409)
+            source_adapter = db.execute(
+                "SELECT adapter_id FROM cmh_sources WHERE source_id=?", (event.source_id,)
+            ).fetchone()[0]
+            if source_adapter.startswith(AUTOMATIC_SOURCE_PREFIX):
+                if self.require_event_repository is None:
+                    raise AccessError("automatic_memory_not_enabled", 403)
+                self.require_event_repository(db, event)
             self.require_source_allowed(event)
             # Compatibility for forget operations created before durable source
             # targets: their retained receipts still prove the stable identity.

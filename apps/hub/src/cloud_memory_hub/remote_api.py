@@ -11,6 +11,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from cloud_memory_hub.automatic_contract import REPOSITORY_GUARD, REPOSITORY_HEADER
 from cloud_memory_hub.automatic_memory import (
     AutomaticDeliveryReport,
     AutomaticRoutesRequest,
@@ -239,7 +240,11 @@ def create_remote_api(
                     "event_upload",
                     "source_preflight",
                     "scoped_reads",
-                    *(["automatic_delivery_status"] if pairing_store is not None else []),
+                    *(
+                        ["automatic_delivery_status", REPOSITORY_GUARD]
+                        if pairing_store is not None
+                        else []
+                    ),
                 ],
             }
         )
@@ -313,7 +318,14 @@ def create_remote_api(
             try:
                 guarded = operation.startswith("session-") and admission is not None
                 async with admission.operation() if guarded else nullcontext():
-                    return response(await reads.read(credential, operation, body))
+                    repository_key = request.headers.get(REPOSITORY_HEADER)
+                    if repository_key is None:
+                        return response(await reads.read(credential, operation, body))
+                    check = configured_pairings().automatic.require_read_repository
+                    await run_in_threadpool(check, credential, body.scope_id, repository_key)
+                    result = await reads.read(credential, operation, body)
+                    await run_in_threadpool(check, credential, body.scope_id, repository_key)
+                    return response(result)
             except HyMemoryBridgeError:
                 raise AccessError("read_unavailable", 503) from None
 

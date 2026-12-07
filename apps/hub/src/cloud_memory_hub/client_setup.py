@@ -310,6 +310,10 @@ def _opencode_plugin(raw, project, argv):
         ensure_ascii=True,
     )
     plugin = Path(__file__).with_name("opencode_plugin.js").read_bytes()
+    if project is None:
+        plugin = plugin.replace(
+            b'id: "cloud-memory-hub.automation",', b'id: "cloud-memory-hub.device-automation",', 1
+        )
     proposed = f"const binding = {binding};\n".encode() + plugin
     if raw is not None and raw != proposed:
         raise ClientSetupError("automation_configuration_conflict")

@@ -284,13 +284,26 @@ class LocalOutbox:
             db.execute("""CREATE TABLE IF NOT EXISTS automatic_turn_bindings (
                 turn_id TEXT PRIMARY KEY, scope_id TEXT NOT NULL, source_id TEXT NOT NULL
             ) WITHOUT ROWID""")
+            db.execute("""CREATE TABLE IF NOT EXISTS automatic_turn_repositories (
+                turn_id TEXT PRIMARY KEY REFERENCES automatic_turn_bindings(turn_id),
+                repository_key TEXT
+            ) WITHOUT ROWID""")
             if proposed is not None:
-                db.execute(
+                scope_id, source_id, repository_key = proposed
+                added = db.execute(
                     "INSERT OR IGNORE INTO automatic_turn_bindings VALUES (?, ?, ?)",
-                    (turn_id, *proposed),
+                    (turn_id, scope_id, source_id),
                 )
+                if added.rowcount:
+                    db.execute(
+                        "INSERT INTO automatic_turn_repositories VALUES (?, ?)",
+                        (turn_id, repository_key),
+                    )
             row = db.execute(
-                "SELECT scope_id,source_id FROM automatic_turn_bindings WHERE turn_id=?", (turn_id,)
+                "SELECT b.scope_id,b.source_id,r.repository_key "
+                "FROM automatic_turn_bindings b JOIN automatic_turn_repositories r USING(turn_id) "
+                "WHERE turn_id=?",
+                (turn_id,),
             ).fetchone()
             return tuple(row) if row is not None else None
 
@@ -373,8 +386,15 @@ class LocalOutbox:
                 is not None
             )
 
-    def pending(self, *, limit: int = 32, excluded_sources=()) -> tuple[PendingEvent, ...]:
-        if type(limit) is not int or not 1 <= limit <= 256:
+    def pending(
+        self, *, limit: int = 32, excluded_sources=(), after_sequence: int = 0
+    ) -> tuple[PendingEvent, ...]:
+        if (
+            type(limit) is not int
+            or not 1 <= limit <= 256
+            or type(after_sequence) is not int
+            or after_sequence < 0
+        ):
             raise OutboxError("invalid_batch_limit")
         excluded = tuple(excluded_sources)
         source_filter = ""
@@ -383,12 +403,12 @@ class LocalOutbox:
             source_filter = f"AND json_extract(payload,'$.source_id') NOT IN ({placeholders}) "
         with self._connection() as db:
             rows = db.execute(
-                "SELECT * FROM events WHERE status='queued' AND NOT EXISTS "
+                "SELECT * FROM events WHERE sequence>? AND status='queued' AND NOT EXISTS "
                 "(SELECT 1 FROM delivery_rejections "
                 "WHERE delivery_rejections.event_id=events.event_id) "
                 + source_filter
                 + "ORDER BY sequence LIMIT ?",
-                (*excluded, limit),
+                (after_sequence, *excluded, limit),
             ).fetchall()
         result = []
         for row in rows:

@@ -16,6 +16,7 @@ from cloud_memory_hub.privacy import MAX_CONTENT_BYTES, CredentialFilter, Privac
 from cloud_memory_hub.read_contract import READ_OPERATIONS
 from cloud_memory_hub.source_capture import SourceConfiguration, collect_source, initialize_capture
 from cloud_memory_hub.transport import (
+    DeliveryScan,
     RemoteConnection,
     TransportError,
     read_remote,
@@ -165,10 +166,11 @@ def main() -> int:
             accepted = asyncio.run(send_pending(connection, outbox, report_automatic_status=True))
             result = {"accepted": accepted, "queued": outbox.status()["queued"]}
         elif args.command == "watch":
+            scan = DeliveryScan()
 
             async def attempt():
                 current, queue = open_outbox(args)
-                return await send_pending(current, queue, report_automatic_status=True)
+                return await send_pending(current, queue, report_automatic_status=True, scan=scan)
 
             asyncio.run(watch_delivery(attempt, lambda state: print(json.dumps(state), flush=True)))
             return 0

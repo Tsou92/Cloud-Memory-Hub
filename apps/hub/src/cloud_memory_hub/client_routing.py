@@ -36,11 +36,13 @@ _LEGACY_SETTINGS = {
     "claude-code": (".claude/settings.local.json", ".claude/settings.json"),
     "codex": (".codex/hooks.json",),
     "antigravity": (".agents/hooks.json",),
+    "opencode": (".opencode/plugins/cloud-memory-hub.js",),
 }
 _LEGACY_COMMANDS = {
     "claude-code": "claude-hook",
     "codex": "codex-hook",
     "antigravity": "antigravity-hook",
+    "opencode": "opencode-hook",
 }
 
 
@@ -178,14 +180,17 @@ def _read_routes_file(path):
     return read_file(path, private=True)
 
 
-async def _active_routes(service, config_file, adapter, *, refresh):
+async def _active_routes(service, config_file, adapter, *, refresh, repository_key):
     path = route_file(config_file, adapter)
     raw = _read_routes_file(path)
     if raw is None:
         return None
     routes = _validated_routes(parse_json(raw), service.connection, adapter)
     age = time.time() - path.stat().st_mtime
-    if refresh and not 0 <= age < ROUTES_REFRESH_SECONDS:
+    unseen_repository = repository_key is not None and not any(
+        item.repository_key == repository_key for item in routes.repositories
+    )
+    if refresh and (unseen_repository or not 0 <= age < ROUTES_REFRESH_SECONDS):
         try:
             async with asyncio.timeout(ROUTES_REFRESH_DEADLINE):
                 newer = await request_routes(
@@ -213,19 +218,17 @@ async def _active_routes(service, config_file, adapter, *, refresh):
 async def automatic_service(
     service, config_file, adapter, *, turn_key, cwd, at_prompt, fallback_turn_key=None
 ):
-    routes = await _active_routes(service, config_file, adapter, refresh=at_prompt)
+    try:
+        key = workspace_fingerprint(cwd, require_resolved=True) if at_prompt else None
+    except RepositoryIdentityUnavailable as error:
+        raise AgentAccessError(str(error)) from None
+    routes = await _active_routes(
+        service, config_file, adapter, refresh=at_prompt, repository_key=key
+    )
     if routes is None:
         return None
-    candidate = None
-    if at_prompt:
-        key = None
-        if routes.repositories:
-            try:
-                key = workspace_fingerprint(cwd, require_resolved=True)
-            except RepositoryIdentityUnavailable as error:
-                raise AgentAccessError(str(error)) from None
-        candidate = routes.binding_for(key)
-    proposed = (candidate.scope_id, candidate.source_id) if candidate else None
+    candidate = routes.binding_for(key) if at_prompt else None
+    proposed = (candidate.scope_id, candidate.source_id, key) if candidate else None
     prior = service.outbox.automatic_binding(turn_key, proposed)
     if prior is None and not at_prompt and fallback_turn_key is not None:
         prior = service.outbox.automatic_binding(fallback_turn_key, None)
@@ -233,7 +236,7 @@ async def automatic_service(
         # A hook enabled halfway through a response does not collect that response.
         return None
     bound = RouteBinding(scope_id=prior[0], source_id=prior[1]) if prior else None
-    if bound is None or not routes.allows(bound):
+    if bound is None or not routes.allows(bound) or (at_prompt and bound != candidate):
         raise AgentAccessError("source_permission_required")
     return (
         AgentAccess(
@@ -243,6 +246,8 @@ async def automatic_service(
             source_id=bound.source_id,
             cache=service.cache,
             transport=service.transport,
+            automatic=True,
+            repository_key=prior[2],
         ),
         routes.global_memory_read,
     )
@@ -273,9 +278,40 @@ def _project_handlers(document, adapter, event):
     return handlers
 
 
+def _project_argv(raw, cwd, adapter, event):
+    if adapter == "opencode":
+        line, _, body = raw.partition(b"\n")
+        prefix = b"const binding = "
+        if not (
+            line.startswith(prefix)
+            and line.endswith(b";")
+            and b'id: "cloud-memory-hub.automation",' in body
+        ):
+            return
+        binding = parse_json(line[len(prefix) : -1])
+        argv = binding.get("argv")
+        if binding.get("workspace") == str(cwd) and isinstance(argv, list):
+            yield argv
+        return
+    default_type = "command" if adapter == "antigravity" else None
+    for hook in _project_handlers(parse_json(raw), adapter, event):
+        if not isinstance(hook, dict) or hook.get("type", default_type) != "command":
+            continue
+        command = hook.get("command")
+        if isinstance(command, str):
+            try:
+                yield shlex.split(command)
+            except ValueError:
+                continue
+
+
 def managed_project_hook(cwd, adapter, event, instance_id):
     """Keep an existing exact project binding authoritative where both are configured."""
     if cwd is None or adapter not in _LEGACY_SETTINGS:
+        return False
+    try:
+        cwd = cwd.resolve(strict=True)
+    except (OSError, RuntimeError):
         return False
     from cloud_memory_hub.agent_config import AgentSettings
     from cloud_memory_hub.onboarding.connect import ConnectError
@@ -285,25 +321,19 @@ def managed_project_hook(cwd, adapter, event, instance_id):
             raw = read_file(cwd / relative)
             if raw is None:
                 continue
-            handlers = _project_handlers(parse_json(raw), adapter, event)
+            commands = tuple(_project_argv(raw, cwd, adapter, event))
         except (ConnectError, OSError, TypeError, ValueError, AttributeError, KeyError):
             continue
-        for hook in handlers:
-            if not isinstance(hook, dict):
-                continue
-            command = hook.get("command")
-            default_type = "command" if adapter == "antigravity" else None
-            if not isinstance(command, str) or hook.get("type", default_type) != "command":
-                continue
+        for argv in commands:
             try:
-                argv = shlex.split(command)
                 if (
                     len(argv) != 6
-                    or Path(argv[0]).name != "cloud-memory-agent"
+                    or not all(isinstance(part, str) for part in argv)
+                    or Path(argv[0]).name not in {"cloud-memory-agent", "cloud-memory-agent.exe"}
                     or argv[1] != "--config-file"
                     or argv[3] != _LEGACY_COMMANDS[adapter]
                     or argv[4] != "--workspace"
-                    or Path(argv[5]).resolve() != cwd.resolve()
+                    or Path(argv[5]).resolve() != cwd
                 ):
                     continue
                 settings = AgentSettings.from_file(Path(argv[2]))

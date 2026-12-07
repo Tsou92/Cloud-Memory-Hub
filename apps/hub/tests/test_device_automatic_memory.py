@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import secrets
 import shlex
 import shutil
@@ -15,11 +16,17 @@ import pytest
 import test_agent_access
 import test_transport
 from cloud_memory_hub.agent_config import AgentSettings
-from cloud_memory_hub.client_routing import report_activity
+from cloud_memory_hub.automatic_contract import (
+    REPOSITORY_FIELD,
+    REPOSITORY_HEADER,
+    REPOSITORY_ROUTE_CHANGED,
+)
+from cloud_memory_hub.client_routing import managed_project_hook, report_activity
 from cloud_memory_hub.client_setup import (
     PairingBundle,
     disable_device_automation,
     import_bundle,
+    install_automation,
     install_device_automation,
 )
 from cloud_memory_hub.repository_identity import workspace_fingerprint
@@ -257,6 +264,24 @@ def test_all_sessions_capture_and_recall_across_agents_on_two_device_credentials
             )
             _, status = codex(main, "old", "one", "user", "The project hook owns this.")
             assert not status
+            if os.name != "nt":
+                alias = base / "project-alias"
+                alias.symlink_to(main, target_is_directory=True)
+                _, status = codex(alias, "old-alias", "one", "user", "Same legacy project.")
+                assert not status
+                install_automation(a, agent="opencode", workspace=main, home=home, executable=cli)
+                assert (
+                    await install_device_automation(
+                        a, agent="opencode", home=home, executable=cli, background=False
+                    )
+                )["status"] == "configured"
+                plugin = main / ".opencode/plugins/cloud-memory-hub.js"
+                assert 'id: "cloud-memory-hub.automation"' in plugin.read_text()
+                device_plugin = home / ".config/opencode/plugins/cloud-memory-hub.js"
+                assert 'id: "cloud-memory-hub.device-automation"' in device_plugin.read_text()
+                assert managed_project_hook(
+                    alias, "opencode", "UserPromptSubmit", first.instance_id
+                )
 
             local = home / ".codex/hooks.json"
             codex_hooks["user_setting"] = "preserve synthetic user edit"
@@ -294,6 +319,103 @@ def test_all_sessions_capture_and_recall_across_agents_on_two_device_credentials
     asyncio.run(scenario())
 
 
+@pytest.mark.skipif(not shutil.which("git"), reason="real Git repository test")
+def test_offline_turn_is_held_if_the_repository_became_a_protected_project(live_hub, tmp_path):
+    config, app, _ = live_hub
+    base = tmp_path.resolve()
+    repository = base / "repository"
+    key = new_repository(repository, "assigned-after-site-offline")
+    home = base / "fixture-home"
+    home.mkdir()
+    cli = Path(sys.executable).absolute().with_name("cloud-memory-agent")
+    marker = "CMH_PROTECTED_" + secrets.token_hex(9)
+
+    async def scenario():
+        admin = {"Authorization": "Bearer " + config.admin_token}
+        async with httpx.AsyncClient(base_url=config.public_origin, trust_env=False) as client:
+            agent, bundle = await enroll(client, admin, "Synthetic offline device", base / "client")
+            await install_device_automation(
+                agent, agent="codex", home=home, executable=cli, background=False
+            )
+            project = await client.post(
+                "/hub/v1/projects", headers=admin, json={"display_name": "Other project"}
+            )
+            scope = project.json()["project_id"]
+            app.core.state.transport_test_offline = True
+            try:
+                registration = await client.post(
+                    "/hub/v1/automatic/projects",
+                    headers=admin,
+                    json={"repository_key": key, "scope_id": scope},
+                )
+                assert registration.status_code == 201
+                for role in ("user", "assistant"):
+                    result, status = invoke(
+                        "codex",
+                        agent,
+                        base,
+                        cwd=repository if role == "user" else None,
+                        session="offline-repository",
+                        turn="one",
+                        role=role,
+                        text=marker,
+                    )
+                    assert status["capture"] == "queued" and marker not in json.dumps(result)
+            finally:
+                app.core.state.transport_test_offline = False
+            service = AgentSettings.from_file(agent).open()
+            pending = service.outbox.pending()
+            assert len(pending) == 2
+            assert all(
+                json.loads(item.payload)["content"]["metadata"][REPOSITORY_FIELD] == key
+                for item in pending
+            )
+            denied = await client.post(
+                "/hub/v1/sessions/recent",
+                headers={
+                    "Authorization": "Bearer " + bundle.credential.get_secret_value(),
+                    REPOSITORY_HEADER: key,
+                },
+                json={"scope_id": bundle.scope_id, "query": marker},
+            )
+            assert denied.status_code == 403 and denied.json()["detail"] == REPOSITORY_ROUTE_CHANGED
+            assert (await service._deliver()).code == REPOSITORY_ROUTE_CHANGED
+            assert service.outbox.pending() == pending
+
+            for role in ("user", "assistant"):
+                _, state = invoke(
+                    "codex",
+                    agent,
+                    base,
+                    cwd=None,
+                    session="ordinary",
+                    turn="one",
+                    role=role,
+                    text="Separate ordinary session.",
+                )
+            assert state["capture"] == "accepted" and service.outbox.pending() == pending
+            denied = await client.post(
+                "/hub/v1/sessions/recent",
+                headers={"Authorization": "Bearer " + bundle.credential.get_secret_value()},
+                json={"scope_id": bundle.scope_id, "query": ""},
+            )
+            denied.raise_for_status()
+            assert marker not in denied.text
+            _, next_turn = invoke(
+                "codex",
+                agent,
+                base,
+                cwd=repository,
+                session="offline-repository",
+                turn="two",
+                role="user",
+                text="New turn after reconnect.",
+            )
+            assert next_turn["error"] == "source_permission_required"
+
+    asyncio.run(scenario())
+
+
 def test_slow_install_and_disable_requests_still_update_device_diagnostics(live_hub, tmp_path):
     config, _, _ = live_hub
 
@@ -320,7 +442,8 @@ def test_slow_install_and_disable_requests_still_update_device_diagnostics(live_
     asyncio.run(scenario())
 
 
-def test_background_delivery_updates_receipts_and_queue_without_a_new_hook(live_hub, tmp_path):
+@pytest.mark.parametrize("foreground", [False, True], ids=["watcher", "another-agent-hook"])
+def test_delivery_reports_receipts_for_each_agent_in_the_batch(live_hub, tmp_path, foreground):
     config, app, uploaded = live_hub
     base = tmp_path.resolve()
     home = base / "fixture-home"
@@ -371,6 +494,33 @@ def test_background_delivery_updates_receipts_and_queue_without_a_new_hook(live_
                 app.core.state.transport_test_offline = False
 
             settings = AgentSettings.from_file(binding)
+
+            def assert_delivered(status):
+                assert len(uploaded) == (4 if foreground else 2)
+                assert settings.open().outbox.status()["queued"] == 0
+                assert status["codex"]["queued"] == status["claude-code"]["queued"] == 0
+                assert status["codex"]["last_receipt_at"] is not None
+                assert (status["claude-code"]["last_receipt_at"] is not None) is foreground
+                assert status["codex"]["last_hook_at"] == before["last_hook_at"]
+                assert status["codex"]["last_recall"] == before["last_recall"]
+                assert status["codex"]["installed"] is False
+                assert marker not in json.dumps(status)
+
+            if foreground:
+                for role in ("user", "assistant"):
+                    invoke(
+                        "claude",
+                        binding,
+                        base,
+                        cwd=base,
+                        session="foreground-delivery",
+                        turn="other-agent",
+                        role=role,
+                        text=f"Synthetic {role} from another agent",
+                    )
+                assert_delivered(await activity())
+                return
+
             with subprocess.Popen(
                 [
                     sys.executable,
@@ -395,13 +545,7 @@ def test_background_delivery_updates_receipts_and_queue_without_a_new_hook(live_
                         await asyncio.sleep(0.1)
                     else:
                         pytest.fail("background delivery did not update automatic diagnostics")
-                    assert len(uploaded) == 2 and settings.open().outbox.status()["queued"] == 0
-                    assert status["codex"]["queued"] == status["claude-code"]["queued"] == 0
-                    assert status["claude-code"]["last_receipt_at"] is None
-                    assert status["codex"]["last_hook_at"] == before["last_hook_at"]
-                    assert status["codex"]["last_recall"] == before["last_recall"]
-                    assert status["codex"]["installed"] is False
-                    assert marker not in json.dumps(status)
+                    assert_delivered(status)
                 finally:
                     if watcher.poll() is None:
                         watcher.terminate()

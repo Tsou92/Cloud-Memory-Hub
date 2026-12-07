@@ -2,19 +2,25 @@
 
 import hashlib
 import json
+import re
 from typing import Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from cloud_memory_hub.automatic_contract import MAX_REPOSITORY_ROUTES, AutomaticAdapter
+from cloud_memory_hub.automatic_contract import (
+    AUTOMATIC_SOURCE_PREFIX,
+    MAX_REPOSITORY_ROUTES,
+    REPOSITORY_FIELD,
+    REPOSITORY_ROUTE_CHANGED,
+    AutomaticAdapter,
+)
 from cloud_memory_hub.events import canonical_uuid
 from cloud_memory_hub.remote_access import AccessError, GrantRequest, _now
 from cloud_memory_hub.remote_ingest import SourceRegistration
 
 AUTOMATIC_MODE = "device"
 AUTOMATIC_PERMISSIONS = ("events:write", "history:read", "memory:read")
-AUTOMATIC_SOURCE_PREFIX = "cloud-memory-hub.auto."
 _ADAPTER_NAMES = {
     "claude-code": "Claude Code",
     "codex": "Codex",
@@ -220,6 +226,37 @@ class AutomaticMemoryStore:
         if not self.enabled_device(db, device["device_id"]):
             raise AccessError("automatic_memory_not_enabled", 403)
         return device
+
+    def _check_repository_scope(self, db, scope_id, repository_key, *, status):
+        registered = None
+        if repository_key is not None:
+            if (
+                type(repository_key) is not str
+                or re.fullmatch(r"[a-f0-9]{64}", repository_key) is None
+            ):
+                raise AccessError(REPOSITORY_ROUTE_CHANGED, status)
+            registered = db.execute(
+                "SELECT scope_id FROM cmh_auto_projects WHERE repository_key=?", (repository_key,)
+            ).fetchone()
+        expected_scope = registered[0] if registered else self._scope(db)
+        if scope_id != expected_scope:
+            raise AccessError(REPOSITORY_ROUTE_CHANGED, status)
+
+    def require_event_repository(self, db, event):
+        metadata = event.content.get("metadata")
+        if (
+            event.kind != "conversation_turn"
+            or not self.enabled_device(db, event.device_id)
+            or not isinstance(metadata, dict)
+            or REPOSITORY_FIELD not in metadata
+        ):
+            raise AccessError(REPOSITORY_ROUTE_CHANGED, 409)
+        self._check_repository_scope(db, event.scope_id, metadata[REPOSITORY_FIELD], status=409)
+
+    def require_read_repository(self, credential, scope_id, repository_key):
+        with self.ingest._database() as db:
+            self._device(db, credential)
+            self._check_repository_scope(db, scope_id, repository_key, status=403)
 
     def routes(self, credential, adapter):
         with self.ingest._database(writing=True) as db:

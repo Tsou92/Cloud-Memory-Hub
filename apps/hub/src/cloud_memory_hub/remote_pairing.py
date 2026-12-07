@@ -160,6 +160,7 @@ class PairingStore:
                 raise AccessError("pairing_store_unrecognized", 503)
             _check_schema(db)
             self.automatic = AutomaticMemoryStore(ingest, db)
+        self.ingest.require_event_repository = self.automatic.require_event_repository
 
     def create(self, request: PairingRequest, *, now=None):
         return self._issue(request, scope_id=request.scope_id, now=now)
