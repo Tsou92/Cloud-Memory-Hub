@@ -214,6 +214,7 @@ $administrator = [Security.Principal.WindowsPrincipal]::new($identity)
 $base = Join-Path $fixture 'clean'
 $runtime = Get-CmhPrivatePythonDirectory $base
 if ($runtime -ne (Join-Path $base 'CloudMemoryHub\python')) { throw 'unexpected_runtime_path' }
+Import-Module -Name (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Security')
 $acl = Get-Acl -LiteralPath $runtime
 if (-not $acl.AreAccessRulesProtected -or
     $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) {

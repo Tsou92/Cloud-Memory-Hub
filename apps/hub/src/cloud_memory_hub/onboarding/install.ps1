@@ -23,6 +23,9 @@ $cmhDevice = $cmhArch -eq 'X64' -and $Link.EndsWith('&mode=device') -and
 __CMH_HUB_POWERSHELL_FETCH__
 function Get-CmhPrivatePythonDirectory([string]$base = [Environment]::GetFolderPath('LocalApplicationData')) {
     if (-not $base -or -not [IO.Path]::IsPathRooted($base)) { throw 'runtime_path_invalid' }
+    # A legacy shell reached through Python can inherit PowerShell 7's module paths.
+    $securityModule = Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Security'
+    Import-Module -Name $securityModule -Scope Local -ErrorAction Stop
     $path = Join-Path (Join-Path $base 'CloudMemoryHub') 'python'
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
     $privateAccess = [Security.AccessControl.FileSystemAccessRule]::new(
