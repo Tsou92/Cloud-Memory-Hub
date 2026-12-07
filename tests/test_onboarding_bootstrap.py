@@ -494,7 +494,7 @@ class BootstrapTests(unittest.TestCase):
                         f"proxy CONNECT requests={connects}"
                     ) from None
                 if expected:
-                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     markers = [
                         line for line in result.stdout.splitlines() if "bootstrap_probe" in line
                     ]

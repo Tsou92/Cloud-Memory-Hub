@@ -73,15 +73,56 @@ function Get-CmhPrivatePythonDirectory([string]$base = [Environment]::GetFolderP
 }
 function Invoke-CmhConnector {
     param([string]$Executable, [string[]]$Arguments, [string]$Invitation, [ref]$ExitCode)
-    # PowerShell 5.1 reports native stderr as ErrorRecord when the command is redirected.
-    # uv writes download progress there. Only the child exit code indicates success.
-    $ErrorActionPreference = 'Continue'
-    $PSNativeCommandUseErrorActionPreference = $false
-    $Invitation | & $Executable @Arguments 2>&1 | ForEach-Object {
-        if ($_ -is [Management.Automation.ErrorRecord]) { Write-Host $_.Exception.Message }
-        else { Write-Output $_ }
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $Executable
+    $start.UseShellExecute = $false
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    if ($start.PSObject.Properties['StandardInputEncoding']) { $start.StandardInputEncoding = $utf8 }
+    $start.StandardOutputEncoding = $utf8
+    $start.StandardErrorEncoding = $utf8
+    if ($start.PSObject.Properties['ArgumentList']) {
+        foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
+    } else {
+        # .NET Framework takes a Windows command line. Preserve quotes and backslashes.
+        $start.Arguments = ($Arguments | ForEach-Object {
+            '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+        }) -join ' '
     }
-    $ExitCode.Value = $LASTEXITCODE
+    $child = [Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $child.StandardOutput.ReadLineAsync()
+        $stderr = $child.StandardError.ReadLineAsync()
+        # A private byte stream is independent of the PowerShell host's input encoding.
+        $bytes = $utf8.GetBytes($Invitation + "`n")
+        $pipe = $child.StandardInput.BaseStream
+        $pipe.Write($bytes, 0, $bytes.Length)
+        $pipe.Dispose()
+        while ($null -ne $stdout -or $null -ne $stderr) {
+            $pending = @($stdout, $stderr).Where({ $null -ne $_ })
+            $completed = $pending[[Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]$pending)]
+            $line = $completed.GetAwaiter().GetResult()
+            if ($completed -eq $stdout) {
+                $stdout = $null
+                if ($null -ne $line) {
+                    Write-Output $line
+                    $stdout = $child.StandardOutput.ReadLineAsync()
+                }
+            } else {
+                $stderr = $null
+                if ($null -ne $line) {
+                    Write-Host $line
+                    $stderr = $child.StandardError.ReadLineAsync()
+                }
+            }
+        }
+        $child.WaitForExit()
+        $ExitCode.Value = $child.ExitCode
+    } finally {
+        $child.Dispose()
+    }
 }
 try {
     New-Item -ItemType Directory -Path $cmhTemp | Out-Null

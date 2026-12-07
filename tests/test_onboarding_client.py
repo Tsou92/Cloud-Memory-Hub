@@ -187,16 +187,22 @@ try {
     $env:PROCESSOR_ARCHITECTURE = $baseArchitecture
     $env:PROCESSOR_ARCHITEW6432 = $nativeArchitecture
 }
-foreach ($expected in @(0, 7)) {
-    $code = 99
-    $nativeArgs = @('-I', $nativeProbe, "$expected")
-    $output = @(Invoke-CmhConnector $python $nativeArgs 'synthetic-invitation' ([ref]$code))
-    if ($code -ne $expected) {
-        throw "native_exit_not_preserved_expected_${expected}_received_${code}"
+$entryEncoding = $OutputEncoding
+try {
+    $OutputEncoding = [Text.Encoding]::Unicode
+    foreach ($expected in @(0, 7)) {
+        $code = 99
+        $nativeArgs = @('-I', $nativeProbe, "$expected")
+        $output = @(Invoke-CmhConnector $python $nativeArgs 'synthetic-invitation' ([ref]$code))
+        if ($code -ne $expected) {
+            throw "native_exit_not_preserved_expected_${expected}_received_${code}"
+        }
+        if ($output -notcontains 'NATIVE_CONNECTOR_REACHED') {
+            throw "native_output_not_preserved_line_count_$($output.Count)"
+        }
     }
-    if ($output -notcontains 'NATIVE_CONNECTOR_REACHED') {
-        throw "native_output_not_preserved_line_count_$($output.Count)"
-    }
+} finally {
+    $OutputEncoding = $entryEncoding
 }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $sid = $identity.User
@@ -256,7 +262,9 @@ Write-Output 'RUNTIME_OWNER_VERIFIED'
             capture_output=True,
             timeout=90,
         )
-        self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+        self.assertEqual(
+            result.returncode, 0, (result.stdout + result.stderr).decode(errors="replace")
+        )
         self.assertIn(b"RUNTIME_OWNER_VERIFIED", result.stdout)
         client.windows_acl(self.home / "clean/CloudMemoryHub/python")
 
