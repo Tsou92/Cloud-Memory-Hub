@@ -191,8 +191,11 @@ foreach ($expected in @(0, 7)) {
     $code = 99
     $nativeArgs = @('-I', $nativeProbe, "$expected")
     $output = @(Invoke-CmhConnector $python $nativeArgs 'synthetic-invitation' ([ref]$code))
-    if ($code -ne $expected -or $output -notcontains 'NATIVE_CONNECTOR_REACHED') {
-        throw 'native_output_not_preserved'
+    if ($code -ne $expected) {
+        throw "native_exit_not_preserved_expected_${expected}_received_${code}"
+    }
+    if ($output -notcontains 'NATIVE_CONNECTOR_REACHED') {
+        throw "native_output_not_preserved_line_count_$($output.Count)"
     }
 }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()

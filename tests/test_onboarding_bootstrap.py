@@ -21,7 +21,10 @@ from urllib.parse import urlsplit
 
 RESOURCES = Path(__file__).resolve().parents[1] / "apps/hub/src/cloud_memory_hub/onboarding"
 CONNECTOR = (
-    b"import json,sys; print(json.dumps({'bootstrap_probe':sys.argv[1:],"
+    b"import json,sys\n"
+    b"invitation = sys.stdin.buffer.readline().rstrip(b'\\r\\n').decode('ascii') "
+    b"if '--link-stdin' in sys.argv else None\n"
+    b"print(json.dumps({'bootstrap_probe':sys.argv[1:], 'invitation':invitation,"
     b"'python_version':list(sys.version_info[:3])}))\n"
 )
 
@@ -497,9 +500,16 @@ class BootstrapTests(unittest.TestCase):
                     ]
                     self.assertEqual(len(markers), 1, result.stdout)
                     payload = json.loads(markers[0])
-                    self.assertEqual(
-                        payload["bootstrap_probe"], ["--link", link, "--agent", "codex"]
-                    )
+                    if windows:
+                        self.assertEqual(
+                            payload["bootstrap_probe"], ["--link-stdin", "--agent", "codex"]
+                        )
+                        self.assertEqual(payload["invitation"], link)
+                    else:
+                        self.assertEqual(
+                            payload["bootstrap_probe"], ["--link", link, "--agent", "codex"]
+                        )
+                        self.assertIsNone(payload["invitation"])
                     if missing_python:
                         self.assertEqual(payload["python_version"], [3, 12, 13])
                 else:
