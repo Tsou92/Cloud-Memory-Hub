@@ -2,13 +2,19 @@
 
 按退出条件推进，时间估算在上游基线和数据规模实测后补充。任何阶段失败都记录证据、缩小原因并修正方案，不静默降低已确认需求。
 
-## 当前阶段：G3/G4 产品化与发行收敛（2026-11-18）
+## 当前阶段：G3/G4 产品化与发行收敛（2026-12-08）
 
-2026-11-30 干净系统首装以 [ADR-0080](adr/0080-clean-first-run.md) 为准。Apple Silicon Mac 先验证自带运行时的安装包以及本机和 NAS 部署检查。整机冷启动与首轮接续按平台和宿主验收。
+当前公开版为 `v0.1.24`（`2436c92`），`main` 已合入 PR #59（`77c64d9`，客户端诊断状态）。`v0.1.14`～`v0.1.24` 在既有 G2/G3 闭环基础上连续交付了：
 
-2026-11-10 的 G2 MVP 最小闭环已完成并持续可用：两机共享、通用 MCP／CLI／Skill 与 session handoff 均有实际证据。此后进入产品化与发行收敛：0.1.8～0.1.13 连续发布，离线读取缓存、Codex／DSH 历史导入、独立管理后台、用量与费用估算、自动定期备份、备份导出加密与本地附件文本抽取已上线；v0.1.13 为当前公开版。
+- **干净首装与受管更新**：[ADR-0080](adr/0080-clean-first-run.md) 与 [ADR-0081](adr/0081-managed-release-updates.md)，提供 Apple Silicon Mac（arm64）与 Windows（amd64）自包含客户端安装包及受管升级检查，验证记录见[首装记录](reviews/2026-11-30-clean-first-run.md)和[更新记录](reviews/2026-11-30-managed-release-updates.md)。
+- **设备级自动记忆与多宿主覆盖**：[ADR-0082](adr/0082-device-automatic-memory.md)，实现一次配对多宿主、Git 仓库指纹自动归属、跨设备私有「个人记忆」与持久上传回执，现已覆盖 Claude Code、Codex、OpenCode、Antigravity、DeepSeek Harness、WorkBuddy 与 Hermes 七类客户端入口。
+- **召回质量、问记忆与接入体验收敛**（待随下一版本发布到 NAS）：修复 `privacy.py` 对 Markdown 链接 URL 边界的误判；将 `session_briefs` 升级为内置 `bge-small-zh-v1.5` 语义与中文 2-gram／代码标识词法混合相关性打分及阈值过滤（无关主题不强注，显式续聊仅保底最新一条）；修复 OpenAI 兼容模型无 `json_schema` 能力时「问记忆」未提示 JSON 输出且前端吞掉 SSE 错误码的问题；新增 [AGENT_INSTALL.md](../AGENT_INSTALL.md) 顶层部署引导与 `repository-key` 一键登记链接。
 
-仍未完成的 G3/G4 项目：图片／扫描件 OCR 与外部视觉语义（本地 PDF 文本层／纯文本附件抽取已实现，默认关闭）；其他入口的历史导入（DSH 已支持）；六入口每轮自动采集的完整覆盖；内部 `/backups` 加密（导出副本加密已实现）；离线端忘记／删除规则广播；双物理机全新客户端、Mac arm64 重装与升级失败回退验收。下方 2026-11-10 段落保留为当时记录。
+当前确认的产品范围边界：聚焦 **Apple Silicon Mac（arm64）与 Windows（amd64）** 个人自托管体验；不再支持 Cherry Studio；Cursor／Windsurf、Linux 桌面客户端、Intel Mac 与商业化云 SaaS 明确延期；参赛分支保持独立不与主产品线耦合。
+
+仍未完成或尚未实机验证的项目（未执行项不计通过）：DeepSeek Harness Desktop、Antigravity.app、WorkBuddy.app 与 Windows Codex 桌面客户端的已登录 GUI 端到端验收；GHCR 镜像分发与 `linux/arm64` NAS 多架构发行流水线实测；图片／扫描件 OCR 与外部视觉语义（本地 PDF 文本层／纯文本附件抽取已实现，默认关闭）；内部 `/backups` 加密（导出副本加密已实现）；离线端忘记／删除规则广播；双物理机全新客户端、Mac arm64 重装与升级失败回退复验。
+
+前序阶段记录（2026-11-18）：2026-11-10 的 G2 MVP 最小闭环已完成并持续可用：两机共享、通用 MCP／CLI／Skill 与 session handoff 均有实际证据。0.1.8～0.1.13 连续发布，离线读取缓存、Codex／DSH 历史导入、独立管理后台、用量与费用估算、自动定期备份、备份导出加密与本地附件文本抽取已上线。下方 2026-11-10 段落保留为当时记录。
 
 ## 历史阶段：G2 MVP 实现与接入验收
 
