@@ -17,6 +17,11 @@ class UnifiedReadBridge:
     async def enrich_memory(self, record):
         return await self.lineage.enrich(record) if self.lineage is not None else record
 
+    async def enrich_memories(self, records, *, tolerate_errors=False):
+        if self.lineage is None:
+            return list(records)
+        return await self.lineage.enrich_many(records, tolerate_errors=tolerate_errors)
+
     async def list_sdk_raw(self, *, user_id, limit, offset):
         if self.originals is None:
             return await self.bridge.list_sdk_raw(user_id=user_id, limit=limit, offset=offset)

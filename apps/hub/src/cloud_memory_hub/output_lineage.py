@@ -257,61 +257,126 @@ class OutputLineage:
         finally:
             self._running = False
 
+    def _new_graphs(self, db, scope):
+        graph = ReconcileGraph(
+            db, self.ingest.access.instance_id, scope, self._stored_links, _digest
+        )
+        chat = ChatGraph(graph)
+        return graph, chat, MemoryGraph(graph, chat), ProfileGraph(graph, chat)
+
+    def _references_in_db(self, db, record, scope, profile=None, graphs=None):
+        display_limit = 33
+        targets = [("memory", record.memory_id)]
+        targets.extend(("raw", raw) for raw in record.source_raw_ids[:32])
+        originals, outputs = set(), []
+        for kind, identity in targets:
+            rows = db.execute(
+                "SELECT receipt.*,outcome.links_digest FROM "
+                "(SELECT receipt_id FROM cmh_event_output_links WHERE kind=? AND output_id=? "
+                "UNION SELECT receipt_id FROM cmh_event_profile_outputs "
+                "WHERE ?='memory' AND output_id=?) link "
+                "JOIN cmh_event_receipts receipt USING(receipt_id) "
+                "JOIN cmh_event_outcomes outcome USING(receipt_id) "
+                "WHERE receipt.scope_id=? "
+                "ORDER BY receipt.rowid LIMIT 33",
+                (kind, identity, kind, identity, scope),
+            ).fetchall()
+            for row in rows:
+                event = validate_original(row, self.ingest.access.instance_id)
+                if (
+                    profile is not None
+                    and identity == record.memory_id
+                    and (
+                        profile["agent_id"] not in (None, "")
+                        or profile["session_id"] not in (None, "")
+                        or profile["source"] != "default"
+                        or verified_origin("profile", profile) != row["request_id"]
+                    )
+                ):
+                    raise ValueError("lineage_profile_output_changed")
+                if _digest(self._stored_links(db, row["receipt_id"])) != row["links_digest"]:
+                    raise ValueError("lineage_links_invalid")
+                originals.add(PREFIX + row["receipt_id"])
+                outputs.append((row["receipt_id"], identity))
+                originals.update(context_parents(db, stored_context(db, row["receipt_id"]), event))
+                if len(originals) >= display_limit:
+                    break
+            if len(originals) >= display_limit:
+                break
+        if len(originals) < display_limit and outputs:
+            graph, chat, memory, profile_graph = (
+                self._new_graphs(db, scope) if graphs is None else graphs
+            )
+            originals.update(
+                graph.original_parents(outputs, limit=display_limit, existing=originals)
+            )
+            if len(originals) < display_limit:
+                originals.update(chat.original_parents(outputs))
+            if len(originals) < display_limit:
+                originals.update(
+                    memory.original_parents(outputs, limit=display_limit, existing=originals)
+                )
+            if len(originals) < display_limit:
+                originals.update(
+                    profile_graph.original_parents(outputs, limit=display_limit, existing=originals)
+                )
+        return tuple(sorted(originals)[:display_limit])
+
     def _references(self, record, profile=None):
         instance_prefix = f"cmh:{self.ingest.access.instance_id}:"
         if not record.user_id.startswith(instance_prefix):
             return ()
         scope = record.user_id[len(instance_prefix) :]
-        targets = [("memory", record.memory_id)]
-        targets.extend(("raw", raw) for raw in record.source_raw_ids[:32])
-        originals, outputs = set(), []
         with self.ingest._database() as db:
             self._check(db)
-            for kind, identity in targets:
-                rows = db.execute(
-                    "SELECT receipt.*,outcome.links_digest FROM "
-                    "(SELECT receipt_id FROM cmh_event_output_links WHERE kind=? AND output_id=? "
-                    "UNION SELECT receipt_id FROM cmh_event_profile_outputs "
-                    "WHERE ?='memory' AND output_id=?) link "
-                    "JOIN cmh_event_receipts receipt USING(receipt_id) "
-                    "JOIN cmh_event_outcomes outcome USING(receipt_id) "
-                    "WHERE receipt.scope_id=? "
-                    "ORDER BY receipt.rowid LIMIT 33",
-                    (kind, identity, kind, identity, scope),
-                ).fetchall()
-                for row in rows:
-                    event = validate_original(row, self.ingest.access.instance_id)
-                    if (
-                        profile is not None
-                        and identity == record.memory_id
-                        and (
-                            profile["agent_id"] not in (None, "")
-                            or profile["session_id"] not in (None, "")
-                            or profile["source"] != "default"
-                            or verified_origin("profile", profile) != row["request_id"]
-                        )
-                    ):
-                        raise ValueError("lineage_profile_output_changed")
-                    if _digest(self._stored_links(db, row["receipt_id"])) != row["links_digest"]:
-                        raise ValueError("lineage_links_invalid")
-                    originals.add(PREFIX + row["receipt_id"])
-                    outputs.append((row["receipt_id"], identity))
-                    originals.update(
-                        context_parents(db, stored_context(db, row["receipt_id"]), event)
-                    )
-                    if len(originals) > 32:
-                        break
-                if len(originals) > 32:
-                    break
-            graph = ReconcileGraph(
-                db, self.ingest.access.instance_id, scope, self._stored_links, _digest
-            )
-            originals.update(graph.original_parents(outputs))
-            chat = ChatGraph(graph)
-            originals.update(chat.original_parents(outputs))
-            originals.update(MemoryGraph(graph, chat).original_parents(outputs))
-            originals.update(ProfileGraph(graph, chat).original_parents(outputs))
-        return tuple(sorted(originals)[:33])
+            return self._references_in_db(db, record, scope, profile=profile)
+
+    def _enrich_ordinary_batch(self, records, *, tolerate_errors=False):
+        instance_prefix = f"cmh:{self.ingest.access.instance_id}:"
+        enriched = []
+        with self.ingest._database() as db:
+            self._check(db)
+            caches = {}
+            for record in records:
+                if record is None or not record.user_id.startswith(instance_prefix):
+                    enriched.append(record)
+                    continue
+                scope = record.user_id[len(instance_prefix) :]
+                graphs = caches.get(scope)
+                if graphs is None:
+                    graphs = self._new_graphs(db, scope)
+                    caches[scope] = graphs
+                try:
+                    originals = self._references_in_db(db, record, scope, graphs=graphs)
+                except GovernanceError as error:
+                    if str(error) == "governance_scan_limit" and graphs[0].entries:
+                        # Sibling records sharing the page cache can accumulate bytes
+                        # near the scan cap; retry once with a fresh per-record cache.
+                        fresh = self._new_graphs(db, scope)
+                        caches[scope] = fresh
+                        try:
+                            originals = self._references_in_db(db, record, scope, graphs=fresh)
+                        except Exception:
+                            caches.pop(scope, None)
+                            if not tolerate_errors:
+                                raise
+                            enriched.append(record)
+                            continue
+                    elif tolerate_errors:
+                        caches.pop(scope, None)
+                        enriched.append(record)
+                        continue
+                    else:
+                        raise
+                except Exception:
+                    caches.pop(scope, None)
+                    if not tolerate_errors:
+                        raise
+                    enriched.append(record)
+                    continue
+                references = tuple(dict.fromkeys((*originals, *record.source_raw_ids)))
+                enriched.append(record.model_copy(update={"source_raw_ids": references}))
+        return enriched
 
     async def enrich(self, record):
         if record is None:
@@ -332,6 +397,32 @@ class OutputLineage:
             originals = await _joined_thread(self._references, record)
         references = tuple(dict.fromkeys((*originals, *record.source_raw_ids)))
         return record.model_copy(update={"source_raw_ids": references})
+
+    async def enrich_many(self, records, *, tolerate_errors=False):
+        if not records:
+            return []
+        ordinary_indices, ordinary_records = [], []
+        results = list(records)
+        for index, record in enumerate(records):
+            if record is not None and record.layer == PROFILE_LAYER:
+                try:
+                    results[index] = await self.enrich(record)
+                except Exception:
+                    if not tolerate_errors:
+                        raise
+                    results[index] = record
+            else:
+                ordinary_indices.append(index)
+                ordinary_records.append(record)
+        if ordinary_records:
+            enriched = await _joined_thread(
+                self._enrich_ordinary_batch,
+                ordinary_records,
+                tolerate_errors=tolerate_errors,
+            )
+            for index, item in zip(ordinary_indices, enriched, strict=True):
+                results[index] = item
+        return results
 
     def inventory(self, namespace, nodes, profile_origins=None):
         """Merge complete scoped relation sets, not the display reference limit."""

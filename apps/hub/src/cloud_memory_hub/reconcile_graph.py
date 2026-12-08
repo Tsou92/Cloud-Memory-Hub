@@ -204,16 +204,53 @@ class ReconcileGraph:
         if count != len(nodes):
             raise GovernanceError("governance_input_cycle")
 
-    def original_parents(self, outputs):
-        roots = set()
-        for receipt, target in outputs:
-            roots.update(self.output_parents(receipt, target))
-        return frozenset(
-            parent
-            for node in self.nodes(roots).values()
-            for parent in node.parents
-            if parent.startswith(ORIGINAL)
+    def original_parents(self, outputs, *, limit=None, existing=None):
+        roots = sorted(
+            {root for receipt, target in outputs for root in self.output_parents(receipt, target)}
         )
+        if limit is None:
+            return frozenset(
+                parent
+                for node in self.nodes(roots).values()
+                for parent in node.parents
+                if parent.startswith(ORIGINAL)
+            )
+        found = set(existing) if existing is not None else set()
+        if not roots or len(found) >= limit:
+            return frozenset(found)
+        pending, visited, edges, size = deque(roots), {}, 0, 0
+        while pending and len(found) < limit:
+            identity = pending.popleft()
+            if identity in visited:
+                continue
+            receipt, raw_index = identity[len(PREFIX) :].rsplit(":", 1)
+            index = int(raw_index)
+            entry = self.entry(receipt)
+            if stage_id(receipt, index) != identity or index >= len(entry["stages"]):
+                raise GovernanceError("governance_input_identity_invalid")
+            stage = entry["stages"][index]
+            parents = {ORIGINAL + receipt}
+            for item in stage["inputs"]:
+                parents.update(self.producer(item, entry["variant"], receipt))
+            node = RelationNode(
+                identity, "raw", encode(stage), "reconcile_input", "retained", frozenset(parents)
+            )
+            size += len(node.content.encode())
+            edges += len(parents)
+            if (
+                len(visited) >= self.record_limit
+                or edges > self.edge_limit
+                or size + self.bytes > self.byte_limit
+            ):
+                raise GovernanceError("governance_scan_limit")
+            visited[identity] = node
+            for parent in sorted(parents):
+                if parent.startswith(ORIGINAL):
+                    found.add(parent)
+                elif parent.startswith(PREFIX) and parent not in visited:
+                    pending.append(parent)
+        self._acyclic(visited)
+        return frozenset(found)
 
     def merge(self, records, receipts):
         roots = set()

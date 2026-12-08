@@ -261,23 +261,27 @@ class RemoteRead:
             if not visible(record, history=history):
                 raise AccessError("record_not_found", 404)
             records = [record]
+        enrich_many = getattr(bridge, "enrich_memories", None)
         enrich = getattr(bridge, "enrich_memory", None)
-        if not history and enrich is not None:
-            if isinstance(request, GetRequest):
-                # An exact memory-get is the authoritative read; damaged
-                # lineage stays fail-closed here.
-                records = [await enrich(record) for record in records]
-            else:
-                # List/search are overviews. One record with a missing or
-                # inconsistent edge must not turn the whole page into
-                # read_unavailable; keep the base record and its direct refs.
-                enriched = []
-                for record in records:
-                    try:
-                        enriched.append(await enrich(record))
-                    except Exception:
-                        enriched.append(record)
-                records = enriched
+        if not history:
+            if not isinstance(request, GetRequest) and enrich_many is not None and len(records) > 1:
+                records = await enrich_many(records, tolerate_errors=True)
+            elif enrich is not None:
+                if isinstance(request, GetRequest):
+                    # An exact memory-get is the authoritative read; damaged
+                    # lineage stays fail-closed here.
+                    records = [await enrich(record) for record in records]
+                else:
+                    # List/search are overviews. One record with a missing or
+                    # inconsistent edge must not turn the whole page into
+                    # read_unavailable; keep the base record and its direct refs.
+                    enriched = []
+                    for record in records:
+                        try:
+                            enriched.append(await enrich(record))
+                        except Exception:
+                            enriched.append(record)
+                    records = enriched
         offset = request.content_offset if isinstance(request, GetRequest) else 0
         return ScopedReadPage(
             items=tuple(self._item(record, privacy, offset) for record in records),

@@ -111,3 +111,34 @@ def test_search_skips_blank_record_shape_error_but_fails_closed_on_backend_error
         )
     assert exc_info.value.code == "read_unavailable"
     assert exc_info.value.status == 503
+
+
+def test_list_uses_batch_enrich_memories_when_available():
+    batch_calls = []
+    single_calls = []
+
+    class _BatchBridge(_Bridge):
+        async def enrich_memory(self, record):
+            single_calls.append(record.memory_id)
+            return record
+
+        async def enrich_memories(self, records, *, tolerate_errors=False):
+            batch_calls.append(([r.memory_id for r in records], tolerate_errors))
+            return [
+                r.model_copy(update={"source_raw_ids": ("cmhe:" + r.memory_id,)}) for r in records
+            ]
+
+    reader = RemoteRead(_Access(), _BatchBridge)
+    page = asyncio.run(
+        reader.query(
+            "memory-list",
+            ListRequest(scope_id="global", limit=10, offset=0),
+            privacy=CredentialFilter(),
+        )
+    )
+    assert batch_calls == [(["a", "b"], True)]
+    assert single_calls == []
+    assert {item.record_id: item.source_raw_ids for item in page.items} == {
+        "a": ("cmhe:a",),
+        "b": ("cmhe:b",),
+    }
