@@ -21,7 +21,12 @@ from urllib.parse import urlsplit
 
 RESOURCES = Path(__file__).resolve().parents[1] / "apps/hub/src/cloud_memory_hub/onboarding"
 CONNECTOR = (
-    b"import json,sys; print(json.dumps({'bootstrap_probe':sys.argv[1:],"
+    b"import codecs,json,sys\n"
+    b"invitation = None\n"
+    b"if '--link-stdin' in sys.argv:\n"
+    b"    line = sys.stdin.buffer.readline().removeprefix(codecs.BOM_UTF8)\n"
+    b"    invitation = line.rstrip(b'\\r\\n').decode('ascii')\n"
+    b"print(json.dumps({'bootstrap_probe':sys.argv[1:], 'invitation':invitation,"
     b"'python_version':list(sys.version_info[:3])}))\n"
 )
 
@@ -491,15 +496,22 @@ class BootstrapTests(unittest.TestCase):
                         f"proxy CONNECT requests={connects}"
                     ) from None
                 if expected:
-                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     markers = [
                         line for line in result.stdout.splitlines() if "bootstrap_probe" in line
                     ]
                     self.assertEqual(len(markers), 1, result.stdout)
                     payload = json.loads(markers[0])
-                    self.assertEqual(
-                        payload["bootstrap_probe"], ["--link", link, "--agent", "codex"]
-                    )
+                    if windows:
+                        self.assertEqual(
+                            payload["bootstrap_probe"], ["--link-stdin", "--agent", "codex"]
+                        )
+                        self.assertEqual(payload["invitation"], link)
+                    else:
+                        self.assertEqual(
+                            payload["bootstrap_probe"], ["--link", link, "--agent", "codex"]
+                        )
+                        self.assertIsNone(payload["invitation"])
                     if missing_python:
                         self.assertEqual(payload["python_version"], [3, 12, 13])
                 else:

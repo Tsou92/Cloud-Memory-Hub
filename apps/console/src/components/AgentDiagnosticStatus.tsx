@@ -44,7 +44,7 @@ export function AgentDiagnosticStatus({
         </Button>
       </div>
       {access.upload && evidence.upload === "missing" ? (
-        <p className="cmh-source-check__hint">在绑定目录检查 Agent 的项目钩子或插件，完成一轮对话后重测。</p>
+        <p className="cmh-source-check__hint">检查 Agent 的自动记忆插件或钩子，在当前项目完成一轮对话后重测。</p>
       ) : null}
       {access.upload && evidence.upload === "error" ? (
         <p className="cmh-source-check__hint">确认 Hub 已连接，刷新页面后重测。</p>

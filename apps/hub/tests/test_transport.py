@@ -21,6 +21,7 @@ from cloud_memory_hub.config import HubConfig
 from cloud_memory_hub.governance_authority import activate_authority
 from cloud_memory_hub.local_outbox import LocalOutbox
 from cloud_memory_hub.transport import (
+    DeliveryScan,
     RemoteConnection,
     TransportError,
     send_pending,
@@ -33,6 +34,29 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from starlette.responses import JSONResponse
 from test_remote_ingest import count_jobs, provision
+
+
+def test_connector_watch_is_available_without_the_posix_history_lock():
+    isolated = """
+import builtins
+import sys
+
+original_import = builtins.__import__
+
+def import_client(name, globals=None, locals=None, fromlist=(), level=0):
+    if name == 'fcntl' and (globals or {}).get('__name__', '').startswith('cloud_memory_hub'):
+        raise ModuleNotFoundError('fcntl', name='fcntl')
+    return original_import(name, globals, locals, fromlist, level)
+
+builtins.__import__ = import_client
+from cloud_memory_hub.connector import main
+sys.argv = ['cloud-memory-connector', 'watch', '--help']
+raise SystemExit(main())
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", isolated], text=True, capture_output=True, timeout=12, check=True
+    )
+    assert "--connection-file" in result.stdout
 
 
 def connection_data(origin="https://nas.example.test"):
@@ -87,7 +111,10 @@ def live_hub(tmp_path):
     uploaded = []
 
     async def capture(scope, receive, send):
-        if scope.get("path") == "/hub/v1/session" and app.core.state.transport_test_offline:
+        if (
+            scope.get("path") in {"/hub/v1/session", "/hub/v1/automatic/routes"}
+            and app.core.state.transport_test_offline
+        ):
             await JSONResponse({"detail": "synthetic_unavailable"}, status_code=503)(
                 scope, receive, send
             )
@@ -188,6 +215,43 @@ def test_preflight_rejects_revoked_source_and_wrong_project_before_content(live_
         with pytest.raises(TransportError, match="source_permission_required"):
             await send_pending(connection, outbox)
         assert uploaded == [] and outbox.status()["queued"] == 1 and count_jobs(config) == 0
+
+    asyncio.run(scenario())
+
+
+def test_delivery_scan_advances_past_multiple_batches_of_denied_sources(live_hub, tmp_path):
+    config, _, uploaded = live_hub
+
+    async def scenario():
+        connection, _, _, raw = await bind_live(config)
+        outbox = LocalOutbox.initialize(
+            tmp_path / "connector" / "outbox.sqlite3",
+            instance_id=connection.instance_id,
+            device_id=connection.device_id,
+        )
+        outbox.automatic_binding(str(uuid4()), (raw["scope_id"], raw["source_id"], None))
+        for source in (str(uuid4()) for _ in range(4)):
+            for _ in range(32):
+                outbox.enqueue(
+                    {
+                        **raw,
+                        "source_id": source,
+                        "event_id": str(uuid4()),
+                        "record_id": str(uuid4()),
+                    }
+                )
+        outbox.enqueue(raw)
+
+        scan = DeliveryScan()
+        with pytest.raises(TransportError, match="source_permission_required") as denied:
+            await send_pending(connection, outbox, scan=scan)
+        assert denied.value.retryable and not uploaded
+        assert await send_pending(connection, outbox, scan=scan) == 1
+        assert len(uploaded) == count_jobs(config) == 1
+        assert outbox.status()["queued"] == 128
+        with pytest.raises(TransportError, match="source_permission_required"):
+            await send_pending(connection, outbox, scan=scan)
+        assert len(uploaded) == 1
 
     asyncio.run(scenario())
 

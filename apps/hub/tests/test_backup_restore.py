@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import pytest
 from cloud_memory_hub import backup_restore, backup_store
+from cloud_memory_hub.automatic_memory import RepositoryRegistration
 from cloud_memory_hub.backup_restore import RestoreError, import_backup, restore_backup
 from cloud_memory_hub.config import read_private_file
 from cloud_memory_hub.governance_authority import open_authority
@@ -130,6 +131,39 @@ def test_history_restores_business_and_preserves_current_security_sources_and_ke
     assert RemoteIngest(access(config), lambda: None).list_sources()[0]["status"] == "revoked"
     assert str(config.data_dir) not in json.dumps(result)
     assert old_token not in json.dumps(result)
+
+
+def test_restore_pre_automatic_backup_preserves_routes_and_source_revocation(layout):
+    config, root = layout
+    selected, _ = saved(layout)
+    current = PairingStore(RemoteIngest(access(config), lambda: None), config.public_origin)
+    project = current.access.create_project(NamedResource(display_name="Synthetic auto project"))
+    current.automatic.register_project(
+        RepositoryRegistration(scope_id=project["project_id"], repository_key="b" * 64)
+    )
+    invite = current.create_automatic(NamedResource(display_name="Synthetic computer"))
+    claimant = secrets.token_urlsafe(32)
+    bundle = current.claim(
+        PairingClaim(
+            pairing_id=invite.pairing["pairing_id"],
+            invitation_secret=invite.invitation_secret.get_secret_value(),
+            claimant_secret=claimant,
+        )
+    )
+    credential = f"cmhdev_v1_{bundle['device_id']}_{claimant}"
+    before = current.automatic.routes(credential, "codex")
+    revoked = before["repositories"][0]["binding"]["source_id"]
+    current.ingest.revoke_source(revoked, RevisionRequest(expected_revision=1))
+    restore_backup(config, selected, root)
+
+    restored = PairingStore(RemoteIngest(access(config), lambda: None), config.public_origin)
+    after = restored.automatic.routes(credential, "codex")
+    assert after["personal"] == before["personal"]
+    assert after["repositories"] == [{"repository_key": "b" * 64, "binding": None}]
+    assert any(
+        source["source_id"] == revoked and source["status"] == "revoked"
+        for source in restored.ingest.list_sources()
+    )
 
 
 def test_new_governance_and_external_witnesses_survive_rollback(layout):

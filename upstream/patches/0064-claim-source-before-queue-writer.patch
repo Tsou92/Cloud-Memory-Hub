@@ -1,0 +1,90 @@
+--- a/memhub/apps/core/src/one_memory/memory_server/durable_queue.py
++++ b/memhub/apps/core/src/one_memory/memory_server/durable_queue.py
+@@ -2831,18 +2831,31 @@
+                 return ()
+         except sqlite3.Error:
+             pass
++        # Intake acquires its authority writer before submitting to the queue.
++        # Source predicates may acquire that same writer. Finish them before
++        # taking the queue writer so an intake and a claim can both make progress.
+         enabled_sources: set[str] | None = None
+-        if self.source_writes_permitted is not None:
++        claim_sources: set[str] | None = None
++        if self.source_writes_permitted is not None or self.source_claim_enabled is not None:
+             with main_database(self.queue.database_path).read() as connection:
+                 source_rows = connection.execute(
+                     "SELECT DISTINCT source_key FROM memory_write_jobs WHERE state=?",
+                     (PENDING,),
+                 ).fetchall()
+-            enabled_sources = {
+-                str(row[0]) for row in source_rows if self.source_writes_permitted(str(row[0]))
+-            }
+-            if not enabled_sources:
+-                return ()
++            pending_sources = {str(row[0]) for row in source_rows}
++            if self.source_writes_permitted is not None:
++                enabled_sources = {
++                    source for source in pending_sources if self.source_writes_permitted(source)
++                }
++                if not enabled_sources:
++                    return ()
++                pending_sources = enabled_sources
++            if self.source_claim_enabled is self.source_writes_permitted:
++                claim_sources = enabled_sources
++            elif self.source_claim_enabled is not None:
++                claim_sources = {
++                    source for source in pending_sources if self.source_claim_enabled(source)
++                }
+         database = main_database(self.queue.database_path)
+         checkout = (
+             database.write(row_factory=sqlite3.Row)
+@@ -2988,9 +3001,9 @@
+                 source_key = str(row["source_key"])
+                 if source_key in selected_sources:
+                     continue
+-                if self.source_claim_enabled is not None and not self.source_claim_enabled(
+-                    source_key
+-                ):
++                # Sources arriving after the authority checks are eligible
++                # for the next claim. The worker checks live permission again.
++                if claim_sources is not None and source_key not in claim_sources:
+                     continue
+                 selected.append(str(row["job_id"]))
+                 selected_sources.add(source_key)
+--- a/memhub/apps/core/tests/test_memory_server_durable_queue.py
++++ b/memhub/apps/core/tests/test_memory_server_durable_queue.py
+@@ -4412,6 +4412,34 @@
+     assert stranded.claim(limit=1) == ()
+
+
++def test_claim_authority_can_acquire_a_writer_before_queue_selection(tmp_path) -> None:
++    path = tmp_path / "one-memory.sqlite3"
++    queue = DurableWriteQueue(path)
++    record = queue.submit(_request(key="source-admission", source="codex"))
++    ready = False
++
++    def source_claim_enabled(source_id):
++        assert source_id == "codex"
++        # A server admission can hold its own writer while waiting for this queue.
++        # The callback must run before the queue writer is acquired.
++        with contextlib.closing(sqlite3.connect(path, timeout=0)) as db:
++            db.execute("BEGIN IMMEDIATE")
++            db.rollback()
++        return ready
++
++    drain = DurableWriteDrain(
++        queue,
++        execute=_never_execute,
++        source_writes_permitted=lambda _: True,
++        source_claim_enabled=source_claim_enabled,
++    )
++    assert drain.claim() == ()
++    assert queue.get(record.request_id).state == PENDING
++
++    ready = True
++    assert drain.claim() == (record.job_id,)
++
++
+ def test_pause_before_hy_releases_an_already_claimed_job(tmp_path) -> None:
+     path = tmp_path / "one-memory.sqlite3"
+     queue = DurableWriteQueue(path)

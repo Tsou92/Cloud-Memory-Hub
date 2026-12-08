@@ -1,7 +1,6 @@
 """Atomic source progress in the existing outbox; no unfiltered body is stored."""
 
 import base64
-import fcntl
 import hashlib
 import hmac
 import json
@@ -23,6 +22,8 @@ class CaptureError(Exception):
 
 
 def read_capture_file(path, *, limit):
+    if os.name == "nt":
+        raise CaptureError("capture_platform_unsupported")
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(descriptor, "rb") as stream:
@@ -44,6 +45,10 @@ def read_capture_file(path, *, limit):
 
 @contextmanager
 def capture_lock(outbox):
+    if os.name == "nt":
+        raise CaptureError("capture_platform_unsupported")
+    import fcntl
+
     # Validate the private state directory before creating any sibling file.
     with outbox._connection():
         pass

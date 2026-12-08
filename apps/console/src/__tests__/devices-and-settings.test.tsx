@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { FirstConversationCheck } from "../components/FirstConversationCheck";
+import { DevicesView } from "../views/DevicesView";
 
 const INSTANCE = "11111111-2222-4333-8444-555555555555";
 const SCOPE = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -60,6 +61,80 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
   beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();
+  });
+
+  it("pairs a computer with no selected project and displays device hook evidence", async () => {
+    let issued = false;
+    const invitationSecret = "Z".repeat(43);
+    const expiry = "2026-12-04T00:10:00Z";
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/hub/v1/devices") return jsonResponse({ devices: [] });
+      if (url === "/hub/v1/sources") return jsonResponse({ sources: [] });
+      if (url === "/hub/v1/automatic/status") {
+        return jsonResponse({
+          devices: issued ? [{
+            device_id: DEV_ID,
+            display_name: "合成电脑",
+            agents: [{
+              adapter: "codex",
+              installed: true,
+              queued: 2,
+              reported_at: expiry,
+              last_hook_at: expiry,
+              last_receipt_at: expiry,
+              last_recall: "retrieved",
+            }],
+          }] : [],
+        });
+      }
+      if (url === "/hub/v1/automatic/pairings" && init?.method === "POST") {
+        expect(JSON.parse(String(init.body))).toEqual({ display_name: "合成电脑" });
+        issued = true;
+        return jsonResponse({
+          pairing_id: PAIRING_ID,
+          origin: "https://memory.example.test",
+          expires_at: expiry,
+          invitation_secret: invitationSecret,
+        }, 201);
+      }
+      if (url === `/hub/v1/pairings/${PAIRING_ID}`) return jsonResponse({
+        pairing_id: PAIRING_ID,
+        scope_id: SCOPE,
+        state: "claimed",
+        expires_at: expiry,
+        device_id: DEV_ID,
+        source_id: SRC_ID,
+        automation_mode: "device",
+      });
+      return jsonResponse({}, 404);
+    });
+    try {
+      render(<DevicesView instance={INSTANCE} project={null} onOpenCreateProject={vi.fn()} />);
+      await userEvent.click(screen.getByRole("button", { name: "连接电脑" }));
+      const dialog = screen.getByRole("dialog", { name: "连接电脑并启用自动记忆" });
+      const capabilities = within(within(dialog).getByLabelText("所选 Agent 的能力"));
+      await userEvent.click(within(dialog).getByRole("radio", { name: "Codex" }));
+      expect(capabilities.getAllByText(/Windows x64/)).toHaveLength(2);
+      await userEvent.click(within(dialog).getByRole("radio", { name: "WorkBuddy" }));
+      expect(capabilities.getAllByText(/Apple Silicon Mac/)).toHaveLength(2);
+      expect(capabilities.queryByText(/Windows x64/)).toBeNull();
+      await userEvent.click(within(dialog).getByRole("radio", { name: "Antigravity" }));
+      expect(capabilities.getAllByText(/Apple Silicon Mac/)).toHaveLength(2);
+      await userEvent.click(within(dialog).getByRole("radio", { name: "自动检测本机 Agent" }));
+      await userEvent.type(within(dialog).getByRole("textbox"), "合成电脑");
+      await userEvent.click(within(dialog).getByRole("button", { name: "生成 10 分钟连接链接" }));
+      expect(await within(dialog).findByText(/已配对。设备凭证已签发/)).toBeTruthy();
+      expect(dialog.textContent).toContain("&mode=device");
+      expect(dialog.textContent).not.toContain("--managed-workspace");
+      expect(JSON.stringify(sessionStorage)).not.toContain(invitationSecret);
+      const diagnostics = await screen.findByRole("region", { name: "自动记忆状态" });
+      expect(diagnostics.textContent).toContain("待传 2 条");
+      expect(diagnostics.textContent).toContain("回执已确认");
+      expect(diagnostics.textContent).toContain("已返回上下文");
+    } finally {
+      fetcher.mockRestore();
+    }
   });
 
   it("offers pairing when the project has no sending source", async () => {

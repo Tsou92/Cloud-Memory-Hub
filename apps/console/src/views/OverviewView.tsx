@@ -442,7 +442,7 @@ export function OverviewView({
                 <ActivityBarChart days={dashboard.data.daily_activity} />
                 {showCaptureCheck ? (
                   <div className="cmh-inline-actions cmh-capture-diagnostic">
-                    <p>最近两日暂无接纳，请核对目录绑定。</p>
+                    <p>最近两日暂无接纳，请检查当前项目的 Agent 接入状态。</p>
                     <Button variant="ghost" size="sm" onClick={() => onNavigate("devices")}>
                       接入诊断 <ArrowRight size={14} aria-hidden="true" />
                     </Button>

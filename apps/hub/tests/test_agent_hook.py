@@ -75,12 +75,23 @@ def test_native_helper_uses_only_visible_field_and_prompt_identity(tmp_path, mon
     assert stop[:3] == ("Stop", "assistant", "Final answer.")
 
 
-@pytest.mark.parametrize("adapter", ["codex", "deepseek-harness", "opencode", "hermes"])
+@pytest.mark.parametrize(
+    "adapter,identity_field",
+    [
+        ("codex", "turn_id"),
+        ("deepseek-harness", "turn_id"),
+        ("opencode", "turn_id"),
+        ("hermes", "turn_id"),
+        ("workbuddy", "generation_id"),
+    ],
+)
 @pytest.mark.parametrize("event,role", [("UserPromptSubmit", "user"), ("Stop", "assistant")])
-def test_turn_id_hooks_capture_under_their_adapter(tmp_path, monkeypatch, event, role, adapter):
+def test_native_turn_is_captured_under_its_adapter(
+    tmp_path, monkeypatch, event, role, adapter, identity_field
+):
     monkeypatch.chdir(tmp_path)
     raw = payload(tmp_path, event=event)
-    raw["turn_id"] = raw.pop("prompt_id")
+    raw[identity_field] = raw.pop("prompt_id")
     message = visible_message(raw, tmp_path, adapter=adapter)
     assert message == (
         event,
@@ -99,9 +110,24 @@ def test_turn_id_hooks_capture_under_their_adapter(tmp_path, monkeypatch, event,
     asyncio.run(process_message(service, message, adapter=adapter))
     captured = json.loads(service.outbox.pending()[0].payload)
     assert captured["content"]["metadata"]["adapter_id"] == adapter
-    raw["prompt_id"] = raw.pop("turn_id")
+    raw["prompt_id"] = raw.pop(identity_field)
     with pytest.raises(AgentAccessError, match="hook_identity_missing_or_invalid"):
         visible_message(raw, tmp_path, adapter=adapter)
+
+
+@pytest.mark.parametrize(
+    "event,flag",
+    [
+        ("UserPromptSubmit", "is_internal_continuation"),
+        ("Stop", "stop_hook_active"),
+        ("Stop", "is_truncation_recovery"),
+    ],
+)
+def test_workbuddy_ignores_internal_continuation_and_recovery(tmp_path, event, flag):
+    raw = payload(tmp_path, event=event)
+    raw["generation_id"] = raw.pop("prompt_id")
+    raw[flag] = True
+    assert visible_message(raw, None, automatic=True, adapter="workbuddy") is None
 
 
 @pytest.mark.parametrize("field", ["session_id", "prompt_id"])
