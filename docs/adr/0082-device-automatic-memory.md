@@ -49,9 +49,15 @@ Windows 网页接入用系统提供的架构信息选择运行时。连接脚本
 
 WorkBuddy 沿用固定上游 `codebuddy-plugin.ts` 的市场清单与钩子路径。桌面包内置的插件安装器负责注册并启用本地插件。适配器使用 `UserPromptSubmit` 和 `Stop`，两端用宿主的 `session_id` 与 `generation_id` 关联同一轮。只处理直接提问和最终可见回复，内部续跑和截断恢复交由宿主。转发复用 Hub 现有设备级路由、凭证过滤和持久队列。MCP 与 Skill 沿用已有配置入口，现有项目数据无需迁移。
 
+### DeepSeek Harness 用户级插件
+
+设备邀请使用发行客户端内附的 Cordis 插件。复用 ADR-0072 的会话事件、现有设备绑定及本机 MCP 入口。首次安装通过官方 Profile 管理命令登记，在 Desktop 使用该应用自己的命令，在纯 CLI 使用 Web Profile。Desktop 必须先初始化一次并完全退出，重新打开后加载。Profile 尚未就绪时保留配对供原链接续跑。后台依据插件登记结果显示安装状态。原有手动项目绑定和历史导入沿用原路径。
+
+插件资产按内容安装到客户端私有目录。MCP 配置复用固定上游 `host-bridge/src/dsh-patch.ts` 的 Cordis stdio 字段，调用已有本机 MCP 入口。配对文件留在客户端目录，Profile 记录本地命令和配置路径。正式包对插件资产和 wheel 一并校验。关联 FR-02、FR-03、FR-05、FR-07、FR-12。
+
 ### Antigravity 用户级钩子
 
-Apple Silicon Mac 上的独立 Antigravity 通过用户配置 `~/.gemini/config/hooks.json` 加载 `PreInvocation` 和 `Stop`。入口复用已有项目适配器的可见文本提取和注入格式。设备级客户端限读同一会话在宿主目录下的转写文件，按宿主报告的工作目录选择路由。无工作目录的空白会话进入设备的个人空间。见 [Antigravity 钩子文档](https://antigravity.google/docs/hooks/)。
+Apple Silicon Mac 和 Windows x64 的独立 Antigravity 通过用户配置 `~/.gemini/config/hooks.json` 加载 `PreInvocation` 和 `Stop`。入口复用已有项目适配器的可见文本提取和注入格式。Windows 使用已有的 UTF-8 PowerShell 钩子入口。读取宿主转写时，核对文件归当前账户或其访问令牌指定的默认所有者。客户端私有文件仍要求归当前账户且权限仅授予该账户。设备级客户端限读同一会话在宿主目录下的转写文件，按宿主报告的工作目录选择路由。无工作目录的空白会话进入设备的个人空间。见 [Antigravity 钩子文档](https://antigravity.google/docs/hooks/)。
 
 这一适配器沿用现有设备路由和持久回执协议。首个模型调用用宿主的初始步骤数和提问摘要绑定本轮空间。结束时用当前用户记录的步骤索引和提问摘要找回该绑定，兼容宿主已把用户步骤计入初始数量的载荷。结束阶段只提交最终可见回复。若钩子在一轮中途启用或找不到先前绑定，结束阶段不产生回执。已有项目钩子的范围和数据继续按 [ADR-0078](0078-t3code-antigravity-capture.md) 使用。T3 Code 的跨 Provider 来源采集沿用 [ADR-0079](0079-t3code-unified-source-capture.md)。
 

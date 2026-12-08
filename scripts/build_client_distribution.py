@@ -202,6 +202,16 @@ def build(root: Path, output: Path, release: str, python: str) -> Path:
         for name, source, code in projects:
             staged = work / "sources" / name
             sources[name] = stage_project(source, staged, code)
+            if name == "cloud-memory-hub":
+                plugin = Path("src/cloud_memory_hub/dsh_bundle")
+                for relative in (Path("package.json"), Path("lib/index.js")):
+                    original = root / "packages/dsh-plugin" / relative
+                    destination = staged / plugin / relative
+                    if original.is_symlink() or not original.is_file():
+                        raise ValueError("dsh_plugin_source_invalid")
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(original, destination)
+                    sources[name][(plugin / relative).as_posix()] = digest(destination)
             build_wheel(staged, wheels, constraints, python, name)
         for package in source_only:
             sdist = download_locked_sdist(package, work)

@@ -15,6 +15,7 @@ import httpx
 import pytest
 import test_agent_access
 import test_transport
+from cloud_memory_hub import client_setup
 from cloud_memory_hub.agent_config import AgentSettings
 from cloud_memory_hub.automatic_contract import (
     REPOSITORY_FIELD,
@@ -29,6 +30,7 @@ from cloud_memory_hub.client_setup import (
     install_automation,
     install_device_automation,
 )
+from cloud_memory_hub.onboarding.connect import ConnectError
 from cloud_memory_hub.repository_identity import workspace_fingerprint
 from test_repository_identity import git
 
@@ -438,6 +440,62 @@ def test_slow_install_and_disable_requests_still_update_device_diagnostics(live_
                 assert device["device_id"] == bundle.device_id
                 (activity,) = device["agents"]
                 assert activity["adapter"] == "codex" and activity["installed"] is expected
+
+    asyncio.run(scenario())
+
+
+def test_dsh_package_is_retryable_and_keeps_mcp_credentials_out_of_profile(
+    live_hub,
+    tmp_path,
+    monkeypatch,
+):
+    config, _, _ = live_hub
+    local = tmp_path.resolve()
+    device_home = local / "device home"
+    device_home.mkdir()
+    agent_binary = Path(sys.executable).with_name("cloud-memory-agent")
+    attempts = []
+
+    def register(package, path, env):
+        assert path == device_home
+        assert env["DSH_HOME"] == str(device_home / ".dsh")
+        attempts.append(package)
+        if len(attempts) == 1:
+            raise ConnectError("dsh_profile_action_required")
+
+    monkeypatch.setattr(client_setup, "register_dsh_plugin", register)
+
+    async def scenario():
+        admin = {"Authorization": "Bearer " + config.admin_token}
+        async with httpx.AsyncClient(base_url=config.public_origin, trust_env=False) as client:
+            binding, pair = await enroll(client, admin, "Synthetic DSH", local / "client")
+            options = dict(
+                agent="dsh",
+                home=device_home,
+                executable=agent_binary,
+                background=False,
+                register_host=True,
+            )
+            assert await install_device_automation(binding, **options) == {
+                "status": "dsh_profile_action_required"
+            }
+            pending = (await client.get("/hub/v1/automatic/status", headers=admin)).json()
+            assert not any(agent["installed"] for agent in pending["devices"][0]["agents"])
+            assert (await install_device_automation(binding, **options))["status"] == "configured"
+            first, repeated = attempts
+            assert first == repeated
+            manifest = json.loads((first / "package.json").read_text())
+            assert manifest["name"] == "@cloud-memory-hub/dsh-capture"
+            raw = (first / "cordis.patch.yml").read_text()
+            assert pair.credential.get_secret_value() not in raw
+            capture, mcp = json.loads(raw)[0]["insert"]
+            assert capture["name"] == manifest["name"]
+            assert Path(mcp["config"]["command"]).name == "cloud-memory-mcp"
+            assert mcp["config"]["args"] == ["--config-file", str(binding)]
+            assert (first / "lib/index.js").is_file()
+            finished = (await client.get("/hub/v1/automatic/status", headers=admin)).json()
+            (agent,) = finished["devices"][0]["agents"]
+            assert agent["adapter"] == "deepseek-harness" and agent["installed"]
 
     asyncio.run(scenario())
 

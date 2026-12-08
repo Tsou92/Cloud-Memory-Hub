@@ -65,6 +65,9 @@ def main():
     binding.add_argument("--device", action="store_true")
     automation.add_argument("--home", type=Path)
     automation.add_argument(
+        "--register-host", action="store_true", help="登记 DeepSeek Harness 插件"
+    )
+    automation.add_argument(
         "--config-file", type=Path, help="复用已有配对，省略时从标准输入接收配对"
     )
     disable = commands.add_parser("automation-disable", help="关闭本机 Agent 的自动记忆")
@@ -83,6 +86,12 @@ def main():
     service.add_argument("action", choices=["install", "start", "status", "stop", "uninstall"])
     service.add_argument("--config-file", type=Path, required=True)
     args = parser.parse_args()
+    if (
+        args.command == "automation"
+        and args.register_host
+        and (not args.device or args.agent != "dsh")
+    ):
+        automation.error("--register-host 需要 --device --agent dsh")
     try:
         if args.command == "import":
             result = asyncio.run(import_pairing(args.pairing_file, client_root=args.client_root))
@@ -102,7 +111,12 @@ def main():
                 config_file = Path(imported["config_file"])
             if args.device:
                 result = asyncio.run(
-                    install_device_automation(config_file, agent=args.agent, home=args.home)
+                    install_device_automation(
+                        config_file,
+                        agent=args.agent,
+                        home=args.home,
+                        register_host=args.register_host,
+                    )
                 )
             else:
                 result = install_automation(
@@ -137,6 +151,8 @@ def main():
             }
             result = actions[args.action](args.config_file)
         print(json.dumps(result, ensure_ascii=False))
+        if args.command == "automation" and result.get("status") == "dsh_profile_action_required":
+            return 3
         if args.command == "status" and result["remote"]["status"] == "unavailable":
             return 3 if result["remote"]["retryable"] else 2
         if args.command == "status" and result["processing"]["status"] in {

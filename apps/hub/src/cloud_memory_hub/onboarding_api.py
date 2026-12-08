@@ -252,6 +252,7 @@ if (navigator.userAgent.includes('Windows')) byId('platform').value = 'windows';
 if (deviceMode) {
   const auto = new Option('自动检测本机 Agent', 'installed', true, true);
   byId('agent').prepend(auto);
+  byId('agent').append(new Option('DeepSeek Harness', 'dsh'));
   byId('agent-antigravity').textContent = 'Antigravity';
 }
 function render() {
@@ -260,12 +261,13 @@ function render() {
   const projectAutomation = !deviceMode
     && ['claude', 'codex', 'antigravity', 'opencode'].includes(agent);
   const deviceAgents = [
-    'installed', 'claude', 'codex', 'opencode', 'hermes', 'workbuddy', 'antigravity',
+    'installed', 'claude', 'codex', 'opencode', 'hermes', 'workbuddy', 'antigravity', 'dsh',
   ];
   const deviceAutomation = deviceMode && deviceAgents.includes(agent)
-    && (!windows || !['workbuddy', 'antigravity'].includes(agent));
+    && (!windows || agent !== 'workbuddy');
   const capability = deviceAutomation
     ? (windows ? 'Windows x64' : 'Apple Silicon Mac') + ' 可配置用户级自动记忆。'
+      + (agent === 'dsh' ? '桌面版请先打开一次并完全退出，再在系统终端执行下方命令。' : '')
     : projectAutomation && !windows
       ? 'Apple Silicon Mac 可配置项目钩子。安装后请在提示的目录打开会话。'
       : '当前接入方式通过 MCP 按需读写。';
@@ -292,7 +294,8 @@ function render() {
     : 'sh -c ' + shellQuote(unixProgram) + ' cmh-connect ' + shellQuote(origin)
       + ' ' + shellQuote(link) + ' ' + agent;
   byId('command').value = valid ? command : '';
-  byId('prompt').value = valid ? '请按此 Cloud Memory Hub 连接页的说明，使用官方连接器为 '
+  byId('prompt').value = valid && agent !== 'dsh'
+    ? '请按此 Cloud Memory Hub 连接页的说明，使用官方连接器为 '
     + byId('agent').selectedOptions[0].text
     + ' 安装 MCP 和 Skill 并验证连接。请打开下面的连接页。\n' + link + '\n'
     + (deviceAutomation
@@ -307,7 +310,7 @@ function render() {
     + '保留其他配置，不要输出长期凭证。网络或代理问题请按 '
     + 'https://github.com/Tsou92/Cloud-Memory-Hub/blob/main/docs/proxy-and-network.md '
     + '排查，按诊断选择此 Hub 直连或代理，不改其他服务设置。' : '';
-  byId('copy-prompt').disabled = !valid;
+  byId('copy-prompt').disabled = !valid || agent === 'dsh';
   byId('copy-command').disabled = !valid;
 }
 for (const id of ['agent', 'platform']) byId(id).addEventListener('change', render);

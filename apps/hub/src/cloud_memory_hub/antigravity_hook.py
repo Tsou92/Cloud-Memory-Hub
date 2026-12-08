@@ -19,7 +19,7 @@ from cloud_memory_hub.agent_hook import (
 from cloud_memory_hub.claude_hook import failure as claude_failure
 from cloud_memory_hub.client_routing import reported_directory
 from cloud_memory_hub.local_outbox import OutboxError
-from cloud_memory_hub.onboarding.connect import ConnectError, checked_path
+from cloud_memory_hub.onboarding.connect import ConnectError, checked_path, windows_acl
 from cloud_memory_hub.privacy import parse_json
 
 ADAPTER_ID = "antigravity"
@@ -53,18 +53,29 @@ def _safe_transcript_path(value):
 
 
 def _read_jsonl_records(path):
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    expected = None
     try:
+        if os.name == "nt":
+            checked_path(path)
+            expected = path.lstat()
+            windows_acl(path, require_private=False)
         descriptor = os.open(path, flags)
     except FileNotFoundError:
         return None
-    except OSError:
+    except (ConnectError, OSError):
         raise AgentAccessError("hook_visible_text_invalid") from None
     with os.fdopen(descriptor, "rb") as stream:
         info = os.fstat(stream.fileno())
         if (
             not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.getuid()
+            or (os.name != "nt" and info.st_uid != os.getuid())
+            or (expected is not None and not os.path.samestat(info, expected))
             or info.st_nlink != 1
             or info.st_size > _MAX_TRANSCRIPT_BYTES
         ):
@@ -73,7 +84,7 @@ def _read_jsonl_records(path):
     if len(raw) > _MAX_TRANSCRIPT_BYTES:
         raise AgentAccessError("hook_input_too_large")
     try:
-        lines = raw.decode("utf-8").splitlines()
+        lines = raw.decode("utf-8-sig").splitlines()
     except UnicodeDecodeError:
         raise AgentAccessError("hook_visible_text_invalid") from None
     records = []

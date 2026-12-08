@@ -22,6 +22,8 @@ from cloud_memory_hub.client_service import ClientServiceError, service_install,
 from cloud_memory_hub.events import canonical_uuid
 from cloud_memory_hub.local_outbox import LocalOutbox
 from cloud_memory_hub.onboarding.connect import (
+    DSH_BUNDLE,
+    DSH_SERVER,
     ConnectError,
     Installation,
     agent_environment,
@@ -34,6 +36,7 @@ from cloud_memory_hub.onboarding.connect import (
     json_config,
     paths_for,
     read_file,
+    register_dsh_plugin,
     secure,
     stable_automation_python,
 )
@@ -605,10 +608,64 @@ def _replace_device_hook(raw, agent, argv, previous):
     return _merge_automation_hooks(current, invocation)
 
 
+def _stage_dsh_package(directory, config_file, agent_command):
+    source = Path(__file__).with_name("dsh_bundle")
+    if not source.is_dir():
+        # Editable installs use the same files directly from the source tree.
+        source = Path(__file__).resolve().parents[4] / "packages/dsh-plugin"
+    files = {
+        relative: read_file(source / relative) for relative in ("package.json", "lib/index.js")
+    }
+    if any(data is None for data in files.values()):
+        raise ClientSetupError("automation_runtime_unavailable")
+    mcp = _validated_agent_command(
+        Path(agent_command).with_name(
+            "cloud-memory-mcp.exe" if os.name == "nt" else "cloud-memory-mcp"
+        )
+    )
+    files["cordis.patch.yml"] = json_bytes(
+        [
+            {
+                "insert": [
+                    {"id": "cloud-memory-hub-capture", "name": DSH_BUNDLE},
+                    {
+                        "id": "cloud-memory-hub-mcp",
+                        "name": "@deepseek-ai/dsh-mcp-client",
+                        "config": {
+                            "serverName": DSH_SERVER,
+                            "transport": "stdio",
+                            "command": str(mcp),
+                            "args": ["--config-file", str(config_file)],
+                        },
+                    },
+                ]
+            }
+        ]
+    )
+    identity = hashlib.sha256(b"\x00".join(files.values())).hexdigest()[:16]
+    package = ensure_dir(directory / f"dsh-bundle-{identity}", private=True)
+    for relative, data in files.items():
+        target = package / relative
+        ensure_dir(target.parent, private=True)
+        previous = read_file(target, private=True)
+        if previous is None:
+            atomic_write(target, data)
+        elif previous != data:
+            raise ClientSetupError("automation_configuration_conflict")
+    return package
+
+
 async def install_device_automation(
-    config_file, *, agent, home=None, executable=None, transport=None, background=True
+    config_file,
+    *,
+    agent,
+    home=None,
+    executable=None,
+    transport=None,
+    background=True,
+    register_host=False,
 ):
-    if agent not in DEVICE_AGENTS or (agent == "antigravity" and os.name == "nt"):
+    if agent not in DEVICE_AGENTS or (register_host and agent != "dsh"):
         raise ClientSetupError("automation_agent_unsupported")
     try:
         config_file = checked_path(config_file)
@@ -648,6 +705,19 @@ async def install_device_automation(
             save_routes(config_file, routes)
             if agent == "workbuddy":
                 apply_workbuddy_plugin(home, target)
+            if register_host:
+                package = _stage_dsh_package(directory, config_file, argv[0])
+        if register_host:
+            try:
+                register_dsh_plugin(
+                    package,
+                    Path(home or Path.home()).absolute(),
+                    agent_environment(home),
+                )
+            except ConnectError as error:
+                if str(error) != "dsh_profile_action_required":
+                    raise
+                return {"status": "dsh_profile_action_required"}
     except ConnectError as error:
         raise ClientSetupError(str(error)) from None
     await report_activity(service, adapter, action="installed")

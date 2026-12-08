@@ -8,8 +8,8 @@
 ## 触发条件
 
 `.github/workflows/release.yml` 只允许手动 `workflow_dispatch`，不会因推送代码或标签自动发布。
-`publish` 默认关闭：流程执行完整检查和构建，保留 `verified-release` 九附件，暂不创建
-GitHub Release。首版 NAS 验收使用此模式，先验证最终将公开的同一批制品。
+`publish` 默认关闭，流程执行完整检查和构建，保留 `verified-release` 的十个附件供验收。
+首版 NAS 验收使用此模式，先验证最终将公开的同一批制品。
 先完成候选版本真实验收、更新产品版本、提交并准备已有标签；本流程不会创建、移动标签。
 运行时选择该标签作为 workflow ref，并在 `tag` 输入同一标签。
 GitHub 要求手动工作流已存在于默认分支，标签指向的提交也必须包含本工作流。

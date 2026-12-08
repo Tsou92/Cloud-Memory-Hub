@@ -29,7 +29,7 @@ const document = {getElementById(id) {
   if (!elements.has(id)) elements.set(id, {
     value: id === 'agent' ? input.agent : 'unix',
     selectedOptions: [{text: input.agent === 'antigravity' ? 'T3 Code (Antigravity)' : 'Codex'}],
-    addEventListener() {}, focus() {}, select() {}, prepend() {}
+    addEventListener() {}, focus() {}, select() {}, prepend() {}, append() {}
   });
   return elements.get(id);
 }};
@@ -198,8 +198,12 @@ class CopiedCommandTests(unittest.TestCase):
         antigravity_windows = self.instructions(
             origin, windows=True, agent="antigravity", device=True
         )
-        self.assertIn("MCP 按需读写", antigravity_windows["capability"])
-        self.assertNotIn("设备级自动记忆", antigravity_windows["prompt"])
+        self.assertIn("Windows x64", antigravity_windows["capability"])
+        self.assertIn("设备级自动记忆", antigravity_windows["prompt"])
+        dsh = self.instructions(origin, windows=True, agent="dsh", device=True)
+        self.assertIn("完全退出", dsh["capability"])
+        self.assertEqual(dsh["prompt"], "")
+        self.assertIn("-Agent dsh", dsh["command"])
 
     def check_download(self, *, windows, powershell_runtime=None):
         for mode in ("not_found", "partial", "empty", "redirect", "complete", "installer_failure"):
