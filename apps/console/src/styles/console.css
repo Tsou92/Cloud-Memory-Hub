@@ -512,7 +512,7 @@ a:hover {
 }
 
 .cmh-service-pod {
-  padding: 9px 11px;
+  padding: 6px 10px;
   background: var(--cmh-surface-inset);
   border: 1px solid var(--cmh-border-subtle);
   border-radius: var(--cmh-radius-control);
@@ -522,7 +522,8 @@ a:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  min-height: 24px;
+  gap: 6px;
 }
 
 .cmh-service-pod__status {
@@ -531,11 +532,46 @@ a:hover {
   gap: 7px;
   font-size: 12px;
   color: var(--cmh-text-secondary);
+  white-space: nowrap;
 }
 
 .cmh-service-pod__ver {
+  min-width: 0;
+  overflow: hidden;
   font-size: 11.5px;
   color: var(--cmh-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmh-service-pod__update {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.cmh-service-pod__update-label {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 5px;
+  border: 1px solid var(--cmh-amber-soft);
+  border-radius: var(--cmh-radius-badge);
+  background: var(--cmh-amber-soft);
+  color: var(--cmh-amber);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cmh-service-pod__update:hover .cmh-service-pod__update-label {
+  border-color: var(--cmh-amber);
 }
 
 .cmh-dot {
@@ -559,6 +595,7 @@ a:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding: 0 4px;
 }
 
@@ -571,6 +608,7 @@ a:hover {
   background: none;
   border: 0;
   padding: 4px;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -1088,6 +1126,47 @@ a:hover {
   color: var(--cmh-text-secondary);
 }
 
+.cmh-handoff-check__steps {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cmh-handoff-check__step {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+  padding-block: 13px;
+}
+
+.cmh-handoff-check__step + .cmh-handoff-check__step {
+  border-top: 1px solid var(--cmh-border-subtle);
+}
+
+.cmh-handoff-check__heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cmh-handoff-check__heading h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.cmh-handoff-check__step > p {
+  margin: 0;
+  color: var(--cmh-text-secondary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.cmh-handoff-check .cmh-codeblock pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* Search Bar */
 .cmh-search-bar {
   display: flex;
@@ -1173,6 +1252,196 @@ a:hover {
 .cmh-kpi-card small {
   font-size: 11.5px;
   color: var(--cmh-text-muted);
+}
+
+.cmh-latest-handoff {
+  --cmh-handoff-label-width: 5.25rem;
+  --cmh-handoff-control-height: 34px;
+  --cmh-handoff-row-padding: 7px;
+  padding: 14px 18px;
+}
+
+.cmh-latest-handoff__header,
+.cmh-latest-handoff__heading {
+  display: flex;
+  gap: 8px 12px;
+  align-items: center;
+}
+
+.cmh-latest-handoff__header {
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.cmh-latest-handoff__header .cmh-btn {
+  flex: none;
+  min-height: var(--cmh-handoff-control-height);
+}
+
+.cmh-latest-handoff__heading {
+  align-items: baseline;
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
+.cmh-latest-handoff__timestamp {
+  color: var(--cmh-text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cmh-latest-handoff__goal,
+.cmh-latest-handoff__state,
+.cmh-latest-handoff__rows--preview .cmh-latest-handoff__entry span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.cmh-latest-handoff__goal,
+.cmh-latest-handoff__state {
+  max-width: 90ch;
+  -webkit-line-clamp: 2;
+}
+
+.cmh-latest-handoff__goal {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 630;
+  line-height: 1.45;
+}
+
+.cmh-latest-handoff__state {
+  margin: 4px 0 0;
+  color: var(--cmh-text-secondary);
+}
+
+.cmh-latest-handoff__status {
+  margin: 0;
+  color: var(--cmh-text-secondary);
+}
+
+.cmh-latest-handoff__rows {
+  margin: 0;
+  border-top: 1px solid var(--cmh-border);
+}
+
+.cmh-latest-handoff__rows--preview {
+  margin-top: 12px;
+}
+
+.cmh-latest-handoff__group {
+  display: grid;
+  grid-template-columns: var(--cmh-handoff-label-width) minmax(0, 1fr);
+}
+
+.cmh-latest-handoff__group + .cmh-latest-handoff__group {
+  border-top: 1px solid var(--cmh-border-subtle);
+}
+
+.cmh-latest-handoff__group dd,
+.cmh-latest-handoff__group ul {
+  margin: 0;
+}
+
+.cmh-latest-handoff__group ul {
+  padding: 0;
+  list-style: none;
+}
+
+.cmh-latest-handoff__label {
+  padding: var(--cmh-handoff-row-padding) 0;
+  color: var(--cmh-text-secondary);
+  font-size: 12px;
+  font-weight: 580;
+  line-height: 20px;
+}
+
+.cmh-latest-handoff__label--next {
+  color: var(--cmh-accent-hover);
+}
+
+.cmh-latest-handoff__label--blocker {
+  color: var(--cmh-amber);
+}
+
+.cmh-latest-handoff__entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  width: 100%;
+  min-height: var(--cmh-handoff-control-height);
+  padding: var(--cmh-handoff-row-padding) 6px;
+  color: var(--cmh-text-secondary);
+  background: transparent;
+  border: 0;
+  border-radius: var(--cmh-radius-control);
+  text-align: start;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.cmh-latest-handoff__label--next + dd .cmh-latest-handoff__entry,
+.cmh-latest-handoff__entry:hover {
+  color: var(--cmh-text);
+}
+
+.cmh-latest-handoff__entry:hover {
+  background: var(--cmh-surface-1-hover);
+}
+
+.cmh-latest-handoff__entry svg {
+  margin-top: 4px;
+  color: var(--cmh-text-muted);
+}
+
+.cmh-latest-handoff__entry:hover svg {
+  color: var(--cmh-accent-hover);
+}
+
+.cmh-latest-handoff__entry span {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.cmh-latest-handoff__rows--preview .cmh-latest-handoff__entry span {
+  -webkit-line-clamp: 1;
+  white-space: normal;
+}
+
+.cmh-latest-handoff__details > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--cmh-handoff-control-height);
+  padding: 0 6px;
+  margin-left: -6px;
+  list-style: none;
+  border-radius: var(--cmh-radius-control);
+  color: var(--cmh-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.cmh-latest-handoff__details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.cmh-latest-handoff__details > summary:hover {
+  color: var(--cmh-text);
+  background: var(--cmh-surface-1-hover);
+}
+
+.cmh-latest-handoff__details:not([open]) .cmh-latest-handoff__collapse,
+.cmh-latest-handoff__details[open] .cmh-latest-handoff__expand {
+  display: none;
+}
+
+.cmh-latest-handoff__details[open] > summary svg {
+  transform: rotate(180deg);
 }
 
 .cmh-overview-grid {
@@ -1905,6 +2174,8 @@ a:hover {
   display: flex;
   align-items: center;
   gap: 11px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .cmh-device-card__icon {
@@ -1913,6 +2184,7 @@ a:hover {
   border-radius: 9px;
   display: grid;
   place-items: center;
+  flex: none;
   background: var(--cmh-accent-soft);
   color: var(--cmh-accent-hover);
 }
@@ -1925,6 +2197,11 @@ a:hover {
 .cmh-device-card__title span {
   font-size: 12px;
   color: var(--cmh-text-muted);
+}
+
+.cmh-device-card__computer {
+  display: block;
+  margin-top: 2px;
 }
 
 .cmh-source-rows {
@@ -1940,6 +2217,7 @@ a:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 8px 11px;
   border-radius: 7px;
@@ -1950,8 +2228,11 @@ a:hover {
 .cmh-source-row__main {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
   gap: 8px;
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
 
 .cmh-source-row__main code {
@@ -1989,6 +2270,30 @@ a:hover {
   background: var(--cmh-accent-soft);
   border-color: var(--cmh-border-strong);
   color: #fff;
+}
+
+.cmh-agent-capabilities {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+  margin: 2px 0 0;
+}
+
+.cmh-agent-capabilities > div {
+  padding: 6px 8px;
+  border: 1px solid var(--cmh-border-subtle);
+  border-radius: var(--cmh-radius-control);
+  background: var(--cmh-surface-inset);
+}
+
+.cmh-agent-capabilities dt {
+  color: var(--cmh-text-muted);
+  font-size: 12px;
+}
+
+.cmh-agent-capabilities dd {
+  margin: 2px 0 0;
+  font-size: 12px;
 }
 
 .cmh-advanced-box {
@@ -2732,7 +3037,10 @@ a:hover {
 
 /* Responsive Breakpoints */
 @media (max-width: 1080px) {
-  .cmh-overview-grid,
+  .cmh-overview-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .cmh-split-workspace,
   .cmh-two-col,
   .cmh-usage-kpis {
@@ -2781,6 +3089,17 @@ a:hover {
 
   .cmh-viewport {
     padding: 16px;
+  }
+
+  .cmh-latest-handoff {
+    --cmh-handoff-label-width: 4.25rem;
+    --cmh-handoff-control-height: 44px;
+    --cmh-handoff-row-padding: 10px;
+    padding-inline: 14px;
+  }
+
+  .cmh-latest-handoff__rows--preview .cmh-latest-handoff__entry span {
+    -webkit-line-clamp: 2;
   }
 
   .cmh-gov-modes {

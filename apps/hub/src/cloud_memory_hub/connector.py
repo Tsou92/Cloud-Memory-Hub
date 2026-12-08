@@ -16,6 +16,7 @@ from cloud_memory_hub.privacy import MAX_CONTENT_BYTES, CredentialFilter, Privac
 from cloud_memory_hub.read_contract import READ_OPERATIONS
 from cloud_memory_hub.source_capture import SourceConfiguration, collect_source, initialize_capture
 from cloud_memory_hub.transport import (
+    DeliveryScan,
     RemoteConnection,
     TransportError,
     read_remote,
@@ -93,9 +94,16 @@ def main() -> int:
     parser.add_argument("--source-file", type=Path)
     parser.add_argument("--backup-file", type=Path)
     parser.add_argument("--include-global", action="store_true")
+    parser.add_argument(
+        "--from-now",
+        action="store_true",
+        help="Initialize t3-code capture at current WAL watermark without importing past history",
+    )
     args = parser.parse_args()
     if (args.command == "upgrade-outbox") != (args.backup_file is not None):
         parser.error("--backup-file is required only for upgrade-outbox")
+    if args.from_now and args.command != "capture-init":
+        parser.error("--from-now is only accepted by capture-init")
     if args.command == "claude-hook":
         return run_hook_process(args, open_configuration)
     try:
@@ -123,7 +131,11 @@ def main() -> int:
             return 0
         connection, outbox = open_outbox(args)
         if args.command == "capture-init":
-            result = initialize_capture(outbox, SourceConfiguration.from_file(args.source_file))
+            result = initialize_capture(
+                outbox,
+                SourceConfiguration.from_file(args.source_file),
+                from_now=args.from_now,
+            )
         elif args.command == "collect":
             result = asyncio.run(
                 collect_source(outbox, SourceConfiguration.from_file(args.source_file))
@@ -151,13 +163,14 @@ def main() -> int:
                 raise
             result = outbox.enqueue(raw)
         elif args.command == "send":
-            accepted = asyncio.run(send_pending(connection, outbox))
+            accepted = asyncio.run(send_pending(connection, outbox, report_automatic_status=True))
             result = {"accepted": accepted, "queued": outbox.status()["queued"]}
         elif args.command == "watch":
+            scan = DeliveryScan()
 
             async def attempt():
                 current, queue = open_outbox(args)
-                return await send_pending(current, queue)
+                return await send_pending(current, queue, report_automatic_status=True, scan=scan)
 
             asyncio.run(watch_delivery(attempt, lambda state: print(json.dumps(state), flush=True)))
             return 0

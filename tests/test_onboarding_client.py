@@ -6,12 +6,14 @@ import importlib.util
 import io
 import json
 import os
-import re
+import subprocess
+import sys
 import tarfile
 import tempfile
+import time
 import unittest
 import uuid
-import xml.etree.ElementTree as ET
+from codecs import BOM_UTF8
 from pathlib import Path
 from unittest.mock import patch
 
@@ -133,49 +135,184 @@ class ClientTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows DACL requires a real Windows filesystem")
     def test_windows_acl_empty_directory_and_file_roundtrip(self):
-        """Expose safe diagnostics only for this credential-free Windows fixture."""
-        directory = self.home / "synthetic acl directory"
+        directory = self.home / "synthetic 权限 directory"
         directory.mkdir()
         target = directory / "synthetic-empty.txt"
         target.touch()
-        actual_run = client.subprocess.run
-        captured = []
-
-        def capture(*args, **kwargs):
-            result = actual_run(*args, **kwargs)
-            captured.append(result)
-            return result
-
-        try:
-            with patch.object(client.subprocess, "run", side_effect=capture):
-                client.windows_acl(directory, apply=True)
+        with patch.object(client.subprocess, "run", side_effect=AssertionError("unexpected shell")):
+            with self.assertRaisesRegex(client.ConnectError, "private_acl_unavailable"):
                 client.windows_acl(directory)
-                client.windows_acl(target, apply=True)
-                client.windows_acl(target)
-                # Idempotent reapplication must retain the protected current-user DACL.
-                client.windows_acl(directory, apply=True)
-                client.windows_acl(target, apply=True)
-        except client.ConnectError:
-            result = captured[-1] if captured else None
-            raw = (result.stderr if result else b"").decode("utf-8", errors="replace")
-            if "<Objs" in raw:
-                try:
-                    document = ET.fromstring(raw[raw.index("<Objs") :])
-                    raw = "\n".join(
-                        element.text or ""
-                        for element in document.iter()
-                        if element.tag.rsplit("}", 1)[-1] == "S"
-                        and element.attrib.get("S") == "Error"
-                    )
-                except ET.ParseError:
-                    raw = "unparseable_powershell_diagnostic"
-            raw = re.sub(r"_x([0-9A-Fa-f]{4})_", lambda match: chr(int(match[1], 16)), raw)
-            raw = raw.replace(str(directory), "<synthetic-directory>").replace(
-                str(self.home), "<synthetic-home>"
-            )
-            raw = re.sub(r"S-\d+(?:-\d+)+", "<sid>", raw)
-            returncode = result.returncode if result else "not_started"
-            self.fail(f"Synthetic empty-path ACL failed: exit={returncode}; {raw[:2400]}")
+            client.windows_acl(target, require_private=False)
+            for path in (directory, target):
+                client.windows_acl(path, apply=True)
+                client.windows_acl(path)
+                client.windows_acl(path, apply=True)
+            for data in (b"synthetic first write", b"synthetic replacement"):
+                client.atomic_write(target, data)
+                self.assertEqual(client.read_file(target, private=True), data)
+
+    @unittest.skipUnless(os.name == "nt", "Windows DACL requires a real Windows filesystem")
+    def test_windows_bootstrap_runtime_owner_and_interrupted_retry(self):
+        native_probe = self.home / "native_probe.py"
+        native_probe.write_text(
+            "import runpy,sys\n"
+            'read_link_stdin = runpy.run_path(sys.argv[2])["read_link_stdin"]\n'
+            'assert read_link_stdin() == "synthetic-invitation"\n'
+            'print("Native runtime preparation", file=sys.stderr)\n'
+            'print("NATIVE_CONNECTOR_REACHED")\n'
+            "raise SystemExit(int(sys.argv[1]))\n",
+            encoding="ascii",
+        )
+        probe = self.home / "runtime.ps1"
+        probe.write_text(
+            r"""param(
+    [string]$installer, [string]$fixture, [string]$python, [string]$nativeProbe, [string]$connector
+)
+$ErrorActionPreference = 'Stop'
+$ast = [Management.Automation.Language.Parser]::ParseFile($installer, [ref]$null, [ref]$null)
+$definitions = @(
+    'Get-CmhOsArchitecture', 'Get-CmhPrivatePythonDirectory', 'Invoke-CmhConnector'
+)
+foreach ($name in $definitions) {
+    $definition = $ast.Find({param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+    }, $false)
+    . ([ScriptBlock]::Create($definition.Extent.Text))
+}
+$baseArchitecture = $env:PROCESSOR_ARCHITECTURE
+$nativeArchitecture = $env:PROCESSOR_ARCHITEW6432
+try {
+    $env:PROCESSOR_ARCHITEW6432 = $null
+    $env:PROCESSOR_ARCHITECTURE = 'AMD64'
+    if ((Get-CmhOsArchitecture) -ne 'X64') { throw 'wrong_desktop_architecture' }
+    $env:PROCESSOR_ARCHITECTURE = 'x86'
+    $env:PROCESSOR_ARCHITEW6432 = 'ARM64'
+    if ((Get-CmhOsArchitecture) -ne 'Arm64') { throw 'wrong_native_architecture' }
+} finally {
+    $env:PROCESSOR_ARCHITECTURE = $baseArchitecture
+    $env:PROCESSOR_ARCHITEW6432 = $nativeArchitecture
+}
+$entryEncoding = $OutputEncoding
+try {
+    $OutputEncoding = [Text.UTF8Encoding]::new($true)
+    foreach ($expected in @(0, 7)) {
+        $code = 99
+        $nativeArgs = @('-I', $nativeProbe, "$expected", $connector)
+        $output = @(Invoke-CmhConnector $python $nativeArgs 'synthetic-invitation' ([ref]$code))
+        if ($code -ne $expected) {
+            throw "native_exit_not_preserved_expected_${expected}_received_${code}"
+        }
+        if ($output -notcontains 'NATIVE_CONNECTOR_REACHED') {
+            throw "native_output_not_preserved_line_count_$($output.Count)"
+        }
+    }
+} finally {
+    $OutputEncoding = $entryEncoding
+}
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$sid = $identity.User
+$administrator = [Security.Principal.WindowsPrincipal]::new($identity)
+$base = Join-Path $fixture 'clean'
+$runtime = Get-CmhPrivatePythonDirectory $base
+if ($runtime -ne (Join-Path $base 'CloudMemoryHub\python')) { throw 'unexpected_runtime_path' }
+Import-Module -Name (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Security')
+$acl = Get-Acl -LiteralPath $runtime
+if (-not $acl.AreAccessRulesProtected -or
+    $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) {
+    throw 'new_runtime_not_private'
+}
+if ($administrator.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    $adminSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+    $acl.SetOwner($adminSid)
+    Set-Acl -LiteralPath $runtime -AclObject $acl
+    $marker = Join-Path $runtime 'synthetic.txt'
+    Set-Content -LiteralPath $marker 'synthetic marker'
+    try {
+        $null = Get-CmhPrivatePythonDirectory $base
+        throw 'nonempty_directory_unexpectedly_reclaimed'
+    } catch { if ($_.Exception.Message -ne 'runtime_permissions_invalid') { throw } }
+    if ((Get-Content -LiteralPath $marker) -ne 'synthetic marker') { throw 'nonempty_data_changed' }
+    Remove-Item -LiteralPath $marker
+    $null = Get-CmhPrivatePythonDirectory $base
+    $acl = Get-Acl -LiteralPath $runtime
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) {
+        throw 'interrupted_runtime_not_recovered'
+    }
+    Write-Output 'ADMIN_OWNED_DIRECTORY_RECOVERY_VERIFIED'
+}
+$null = Get-CmhPrivatePythonDirectory $base
+$unsafe = Join-Path $fixture 'inherited'
+$null = [IO.Directory]::CreateDirectory((Join-Path $unsafe 'CloudMemoryHub\python'))
+try {
+    $null = Get-CmhPrivatePythonDirectory $unsafe
+    throw 'inherited_directory_unexpectedly_reclaimed'
+} catch { if ($_.Exception.Message -ne 'runtime_permissions_invalid') { throw } }
+Write-Output 'RUNTIME_OWNER_VERIFIED'
+""",
+            encoding="utf-8-sig",
+        )
+        result = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(probe),
+                str(SCRIPT.with_name("install.ps1")),
+                str(self.home),
+                sys.executable,
+                str(native_probe),
+                str(SCRIPT),
+            ],
+            capture_output=True,
+            timeout=90,
+        )
+        self.assertEqual(
+            result.returncode, 0, (result.stdout + result.stderr).decode(errors="replace")
+        )
+        self.assertIn(b"RUNTIME_OWNER_VERIFIED", result.stdout)
+        client.windows_acl(self.home / "clean/CloudMemoryHub/python")
+
+    @unittest.skipUnless(os.name == "nt", "Windows jobs require the Win32 process API")
+    def test_windows_release_timeout_stops_dependency_process_before_retry(self):
+        installer = self.home / "install.py"
+        target = self.home / "synthetic-install-state.txt"
+        dependency = r"""
+import sys
+import time
+from pathlib import Path
+
+marker = Path(sys.argv[1])
+while True:
+    with marker.open("ab") as out:
+        out.write(b"running\n")
+    time.sleep(0.05)
+"""
+        installer.write_text(
+            "import subprocess, sys\n"
+            f"subprocess.run([sys.executable, '-I', '-c', {dependency!r}, sys.argv[-1]], "
+            "check=True)\n",
+            encoding="utf-8",
+        )
+        options = {"env": os.environ.copy(), "cwd": self.home}
+        with patch.object(client, "WINDOWS_CLIENT_INSTALL_TIMEOUT", 10):
+            with self.assertRaises(client.subprocess.TimeoutExpired):
+                client._run_windows_release_installer(sys.executable, installer, target, **options)
+        interrupted = target.read_bytes()
+        self.assertIn(b"running\n", interrupted)
+        time.sleep(0.3)
+        self.assertEqual(target.read_bytes(), interrupted)
+
+        installer.write_text(
+            "import sys\nfrom pathlib import Path\nPath(sys.argv[-1]).write_bytes(b'completed')\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            client._run_windows_release_installer(sys.executable, installer, target, **options), 0
+        )
+        self.assertEqual(target.read_bytes(), b"completed")
 
     def test_stdlib_import_and_skill_template(self):
         expected = (ROOT / "packages/agent-skill/cloud-memory-hub-remote/SKILL.md").read_text(
@@ -261,6 +398,179 @@ class ClientTests(unittest.TestCase):
             result = client.connect(LINK, "claude", home=self.home, remote_factory=self.remote)
         runtime.assert_not_called()
         self.assertEqual(result["automation"]["status"], "automation_workspace_required")
+
+    def test_device_invite_configures_user_hooks_without_making_a_workspace(self):
+        self.remote.transform = lambda stage, value: (
+            {**value, "automation_mode": "device"} if stage == "claim" else value
+        )
+        executable = self.home / "stable-setup"
+
+        def setup(command, **options):
+            if command[-1] == "--help":
+                return client.subprocess.CompletedProcess(command, 0, stdout=b"")
+            self.assertEqual(command[1:], ["automation", "--agent", "claude", "--device"])
+            self.assertEqual(options["cwd"], self.home)
+            self.assertEqual(json.loads(options["input"])["automation_mode"], "device")
+            return client.subprocess.CompletedProcess(
+                command,
+                0,
+                stdout=b'{"status":"configured","background_delivery":"waiting","mode":"device"}',
+            )
+
+        with (
+            patch.object(client, "installed_automation_setup", return_value=executable),
+            patch.object(client.subprocess, "run", side_effect=setup),
+        ):
+            result = client.connect(
+                LINK + "&mode=device", "claude", home=self.home, remote_factory=self.remote
+            )
+        self.assertEqual(result["automation"]["mode"], "device")
+        self.assertNotIn("workspace", result["automation"])
+        self.assertFalse((self.home / "Cloud Memory Hub Projects").exists())
+
+    def test_detected_hosts_share_one_invitation_and_require_device_authorization(self):
+        with (
+            patch.object(client, "detect_device_agents", return_value=["claude", "codex"]),
+            patch.object(
+                client,
+                "connect",
+                return_value={"automation": {"status": "configured", "mode": "device"}},
+            ) as connect,
+            patch("builtins.print") as printed,
+        ):
+            result = client.connect_installed(LINK, home=self.home, report_json=True)
+        self.assertEqual(result, 0)
+        self.assertEqual(
+            [call.args for call in connect.call_args_list], [(LINK, "claude"), (LINK, "codex")]
+        )
+        self.assertTrue(all(call.kwargs["require_device"] for call in connect.call_args_list))
+        self.assertNotIn(LINK, printed.call_args.args[0])
+
+    def test_detects_registered_codex_desktop_before_the_first_agent_config(self):
+        local = self.home / "AppData/Local"
+        packages = local / "Packages"
+        (packages / "OpenAI.Codex_synthetic").mkdir(parents=True)
+        env = {"LOCALAPPDATA": str(local)}
+        with (
+            patch.object(client.sys, "platform", "win32"),
+            patch.object(client.shutil, "which", return_value=None),
+        ):
+            self.assertEqual(client.detect_device_agents(self.home, env), ["codex"])
+        self.assertFalse((self.home / ".codex").exists())
+
+    def test_detects_antigravity_and_dsh_on_windows_without_path(self):
+        local = self.home / "AppData/Local"
+        agy = local / "agy/bin/agy.exe"
+        desktop = local / "Programs/DeepSeek Harness"
+        for path in (
+            agy,
+            desktop / "DeepSeek Harness.exe",
+            desktop / "resources/app.asar",
+            desktop / "resources/runtime/cli/bin/dsh.cmd",
+        ):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        with (
+            patch.object(client.sys, "platform", "win32"),
+            patch.object(client.shutil, "which", return_value=None),
+        ):
+            self.assertEqual(
+                client.detect_device_agents(self.home, {"LOCALAPPDATA": str(local)}),
+                ["antigravity", "dsh"],
+            )
+
+    def test_dsh_profile_registration_reuses_claim_and_reports_incomplete_host(self):
+        self.remote.transform = lambda stage, value: (
+            {**value, "automation_mode": "device"} if stage == "claim" else value
+        )
+        executable = self.home / "stable-setup"
+        completed = False
+        credentials = []
+
+        def setup(command, **options):
+            if command[-1] == "--help":
+                return client.subprocess.CompletedProcess(command, 0, stdout=b"")
+            self.assertEqual(
+                command[1:], ["automation", "--agent", "dsh", "--device", "--register-host"]
+            )
+            pairing = json.loads(options["input"])
+            credentials.append(pairing["credential"])
+            response = (
+                b'{"status":"configured","background_delivery":"waiting","mode":"device"}'
+                if completed
+                else b'{"status":"dsh_profile_action_required"}'
+            )
+            return client.subprocess.CompletedProcess(
+                command, 0 if completed else 3, stdout=response
+            )
+
+        with (
+            patch.object(client, "installed_automation_setup", return_value=executable),
+            patch.object(client.subprocess, "run", side_effect=setup),
+        ):
+            first = client.connect(
+                LINK + "&mode=device", "dsh", home=self.home, remote_factory=self.remote
+            )
+            with patch("builtins.print") as printed:
+                client.write_connection_status("dsh", first)
+            status = json.loads(printed.call_args.args[0])
+            self.assertEqual(status["mcp"], "not_configured")
+            self.assertEqual(status["error"], "dsh_profile_action_required")
+            completed = True
+            second = client.connect(
+                LINK + "&mode=device", "dsh", home=self.home, remote_factory=self.remote
+            )
+        self.assertEqual(second["automation"]["status"], "configured")
+        self.assertEqual(len(self.remote.claim_secrets), 1)
+        self.assertEqual(credentials, [credentials[0]] * 2)
+
+    def test_opencode_automation_requires_a_supported_host_version(self):
+        args = ("opencode", self.home, {}, BUNDLE, "synthetic-token", None, {})
+        with (
+            patch.object(client, "automation_release_version", return_value="0.1.21"),
+            patch.object(client.shutil, "which", return_value="/fixture/opencode"),
+        ):
+            for version in (b"1.18.29", b"opencode v2.1.9"):
+                with (
+                    self.subTest(version=version),
+                    patch.object(client, "run_host", return_value=version),
+                ):
+                    reply = client.configure_automation(*args)
+                    self.assertEqual(reply["status"], "unsupported_agent")
+            with patch.object(client, "run_host", return_value=b"opencode v2.2.6"):
+                reply = client.configure_automation(*args)
+                self.assertEqual(reply["status"], "automation_workspace_required")
+
+    def test_opencode_automation_skips_the_host_probe_without_a_supported_runtime(self):
+        with (
+            patch.object(client, "automation_release_version", return_value=None),
+            patch.object(client.shutil, "which") as locate_host,
+        ):
+            reply = client.configure_automation(
+                "opencode", self.home, {}, BUNDLE, "synthetic-token", None, {}
+            )
+        locate_host.assert_not_called()
+        self.assertEqual(reply["status"], "unsupported_agent")
+
+    def test_windows_automation_probe_allows_cold_client_start(self):
+        setup = self.home / "cloud-memory-setup.exe"
+        reply = client.subprocess.CompletedProcess(
+            [],
+            0,
+            stdout=b'{"status":"configured","mode":"device","background_delivery":"waiting"}',
+        )
+        with (
+            patch.object(client.sys, "platform", "win32"),
+            patch.object(client, "installed_automation_setup", return_value=setup),
+            patch.object(client.subprocess, "run", return_value=reply) as launch,
+        ):
+            result = client.configure_automation(
+                "codex", self.home, {}, {**BUNDLE, "automation_mode": "device"}, "fixture", None, {}
+            )
+        self.assertEqual(result["status"], "configured")
+        self.assertEqual(launch.call_args_list[0].args[0], [str(setup), "automation", "--help"])
+        self.assertEqual(launch.call_args_list[0].kwargs["timeout"], 30)
+        self.assertEqual(launch.call_args_list[1].kwargs["timeout"], 180)
 
     def test_home_cannot_become_an_automation_workspace(self):
         with patch.object(client, "installed_automation_setup") as runtime:
@@ -403,13 +713,20 @@ class ClientTests(unittest.TestCase):
             return checksum
 
         python = self.home / "stable python/python3.12"
+        interrupted = False
 
         def run(args, **options):
+            nonlocal interrupted
             self.assertEqual(args[:2], [str(python), "-I"])
             self.assertEqual(args[3:], ["--target", str(target)])
             self.assertEqual(Path(args[2]).read_bytes(), installer)
             self.assertEqual(options["cwd"].name, prefix)
             self.assertEqual(options["stdin"], client.subprocess.DEVNULL)
+            if not interrupted:
+                interrupted = True
+                target.mkdir(mode=0o700)
+                (target / "partial.txt").write_text("synthetic incomplete release")
+                raise client.subprocess.TimeoutExpired(args, 300)
             command.parent.mkdir(parents=True, mode=0o700)
             command.write_text("#!/bin/sh\nexit 0\n")
             command.chmod(0o700)
@@ -443,10 +760,23 @@ class ClientTests(unittest.TestCase):
             install.assert_not_called()
             self.assertFalse(target.exists())
             expected = checksum
+            target.mkdir(mode=0o700)
+            external = target / "unowned.txt"
+            external.write_text("synthetic pre-existing files")
+            self.assertIsNone(client.prepare_automation_setup(self.home, {}))
+            self.assertEqual(external.read_text(), "synthetic pre-existing files")
+            target.rename(target.with_name("observed-existing-directory"))
+            with self.assertRaises(client.subprocess.TimeoutExpired):
+                client.prepare_automation_setup(self.home, {})
+            self.assertIsNone(client.installed_automation_setup(self.home))
             self.assertEqual(client.prepare_automation_setup(self.home, {}), command)
             self.assertEqual(client.installed_automation_setup(self.home), command)
-            self.assertEqual(len(fetched), 4)
-            install.assert_called_once()
+            snapshots = list(target.parent.glob(f".{target.name}.interrupted-*/partial.txt"))
+            self.assertEqual(len(snapshots), 1)
+            self.assertEqual(snapshots[0].read_text(), "synthetic incomplete release")
+            self.assertFalse((target.parent / f".{target.name}.installing.json").exists())
+            self.assertEqual(len(fetched), 6)
+            self.assertEqual(install.call_count, 2)
 
     def test_automation_archive_rejects_paths_and_links(self):
         prefix = "synthetic-client"
@@ -954,8 +1284,21 @@ class ClientTests(unittest.TestCase):
                 self.assertNotIn(INVITATION, output.getvalue() + errors.getvalue())
                 self.assertEqual(errors.getvalue(), "")
 
+    def test_stdin_reads_the_same_link_after_a_windows_utf8_bom(self):
+        with (
+            io.TextIOWrapper(io.BytesIO(BOM_UTF8 + (LINK + "\r\n").encode())) as stream,
+            patch.object(client.sys, "stdin", stream),
+        ):
+            self.assertEqual(client.read_link_stdin(), LINK)
+
     def test_stdin_rejects_unbounded_or_multiline_input_before_pairing(self):
-        for data in (b"", (LINK + "\n" + LINK).encode(), b"x" * (client.MAX_LINK_BYTES + 1)):
+        for data in (
+            b"",
+            (LINK + "\n" + LINK).encode(),
+            b"x" * (client.MAX_LINK_BYTES + 1),
+            BOM_UTF8 + b"x" * (client.MAX_LINK_BYTES + 1),
+            BOM_UTF8 + BOM_UTF8 + LINK.encode(),
+        ):
             with (
                 self.subTest(length=len(data)),
                 io.TextIOWrapper(io.BytesIO(data)) as stream,
@@ -979,40 +1322,186 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue())["error"], "connection_failed")
         self.assertNotIn(INVITATION, output.getvalue() + errors.getvalue())
 
-    def test_windows_acl_command_never_interpolates_path(self):
-        path = Path('synthetic " $(bad) secret path')
-        completed = client.subprocess.CompletedProcess([], 0)
-        with patch.object(client.subprocess, "run", return_value=completed) as run:
-            client.windows_acl(path, apply=True)
-        args, kwargs = run.call_args
-        self.assertNotIn(str(path), " ".join(args[0]))
-        self.assertEqual(kwargs["env"]["CMH_ACL_TARGET"], str(path))
-
-    def test_windows_acl_rebuilds_child_module_path_without_mutating_parent(self):
-        completed = client.subprocess.CompletedProcess([], 0)
-        for name in ("PSModulePath", "pSmOdUlEpAtH"):
-            with (
-                self.subTest(name=name),
-                patch.dict(
-                    os.environ,
-                    {name: "synthetic-incompatible-ps7-modules", "OTHER_SETTING": "preserved"},
-                    clear=True,
-                ),
-            ):
-                original = dict(os.environ)
-                with patch.object(client.subprocess, "run", return_value=completed) as run:
-                    client.windows_acl(self.home, apply=True)
-                child_environment = run.call_args.kwargs["env"]
-                self.assertFalse(any(key.upper() == "PSMODULEPATH" for key in child_environment))
-                self.assertEqual(child_environment["OTHER_SETTING"], "preserved")
-                self.assertEqual(child_environment["CMH_ACL_APPLY"], "yes")
-                self.assertEqual(dict(os.environ), original)
-
     def test_failed_acl_refuses_file(self):
-        completed = client.subprocess.CompletedProcess([], 1)
-        with patch.object(client.subprocess, "run", return_value=completed):
+        with patch.object(client, "_windows_security_api", side_effect=OSError("unavailable")):
             with self.assertRaisesRegex(client.ConnectError, "private_acl_unavailable"):
                 client.windows_acl(self.home)
+
+    def test_antigravity_and_t3_alias_install_stdio_mcp_without_token_and_bridge_http(self):
+        import http.server
+        import subprocess
+        import threading
+
+        received = []
+
+        class McpHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path != "/healthz":
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                body = b'{"status":"ok"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                payload = json.loads(self.rfile.read(length))
+                received.append((self.path, self.headers.get("Authorization", ""), payload))
+                if "id" not in payload or payload["id"] is None:
+                    self.send_response(202)
+                    self.end_headers()
+                    return
+                reply = {
+                    "jsonrpc": "2.0",
+                    "id": payload["id"],
+                    "result": {"ok": True, "method": payload["method"]},
+                }
+                body = json.dumps(reply).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        for agent_arg in ("antigravity", "t3-code"):
+            with self.subTest(agent=agent_arg), tempfile.TemporaryDirectory() as isolated:
+                remote = FakeRemote()
+                home = Path(isolated).resolve() / "home with spaces"
+                home.mkdir(mode=0o700)
+                config = home / ".gemini/config/mcp_config.json"
+                config.parent.mkdir(parents=True)
+                original = b'{"mcpServers":{"existing":{"command":"old-mcp"}}}\n'
+                config.write_bytes(original)
+                result = client.connect(LINK, agent_arg, home=home, remote_factory=remote)
+                self.assertEqual(result["agent"], "antigravity")
+                parsed = json.loads(config.read_text(encoding="utf-8"))
+                self.assertEqual(parsed["mcpServers"]["existing"], {"command": "old-mcp"})
+                entry = parsed["mcpServers"][result["server"]]
+                self.assertNotIn("headers", entry)
+                self.assertNotIn("url", entry)
+                self.assertNotIn("cmhdev_v1_", config.read_text(encoding="utf-8"))
+                self.assertEqual(entry["args"][0], "-I")
+                self.assertEqual(entry["args"][2], "mcp-stdio")
+                bridge_path = Path(entry["args"][1])
+                client.check_private(bridge_path)
+                self.assertTrue(
+                    any(p.name == "SKILL.md" for p in (home / ".gemini/config/skills").rglob("*"))
+                )
+
+                # Re-running must be idempotent without re-claiming.
+                before = config.stat().st_mtime_ns
+                client.connect(LINK, agent_arg, home=home, remote_factory=remote)
+                self.assertEqual(before, config.stat().st_mtime_ns)
+
+                # Point pending origin at an HTTP MCP endpoint and exercise stdio bridge.
+                server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), McpHandler)
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    pending_path = Path(result["private_state"]) / "pending.json"
+                    pending_data = json.loads(pending_path.read_text(encoding="utf-8"))
+                    local_origin = f"http://127.0.0.1:{server.server_port}"
+                    pending_data["origin"] = local_origin
+                    pending_data["bundle"]["origin"] = local_origin
+                    pending_path.write_bytes(client.json_bytes(pending_data))
+                    received.clear()
+                    proc = subprocess.run(
+                        [entry["command"], *entry["args"]],
+                        input=(
+                            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+                            + "\n"
+                            + json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"})
+                            + "\n"
+                            + json.dumps(
+                                {
+                                    "jsonrpc": "2.0",
+                                    "id": 2,
+                                    "method": "tools/call",
+                                    "params": {"name": "memory_status", "arguments": {}},
+                                }
+                            )
+                            + "\n"
+                        ),
+                        text=True,
+                        capture_output=True,
+                        timeout=15,
+                        check=True,
+                    )
+                    lines = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+                    self.assertEqual(
+                        lines,
+                        [
+                            {
+                                "jsonrpc": "2.0",
+                                "id": 1,
+                                "result": {"ok": True, "method": "initialize"},
+                            },
+                            {
+                                "jsonrpc": "2.0",
+                                "id": 2,
+                                "result": {"ok": True, "method": "tools/call"},
+                            },
+                        ],
+                    )
+                    self.assertEqual(len(received), 3)
+                    for path_seen, auth_seen, _ in received:
+                        self.assertEqual(path_seen, "/hub/v1/mcp/" + BUNDLE["source_id"])
+                        self.assertTrue(auth_seen.startswith("Bearer cmhdev_v1_"))
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    thread.join(timeout=5)
+
+    def test_antigravity_automation_does_not_require_codex_trust(self):
+        project = self.home / "agy workspace"
+        project.mkdir()
+        executable = self.home / "stable runtime/cloud-memory-setup"
+        real_run = client.subprocess.run
+
+        def run(command, **options):
+            if command[0] != str(executable):
+                return real_run(command, **options)
+            if command[-1] == "--help":
+                return client.subprocess.CompletedProcess(command, 0, stdout=b"")
+            self.assertEqual(
+                command,
+                [
+                    str(executable),
+                    "automation",
+                    "--agent",
+                    "antigravity",
+                    "--workspace",
+                    str(project),
+                ],
+            )
+            return client.subprocess.CompletedProcess(
+                command, 0, stdout=b'{"status":"configured","background_delivery":"running"}'
+            )
+
+        with (
+            patch.object(client, "installed_automation_setup", return_value=executable),
+            patch.object(client.subprocess, "run", side_effect=run),
+        ):
+            result = client.connect(
+                LINK, "antigravity", home=self.home, remote_factory=self.remote, workspace=project
+            )
+        self.assertEqual(
+            result["automation"],
+            {
+                "status": "configured",
+                "background_delivery": "running",
+                "host_review_required": False,
+                "host_verified": False,
+                "workspace": str(project),
+            },
+        )
 
 
 if __name__ == "__main__":

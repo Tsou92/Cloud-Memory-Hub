@@ -1,17 +1,33 @@
 # 设备与 Agent 自助接入
 
-Cloud Memory Hub 主体运行在 NAS Docker。电脑只需为已有的 AI 应用添加 MCP 连接和 Skill，无须再装独立图形 App，也不需要在电脑上运行记忆核心或模型。
+Cloud Memory Hub 主体运行在 NAS Docker。电脑通过连接组件为已有 Agent 添加 MCP、Skill 和受支持的自动记忆钩子。安装器按需准备本机客户端，记忆核心和模型连接由 Hub 管理。
 
-## 默认：一次性链接接入
+## 连接整台电脑
+
+在「设备与接入」点击「连接电脑」，选择「自动检测本机 Agent」，然后在目标电脑运行生成的命令。安装器检测支持的宿主、准备连接组件，并用同一设备身份配置检测到的 Agent。也可以只选择其中一个。安装后按宿主提示审查钩子或重新加载，再打开普通目录、仓库、工作树或空白会话。自动记忆会收集启用后的可见提问与最终回复。后台可查看最近钩子、待传数量、Hub 回执和召回状态。宿主实际能力见[验证记录](verification.md)。
+
+Apple Silicon Mac 和 Windows x64 提供 Claude Code、Codex、OpenCode、Hermes、DeepSeek Harness 和独立 Antigravity 的设备级接入。WorkBuddy 提供 Apple Silicon Mac 的用户级接入。其他平台或未提供用户级钩子的 Agent 可通过 MCP 按需读写。 [宿主验收范围](verification.md)
+
+默认写入个人记忆。要把已有共享项目关联到 Git 仓库，使用对应项目下的「让仓库自动归属当前项目」，登记 `cloud-memory-setup repository-key` 输出的指纹。同仓库的工作树遵循同一映射。已知仓库需要对应项目授权。
+
+旧配对可以在后台开启设备级权限，升级客户端后使用原配置运行 `cloud-memory-setup automation --device --agent codex --config-file <原配置>`。停用时用 `cloud-memory-setup automation-disable --agent codex --config-file <原配置>`。切换宿主时使用对应的宿主参数。
+
+Apple Silicon Mac 上已安装 WorkBuddy 时，可以随自动检测接入，也可以单独选择 WorkBuddy。安装器通过 WorkBuddy 自带的插件管理器启用用户级钩子。安装完成后，在 WorkBuddy 重新加载插件或开启新会话。通用 MCP 可按需读写。
+
+## 一次性链接接入指定项目
 
 使用 Clash、Shadowrocket 或终端代理时，参阅[代理与网络连接指南](proxy-and-network.md)。安装器的网络检查与 Agent 实际连接是两个阶段；需要调整白名单或重新启动宿主时，应先完成提示再验证 MCP。
 
-支持[自动会话接续](adr/0069-automatic-session-handoff.md)的版本，会为 Apple Silicon Mac 上的 Claude Code CLI 和 Codex 准备项目钩子。DeepSeek Harness 没有 shell 钩子，改用随仓库提供的 DSH 插件转发同样的事件，见下方「DeepSeek Harness 自动采集」。安装器默认在本机的 `Cloud Memory Hub Projects` 中准备专用目录，也可以绑定你明确选定的已有项目。
+支持[自动会话接续](adr/0069-automatic-session-handoff.md)的版本，会为 Apple Silicon Mac 上的 Claude Code CLI、Codex 和 T3 Code（Antigravity）准备项目钩子；具体设计见 [ADR-0078](adr/0078-t3code-antigravity-capture.md)。DeepSeek Harness 没有 shell 钩子，改用随仓库提供的 DSH 插件转发同样的事件，见下方「DeepSeek Harness 自动采集」。安装器默认在本机的 `Cloud Memory Hub Projects` 中准备专用目录，也可以绑定你明确选定的已有项目。
 
 默认流程对应 [ADR-0065](adr/0065-one-link-remote-agent-onboarding.md)。正式支持的系统、实际验证的宿主及自动触发边界以发行说明和[接入验证](reviews/2026-11-10-one-link-onboarding.md)为准；接口通用不等于所有 Agent 都已实测。
 
-1. 在 NAS 管理网页创建或选择项目，进入「设备与接入」点击「一键接入新设备」。项目就是要共享的事情，例如“工作计划”；另一台设备要继续同一件事，也选择这个项目。
+1. 在 NAS 管理网页创建或选择项目，进入「设备与接入」点击「连接新 Agent」。项目就是要共享的事情，例如“工作计划”；另一台设备要继续同一件事，也选择这个项目。
 2. 填写易区分的设备名称，选择使用的 Agent，生成连接链接。链接有效期 10 分钟，每个链接只能首次配对一台设备。
+   - 支持 OpenCode 项目插件的版本会在 Apple Silicon Mac 上为 OpenCode 2.2 或更新的 2.x 版本配置自动采集与召回。安装后在绑定目录重启宿主。历史导入仍按各宿主的支持范围提供。见 [ADR-0069](adr/0069-automatic-session-handoff.md)。
+   - 在 T3 Code 中使用 **Claude** 或 **Codex** 线程时，选择 `Claude Code` 或 `Codex`；使用 **Antigravity** 线程（或独立 Antigravity 2.0 / CLI）时，选择 `T3 Code (Antigravity)`（命令行参数 `--agent antigravity` 或 `--agent t3-code`）。
+   - 若在 T3 Code 中频繁切换多种 Provider 或启用独立 git worktree，可通过 [本地来源采集](source-capture.md) 使用 `adapter_id = "t3-code"` 配合 `cloud-memory-connector collect` / `collect-watch` 统一对 `~/.t3/userdata/statev2.sqlite` 执行跨 Provider 历史导入与增量自动采集（同时按主项目 `workspace_root` 归集 worktree 线程，详见 [ADR-0079](adr/0079-t3code-unified-source-capture.md)）。
+   - 若未启用统一采集而仅使用逐轮 Hook：在 T3 Code 中启用独立 git worktree 时，工作路径会偏离主仓库绑定的 `--workspace`，自动钩子不会跨 worktree 采集，请改用通用 MCP / Skill 显式读写或按需为该工作区单独绑定。
 3. 在要连接的电脑上，把页面生成的一句话交给 Agent，或运行页面给出的命令。要沿用已有本地项目时，先在 Agent 中打开该目录再发话术，或用 `--workspace` 指定目录。安装器保留其他配置，添加 MCP、Skill 和当前设备支持的自动化，无需管理员权限。
 4. 按安装结果重新加载 MCP。结果显示共享目录时，在 Agent 中打开该目录并开始新对话。Codex 首次使用时按界面提示审查并信任已安装的项目钩子。
 5. 自动化已配置后，在 A 端正常讨论一个合成项目任务，再在同项目的 B 端继续工作。B 的下一轮应先收到接续摘要，细节可按需读取会话 Markdown。长期记忆由 NAS 上已启用的模型自动整理；即使这次没有新增长期记忆，会话仍能接续。
@@ -22,24 +38,50 @@ Cloud Memory Hub 主体运行在 NAS Docker。电脑只需为已有的 AI 应用
 
 页面的「已配对」表示设备身份已签发。安装结果会区分 MCP 已配置和项目自动化已配置；只有宿主加载钩子后才能自动收发。自动采集覆盖接入后的可见提示和最终回答。完整旧历史导入及其他宿主按各自适配验证；通用 MCP 仍可用 `session_briefs`、`session_markdown`、`handoff_save` 和 `handoff_load`。
 
+「设备与接入」在选择 Agent 时显示 MCP 手动读写、自动采集、自动召回和历史导入的支持方式。「已收到会话」表示该来源在当前项目已有可见会话回执。
+
+支持电脑归类的版本可在「设备与接入」的授权卡片上点击「所属电脑」，选择已有电脑或「新建电脑」后保存。把同一台电脑的多份 Agent 授权归到一起，项目总览的「已授权设备」就会将这台电脑计为一台。总览另列「Agent 来源」和待归类的授权数。
+
+在「设备与接入 → 接入诊断」依次核对配对授权、上传回执和另一端读回。选好发送来源后生成测试码，把测试句发到该 Agent 所绑定目录的对话。等这轮回复结束，再点击「检查本次上传」。找到对应来源的本轮钩子记录后，选择接收来源，把读回问题发给已打开的另一端会话。答对后点击「确认已接续」。确认保留在本次页面检查中，测试句随对应会话正常归档。
+
+需要回顾任务交接时，在项目总览的「继续上次任务」中查看最近一份交接，点击「查看原文」读取完整内容。
+
+## Hermes 终端自动化
+
+支持设备级自动记忆的客户端可在「连接电脑」中选择 Hermes。安装结果若仍提示启用插件，在同一个 Hermes 配置中运行 `hermes plugins enable cloud-memory-hub`，再打开终端会话。项目绑定入口也可按下方步骤安装。
+
+1. 安装含 Hermes 插件的 Mac 客户端发行包，记下安装器输出的命令目录。使用「设备与接入」下的「高级选项」为 Hermes 手动签发并下载 JSON 配对文件，按[安装与配对](#安装与配对)导入，记下返回的 `config_file`。
+2. 将下方占位路径替换为安装器输出的完整命令路径、`config_file` 和要共享的项目目录。使用独立 Hermes 配置目录时，为这两条命令指定同一个 `HERMES_HOME`。
+
+```sh
+"/path/to/installed/bin/cloud-memory-setup" automation --agent hermes --config-file "/path/to/private/agent.json" --workspace "/path/to/project"
+hermes plugins enable cloud-memory-hub
+```
+
+启用后重启 Hermes 网关，从绑定目录打开终端会话，在网页「接入诊断」验证新会话回执和另一端读回。插件与已有记忆提供者共存，采集从启用后开始。见 [ADR-0069](adr/0069-automatic-session-handoff.md#hermes-终端会话插件)。
+
 ## DeepSeek Harness 自动采集
 
-DSH 通过 MCP 连接时只能在模型主动调用工具时写入。要每轮自动采集和召回，再加装 [DSH 插件](../packages/dsh-plugin)，设计见 [ADR-0072](adr/0072-deepseek-harness-capture.md)：
+DSH 通过 [DSH 插件](../packages/dsh-plugin)启用每轮自动采集和召回。通用 MCP 连接可按需读写。见 [ADR-0072](adr/0072-deepseek-harness-capture.md)。
+
+从「连接电脑」选择 DeepSeek Harness，或使用自动检测。首次使用桌面版时先打开一次并完全退出，再从系统终端执行连接命令。安装器把自动记忆和 MCP 插件装到该桌面 Profile 中。安装后重新打开桌面版即可开始普通会话。仅安装 DSH CLI 时使用 Web Profile。安装器提示 Profile 待处理时，完成上述步骤后重试原链接。
+
+以下步骤用于已有配对、自定义 CLI Profile 或手动安装。
 
 1. 先按上面的流程或本地连接组件取得本机 `agent.json`。
-2. 为要共享的项目登记绑定（只写 `~/.cloud-memory-hub/dsh-capture.json`，不含凭证）：
+2. 使用设备级配对时，可传入 `--register-host` 让安装器登记插件。手动管理 Profile 时省略此选项，再执行第 3 步。原有项目配对使用 `--workspace` 指定工作目录。绑定写入 `~/.cloud-memory-hub/dsh-capture.json`，凭证保留在原 `agent.json`。
 
    ```sh
-   cloud-memory-setup automation --agent dsh --config-file /path/to/private/agent.json --workspace /path/to/project
+   cloud-memory-setup automation --device --agent dsh --config-file /path/to/private/agent.json
    ```
 
-3. 把插件加入正在使用的 DSH Profile，然后重启 DSH：
+3. 手动管理 Profile 时，把插件加入正在使用的 DSH Profile，然后重启 DSH：
 
    ```sh
    dsh plugin --profile desktop add /path/to/Memory-Hub/packages/dsh-plugin
    ```
 
-4. 在 DSH 中以该项目目录新建会话。每轮提问会先排队上传并带回召回上下文，回答结束后保存最终回答。其他目录的会话不采集。
+4. 在 DSH 中开启普通会话，检查后台回执与另一端读回。用户级绑定覆盖普通目录、仓库及空白会话，已登记的项目级绑定优先。委派子会话由其独立入口管理，DSH 插件仅处理用户直接开启的会话。
 
 ## 高级：Mac 本地连接组件
 

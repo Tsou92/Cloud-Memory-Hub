@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from collections import deque
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 
@@ -21,42 +22,57 @@ _READ_SECONDS = 3.0
 
 
 def _connections(db, scope_id):
-    rows = db.execute(
-        "SELECT s.source_id,s.device_id,s.status,d.status AS device_status,g.permissions "
-        "FROM cmh_sources s LEFT JOIN devices d USING(device_id) "
-        "LEFT JOIN grants g ON g.device_id=s.device_id AND g.scope_id=s.scope_id "
-        "WHERE s.scope_id=?",
+    grants = db.execute(
+        "SELECT g.device_id,d.status,g.permissions,a.computer_id "
+        "FROM grants g LEFT JOIN devices d USING(device_id) "
+        "LEFT JOIN cmh_computer_assignments a USING(device_id) WHERE g.scope_id=?",
         (scope_id,),
     )
+    authorized = {}
+    for row in grants:
+        if row["status"] not in {"active", "revoked"}:
+            raise AccessError("console_dashboard_unavailable", 503)
+        try:
+            permissions = ScopeGrant(
+                scope_id=scope_id, permissions=json.loads(row["permissions"])
+            ).permissions
+        except (ValueError, TypeError):
+            raise AccessError("access_store_unrecognized", 503) from None
+        if row["status"] == "active" and set(permissions) & {
+            "events:write",
+            "memory:read",
+            "history:read",
+        }:
+            authorized[row["device_id"]] = row["computer_id"]
+
     devices, sources = set(), set()
-    for row in rows:
+    for row in db.execute(
+        "SELECT s.source_id,s.device_id,s.status,d.status AS device_status "
+        "FROM cmh_sources s LEFT JOIN devices d USING(device_id) WHERE s.scope_id=?",
+        (scope_id,),
+    ):
         if row["device_status"] not in {"active", "revoked"} or row["status"] not in {
             "active",
             "revoked",
         }:
             raise AccessError("console_dashboard_unavailable", 503)
-        permissions = ()
-        if row["permissions"] is not None:
-            try:
-                permissions = ScopeGrant(
-                    scope_id=scope_id, permissions=json.loads(row["permissions"])
-                ).permissions
-            except (ValueError, TypeError):
-                raise AccessError("access_store_unrecognized", 503) from None
-        if row["status"] == row["device_status"] == "active" and set(permissions) & {
-            "events:write",
-            "memory:read",
-            "history:read",
-        }:
+        if row["status"] == "active" and row["device_id"] in authorized:
             devices.add(row["device_id"])
             sources.add(row["source_id"])
-    return {"device_connections": len(devices), "agent_connections": len(sources)}
+    computers = {computer_id for computer_id in authorized.values() if computer_id is not None}
+    return (
+        {"device_connections": len(devices), "agent_connections": len(sources)},
+        {
+            "authorized": len(computers),
+            "unassigned_connections": sum(value is None for value in authorized.values()),
+        },
+    )
 
 
 def _receipt_cursor(db, scope_id, instance_id):
     # SQLite projects classification only; payload text never leaves the database.
     return db.execute(
-        "SELECT device_id,event_id,receipt_id,request_id,CASE "
+        "SELECT device_id,source_id,event_id,receipt_id,request_id,CASE "
         "WHEN NOT json_valid(payload_json) THEN NULL "
         "WHEN json_extract(payload_json,'$.scope_id') IS NOT scope_id "
         "OR json_extract(payload_json,'$.instance_id') IS NOT ? "
@@ -90,37 +106,33 @@ def _queue_times(queue, rows, deadline):
     return {row["idempotency_key"]: (row["job_id"], row["created_at"]) for row in records}
 
 
-def last_accepted_times(console, scope_id, *, deadline=None):
-    """Most recent accepted upload per device in this scope.
-
-    Derived from receipts plus the write queue's acceptance time, the same
-    pair the dashboard trend already trusts. It is deliberately "last accepted
-    upload", not "online": no heartbeat is written, so a device that is
-    running but idle is indistinguishable from one that is off. Callers must
-    label it that way rather than inventing a presence state.
-    """
+def accepted_uploads(console, scope_id, *, deadline=None):
+    """Return last upload times by device and sources with visible conversation receipts."""
     deadline = deadline or monotonic() + _READ_SECONDS
     latest = {}
     by_device = {}
+    conversations = set()
     try:
         with console.ingest._database() as db:
-            cursor = db.execute(
-                "SELECT device_id,receipt_id,request_id FROM cmh_event_receipts "
-                "WHERE scope_id=? ORDER BY rowid",
-                (scope_id,),
-            )
+            cursor = _receipt_cursor(db, scope_id, console.access.instance_id)
             while batch := cursor.fetchmany(_BATCH_SIZE):
                 if monotonic() > deadline:
-                    return latest
+                    return latest, conversations
                 hidden = console.reads.suppressed(scope_id)
                 for row in batch:
                     if "cmhe:" + row["receipt_id"] in hidden:
                         continue
-                    by_device.setdefault(row["device_id"], []).append(dict(row))
+                    if row["record_type"] == "conversation":
+                        conversations.add(row["source_id"])
+                    rows = by_device.get(row["device_id"])
+                    if rows is None:
+                        rows = by_device[row["device_id"]] = deque(maxlen=_BATCH_SIZE)
+                    rows.append(row)
     except (sqlite3.Error, OSError, AttributeError, AccessError):
-        return latest
+        return latest, conversations
     for device_id, rows in by_device.items():
-        rows = rows[-_BATCH_SIZE:]
+        if monotonic() > deadline:
+            break
         try:
             times = _queue_times(console.ingest._queue(), rows, deadline)
         except (sqlite3.Error, OSError, AttributeError, AccessError):
@@ -138,7 +150,7 @@ def last_accepted_times(console, scope_id, *, deadline=None):
             stamp = int(created.timestamp())
             if stamp > latest.get(device_id, 0):
                 latest[device_id] = stamp
-    return latest
+    return latest, conversations
 
 
 def dashboard(console, scope_id, privacy, *, now=None):
@@ -150,7 +162,7 @@ def dashboard(console, scope_id, privacy, *, now=None):
     deadline = monotonic() + _READ_SECONDS
     with console.ingest._database() as db:
         console._project(db, scope_id)
-        statistics = _connections(db, scope_id)
+        statistics, computers = _connections(db, scope_id)
         cursor = _receipt_cursor(db, scope_id, console.access.instance_id)
         while batch := cursor.fetchmany(_BATCH_SIZE):
             if monotonic() > deadline:
@@ -207,6 +219,7 @@ def dashboard(console, scope_id, privacy, *, now=None):
             "scope_id": scope_id,
             "generated_at": now.isoformat(),
             "statistics": statistics,
+            "computers": computers,
             "record_types": [
                 {"kind": kind, "label": label, "count": counts[kind]}
                 for kind, label in RECORD_LABELS.items()

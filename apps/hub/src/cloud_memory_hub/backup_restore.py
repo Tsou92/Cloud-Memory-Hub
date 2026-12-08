@@ -17,6 +17,10 @@ from pathlib import Path
 from uuid import uuid4
 
 from cloud_memory_hub import backup_store as store
+from cloud_memory_hub.automatic_memory import (
+    AUTOMATIC_SOURCE_PREFIX,
+    preserve_automatic_authority,
+)
 from cloud_memory_hub.config import HubConfig, read_private_file
 from cloud_memory_hub.governance_authority import open_authority
 from cloud_memory_hub.remote_access import DeviceAccessStore
@@ -195,6 +199,16 @@ def _merge_security(payload, current):
             target.executemany(f"INSERT INTO {name} VALUES ({placeholders})", rows)
         old_has_sources = bool(_table(target, "cmh_sources"))
         current_has_sources = bool(_table(source, "cmh_sources"))
+        if (
+            current_has_sources
+            and not old_has_sources
+            and source.execute(
+                "SELECT 1 FROM cmh_sources WHERE substr(adapter_id, 1, ?)=? LIMIT 1",
+                (len(AUTOMATIC_SOURCE_PREFIX), AUTOMATIC_SOURCE_PREFIX),
+            ).fetchone()
+        ):
+            RemoteIngest._initialize_schema(target)
+            old_has_sources = True
         missing_sources = 0
         if old_has_sources:
             if not current_has_sources or _table(target, "cmh_sources") != _table(
@@ -222,16 +236,24 @@ def _merge_security(payload, current):
                     "UPDATE cmh_sources SET status=?,revision=? WHERE source_id=?",
                     (newer["status"], newer["revision"], old["source_id"]),
                 )
+            retained = {old["source_id"] for old in old_rows}
+            for source_id, row in rows.items():
+                if source_id not in retained and row["adapter_id"].startswith(
+                    AUTOMATIC_SOURCE_PREFIX
+                ):
+                    # Keep the identity and revocation marker without restoring new records.
+                    target.execute(
+                        "INSERT INTO cmh_sources VALUES (?, ?, ?, ?, ?, ?, ?)", tuple(row)
+                    )
+                    retained.add(source_id)
             fields = ("source_id", "device_id", "scope_id", "adapter_id", "revision", "status")
-            expected_sources = {
-                tuple(rows[old["source_id"]][field] for field in fields) for old in old_rows
-            }
+            expected_sources = {tuple(rows[key][field] for field in fields) for key in retained}
             if expected_sources != {
                 tuple(row[field] for field in fields)
                 for row in target.execute("SELECT * FROM cmh_sources")
             }:
                 _refuse("backup_restore_sources_mismatch")
-            missing_sources = len(rows) - len(old_rows)
+            missing_sources = len(rows) - len(retained)
         elif current_has_sources:
             RemoteIngest._check_schema(source)
             missing_sources = source.execute("SELECT count(*) FROM cmh_sources").fetchone()[0]
@@ -240,6 +262,7 @@ def _merge_security(payload, current):
                 tuple(row) for row in source.execute(f"SELECT * FROM {name}")
             }:
                 _refuse("backup_restore_security_merge_mismatch")
+        preserve_automatic_authority(source, target)
         if target.execute("PRAGMA foreign_key_check").fetchone():
             _refuse("backup_restore_security_foreign_key")
     for name in ("admin-token", "encryption-key"):

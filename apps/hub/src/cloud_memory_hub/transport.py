@@ -3,9 +3,8 @@
 import asyncio
 import ipaddress
 import json
-import os
 import random
-import stat
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -14,6 +13,13 @@ import httpx
 from one_memory.http_client import create_async_client
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
+from cloud_memory_hub.automatic_contract import (
+    REPOSITORY_FIELD,
+    REPOSITORY_GUARD,
+    REPOSITORY_HEADER,
+    REPOSITORY_ROUTE_CHANGED,
+)
+from cloud_memory_hub.client_files import read_private_client_file
 from cloud_memory_hub.events import (
     EventEnvelope,
     EventError,
@@ -114,20 +120,7 @@ class RemoteConnection(BaseModel):
     @classmethod
     def from_file(cls, path: Path):
         try:
-            # Non-blocking open lets fstat reject FIFOs before a writer can hang the watcher.
-            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(descriptor, "rb") as stream:
-                info = os.fstat(stream.fileno())
-                if (
-                    not stat.S_ISREG(info.st_mode)
-                    or info.st_mode & 0o077
-                    or info.st_uid != os.getuid()
-                    or info.st_nlink != 1
-                ):
-                    raise ValueError("unsafe_connection_file")
-                raw = stream.read(4097)
-                if len(raw) > 4096:
-                    raise ValueError("connection_file_too_large")
+            raw = read_private_client_file(path)
             return cls.model_validate(parse_json(raw))
         except (OSError, ValueError, PrivacyError, httpx.InvalidURL):
             raise TransportError("connection_configuration_invalid") from None
@@ -148,35 +141,39 @@ def _http_failure(status: int) -> TransportError:
     )
 
 
-async def _matches_error_detail(response, code):
+async def _known_error_detail(response, *codes):
     if not (
         response.headers.get("content-type", "").split(";")[0].lower() == "application/json"
         and response.headers.get("content-encoding", "identity").lower() == "identity"
     ):
-        return False
+        return None
     body = bytearray()
     async for chunk in response.aiter_raw():
         if len(body) + len(chunk) > MAX_REJECTION_RESPONSE_BYTES:
-            return False
+            return None
         body.extend(chunk)
     try:
-        return parse_json(body) == {"detail": code}
+        value = parse_json(body)
+        return next((code for code in codes if value == {"detail": code}), None)
     except PrivacyError:
-        return False
+        return None
 
 
-async def _request(client, connection, path, *, payload=None, expected=200):
+async def _request(client, connection, path, *, payload=None, expected=200, repository_key=None):
+    headers = {
+        "Authorization": "Bearer " + connection.credential.get_secret_value(),
+        "Content-Type": "application/json",
+        "Accept-Encoding": "identity",
+    }
+    if repository_key is not None:
+        headers[REPOSITORY_HEADER] = repository_key
     try:
         async with asyncio.timeout(REQUEST_DEADLINE):
             async with client.stream(
                 "GET" if payload is None else "POST",
                 connection.origin + path,
                 content=payload.encode() if payload is not None else None,
-                headers={
-                    "Authorization": "Bearer " + connection.credential.get_secret_value(),
-                    "Content-Type": "application/json",
-                    "Accept-Encoding": "identity",
-                },
+                headers=headers,
             ) as response:
                 if response.status_code != expected:
                     if (
@@ -184,14 +181,17 @@ async def _request(client, connection, path, *, payload=None, expected=200):
                         and payload is not None
                         and expected == 202
                         and response.status_code == 409
-                        and await _matches_error_detail(response, TERMINAL_REJECTION_CODE)
                     ):
-                        raise TransportError(TERMINAL_REJECTION_CODE)
+                        detail = await _known_error_detail(
+                            response, TERMINAL_REJECTION_CODE, REPOSITORY_ROUTE_CHANGED
+                        )
+                        if detail is not None:
+                            raise TransportError(detail)
                     if (
                         path.startswith("/hub/v1/events/")
                         and payload is None
                         and response.status_code == 404
-                        and await _matches_error_detail(response, "event_not_found")
+                        and await _known_error_detail(response, "event_not_found")
                     ):
                         raise TransportError("event_not_found")
                     raise _http_failure(response.status_code)
@@ -273,11 +273,99 @@ async def verify_connection(connection, *, scope_id, source_id, transport=None):
     return {"status": "authorized", "checked": "session_and_source", "scope_id": scope_id}
 
 
-async def send_pending(connection: RemoteConnection, outbox: LocalOutbox, *, transport=None) -> int:
+async def _deliver_event(client, connection, outbox, item, event, *, allow_source_denial):
+    try:
+        permission = await _request(client, connection, f"/hub/v1/sources/{event.source_id}/access")
+    except TransportError as error:
+        if allow_source_denial and error.code == "source_permission_required":
+            return "denied"
+        raise
+    _identity(permission, connection)
+    if (
+        permission.get("device_id") != connection.device_id
+        or permission.get("source_id") != event.source_id
+        or permission.get("scope_id") != event.scope_id
+        or permission.get("allowed") is not True
+    ):
+        raise TransportError("source_permission_required")
+    try:
+        receipt = await _request(
+            client, connection, "/hub/v1/events", payload=item.payload, expected=202
+        )
+    except TransportError as error:
+        if allow_source_denial and error.code == "source_permission_required":
+            return "denied"
+        if error.code == REPOSITORY_ROUTE_CHANGED:
+            return "route_changed"
+        if error.code != TERMINAL_REJECTION_CODE:
+            raise
+        try:
+            outbox.reject_delivery(
+                instance_id=connection.instance_id,
+                device_id=connection.device_id,
+                event_id=item.event_id,
+                payload_digest=item.payload_digest,
+                code=error.code,
+            )
+        except OutboxError:
+            raise TransportError("remote_rejection_not_saved") from None
+        return "rejected"
+    _identity(receipt, connection)
+    if (
+        receipt.get("status") != "accepted"
+        or receipt.get("device_id") != connection.device_id
+        or receipt.get("event_id") != item.event_id
+        or receipt.get("payload_digest") != item.payload_digest
+    ):
+        raise TransportError("remote_receipt_mismatch")
+    try:
+        outbox.acknowledge(
+            instance_id=connection.instance_id,
+            device_id=connection.device_id,
+            event_id=item.event_id,
+            payload_digest=item.payload_digest,
+            receipt_id=receipt.get("receipt_id"),
+        )
+    except OutboxError:
+        raise TransportError("remote_receipt_not_saved") from None
+    return "accepted"
+
+
+async def _report_automatic_delivery(client, connection, outbox, receipt_event_ids):
+    try:
+        payload = json.dumps(
+            {"queued": outbox.status()["queued"], "receipt_event_ids": receipt_event_ids}
+        )
+        async with asyncio.timeout(0.4):
+            await _request(client, connection, "/hub/v1/automatic/delivery-status", payload=payload)
+    except (TimeoutError, TransportError, OutboxError):
+        # The durable receipts were already applied locally before reporting.
+        return
+
+
+@dataclass
+class DeliveryScan:
+    """Advance between bounded attempts so stalled sources cannot monopolize the queue."""
+
+    sequence: int = 0
+
+
+async def send_pending(
+    connection: RemoteConnection,
+    outbox: LocalOutbox,
+    *,
+    transport=None,
+    report_automatic_status: bool = False,
+    scan: DeliveryScan | None = None,
+) -> int:
     """One bounded batch. Only matching durable receipts acknowledge local records."""
     if (connection.instance_id, connection.device_id) != (outbox.instance_id, outbox.device_id):
         raise TransportError("connection_binding_mismatch")
-    pending = outbox.pending()
+    previous_sequence = scan.sequence if scan is not None else 0
+    pending = outbox.pending(after_sequence=previous_sequence)
+    if not pending and scan is not None and scan.sequence:
+        scan.sequence = previous_sequence = 0
+        pending = outbox.pending()
     if not pending:
         return 0
     privacy = CredentialFilter(
@@ -287,7 +375,11 @@ async def send_pending(connection: RemoteConnection, outbox: LocalOutbox, *, tra
             )
         )
     )
-    sent = 0
+    accepted = []
+    rejected = False
+    route_changed = False
+    blocked = set()
+    multiple_scopes = outbox.uses_automatic_bindings()
     async with create_async_client(
         trust_env=connection.trust_proxy_environment,
         follow_redirects=False,
@@ -306,61 +398,65 @@ async def send_pending(connection: RemoteConnection, outbox: LocalOutbox, *, tra
             or not {"device_identity", "event_upload", "source_preflight"}.issubset(features)
         ):
             raise TransportError("remote_session_invalid")
-        for item in pending:
-            event = EventEnvelope.model_validate_json(item.payload)
-            try:
-                require_current_filter(event, privacy)
-            except EventError:
-                raise TransportError("outbox_payload_requires_review") from None
-            permission = await _request(
-                client, connection, f"/hub/v1/sources/{event.source_id}/access"
+        for _ in range(4):
+            blocked_before = len(blocked)
+            changed_in_batch = False
+            for item in pending:
+                event = EventEnvelope.model_validate_json(item.payload)
+                if event.source_id in blocked:
+                    status = "denied"
+                else:
+                    try:
+                        require_current_filter(event, privacy)
+                    except EventError:
+                        raise TransportError("outbox_payload_requires_review") from None
+                    metadata = event.content.get("metadata")
+                    if (
+                        isinstance(metadata, dict)
+                        and REPOSITORY_FIELD in metadata
+                        and REPOSITORY_GUARD not in features
+                    ):
+                        status = "route_changed"
+                    else:
+                        status = await _deliver_event(
+                            client,
+                            connection,
+                            outbox,
+                            item,
+                            event,
+                            allow_source_denial=multiple_scopes,
+                        )
+                previous_sequence = item.sequence
+                if scan is not None:
+                    scan.sequence = item.sequence
+                if status == "accepted":
+                    accepted.append(item.event_id)
+                elif status == "denied":
+                    blocked.add(event.source_id)
+                elif status == "rejected":
+                    rejected = True
+                elif status == "route_changed":
+                    changed_in_batch = route_changed = True
+            if (len(blocked) == blocked_before and not changed_in_batch) or len(accepted) >= 32:
+                break
+            # Keep pending revoked-source events for inspection or a later re-grant.
+            pending = outbox.pending(
+                limit=32 - len(accepted),
+                excluded_sources=blocked,
+                after_sequence=previous_sequence,
             )
-            _identity(permission, connection)
-            if (
-                permission.get("device_id") != connection.device_id
-                or permission.get("source_id") != event.source_id
-                or permission.get("scope_id") != event.scope_id
-                or permission.get("allowed") is not True
-            ):
-                raise TransportError("source_permission_required")
-            try:
-                receipt = await _request(
-                    client, connection, "/hub/v1/events", payload=item.payload, expected=202
-                )
-            except TransportError as error:
-                if error.code != TERMINAL_REJECTION_CODE:
-                    raise
-                try:
-                    outbox.reject_delivery(
-                        instance_id=connection.instance_id,
-                        device_id=connection.device_id,
-                        event_id=item.event_id,
-                        payload_digest=item.payload_digest,
-                        code=error.code,
-                    )
-                except OutboxError:
-                    raise TransportError("remote_rejection_not_saved") from None
-                continue
-            _identity(receipt, connection)
-            if (
-                receipt.get("status") != "accepted"
-                or receipt.get("device_id") != connection.device_id
-                or receipt.get("event_id") != item.event_id
-                or receipt.get("payload_digest") != item.payload_digest
-            ):
-                raise TransportError("remote_receipt_mismatch")
-            try:
-                outbox.acknowledge(
-                    instance_id=connection.instance_id,
-                    device_id=connection.device_id,
-                    event_id=item.event_id,
-                    payload_digest=item.payload_digest,
-                    receipt_id=receipt.get("receipt_id"),
-                )
-            except OutboxError:
-                raise TransportError("remote_receipt_not_saved") from None
-            sent += 1
-    return sent
+        if (
+            report_automatic_status
+            and multiple_scopes
+            and (accepted or rejected)
+            and "automatic_delivery_status" in features
+        ):
+            await _report_automatic_delivery(client, connection, outbox, accepted)
+    if blocked and not accepted:
+        raise TransportError("source_permission_required", retryable=True)
+    if route_changed and not accepted:
+        raise TransportError(REPOSITORY_ROUTE_CHANGED, retryable=True)
+    return len(accepted)
 
 
 async def _read_remote_verified(
@@ -370,6 +466,7 @@ async def _read_remote_verified(
     *,
     privacy: CredentialFilter | None = None,
     transport=None,
+    repository_key=None,
 ) -> tuple[ReadReply | SessionMarkdownReply, CredentialFilter]:
     """Verify a page; only public wrappers may return its filtered content."""
     if operation == "session-markdown":
@@ -412,6 +509,8 @@ async def _read_remote_verified(
             or "scoped_reads" not in features
         ):
             raise TransportError("remote_session_invalid")
+        if repository_key is not None and REPOSITORY_GUARD not in features:
+            raise TransportError("automatic_repository_guard_unavailable")
         grants = device.get("grants")
         if not isinstance(grants, list) or not any(
             isinstance(grant, dict)
@@ -421,7 +520,13 @@ async def _read_remote_verified(
             for grant in grants
         ):
             raise TransportError("scope_permission_required")
-        value = await _request(client, connection, path, payload=request.model_dump_json())
+        value = await _request(
+            client,
+            connection,
+            path,
+            payload=request.model_dump_json(),
+            repository_key=repository_key,
+        )
     _identity(value, connection)
     try:
         reply_model = SessionMarkdownReply if operation == "session-markdown" else ReadReply
@@ -485,10 +590,16 @@ async def read_remote(
     *,
     privacy: CredentialFilter | None = None,
     transport=None,
+    repository_key=None,
 ) -> ReadReply:
     """Filter locally, prove scope access before sending a query, then verify the reply."""
     result, privacy = await _read_remote_verified(
-        connection, operation, raw, privacy=privacy, transport=transport
+        connection,
+        operation,
+        raw,
+        privacy=privacy,
+        transport=transport,
+        repository_key=repository_key,
     )
     if not isinstance(result, ReadReply):
         raise TransportError("read_operation_invalid")

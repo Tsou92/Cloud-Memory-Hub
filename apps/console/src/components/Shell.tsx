@@ -92,10 +92,12 @@ export function Shell({
   view,
   onNavigate,
   children,
+  newVersion,
 }: {
   view: ConsoleView;
   onNavigate(next: ConsoleView, tab?: SettingsTab): void;
   children(props: { openCreateProject(): void }): ReactNode;
+  newVersion?: string | null;
 }) {
   const {
     bootstrap,
@@ -174,6 +176,9 @@ export function Shell({
 
   const currentNav = NAV_ITEMS.find((item) => item.id === view) ?? NAV_ITEMS[0];
   const needsLogin = error ? isAuthExpiredError(error) : false;
+  const currentVersion = bootstrap.version
+    ? `v${bootstrap.version.replace(/^v/, "")}`
+    : "dev";
 
   const filteredProjects = bootstrap.projects.filter((item) =>
     item.display_name.toLowerCase().includes(projectFilter.trim().toLowerCase()),
@@ -400,9 +405,25 @@ export function Shell({
                 />
                 {error ? "无法连接 NAS" : loading ? "正在同步…" : "NAS 服务已连接"}
               </span>
-              <span className="cmh-mono cmh-service-pod__ver">
-                {bootstrap.version ? `v${bootstrap.version.replace(/^v/, "")}` : "dev"}
-              </span>
+              {newVersion ? (
+                <button
+                  type="button"
+                  className="cmh-service-pod__update"
+                  aria-label={`版本更新，当前 ${currentVersion}，新版 ${newVersion}`}
+                  title={`当前 ${currentVersion}，新版 ${newVersion}`}
+                  onClick={() => {
+                    onNavigate("settings", "updates");
+                    setMobileMenuOpen(false);
+                  }}
+                >
+                  <span className="cmh-mono cmh-service-pod__ver">{currentVersion}</span>
+                  <span className="cmh-service-pod__update-label">更新</span>
+                </button>
+              ) : (
+                <span className="cmh-mono cmh-service-pod__ver" title={currentVersion}>
+                  {currentVersion}
+                </span>
+              )}
             </div>
           </div>
 
@@ -572,10 +593,10 @@ function WorkspaceOnboardingEmpty({
       <div className="cmh-onboarding-hero__head">
         <Badge tone="indigo">开始使用 Cloud Memory Hub</Badge>
         <h1>
-          {projects.length > 0 ? "选择一个共享项目工作区" : "创建你的第一个共享项目"}
+          {projects.length > 0 ? "选择一个记忆空间" : "让 Agent 接续你的记忆"}
         </h1>
         <p>
-          「项目」是多台设备与不同 AI Agent 共用的隔离记忆空间。选择同一项目的设备可以自动同步进展、接续任务。
+          每台电脑配对一次，支持的 Agent 就能在新会话里自动同步。也可以按项目隔离团队资料。
         </p>
       </div>
 
@@ -610,23 +631,20 @@ function WorkspaceOnboardingEmpty({
       ) : (
         <div className="cmh-steps-grid">
           <div className="cmh-step-card">
-            <span className="cmh-step-num">01</span>
-            <h3>创建共享项目</h3>
-            <p>为正在推进的工作起一个名字，作为多端共享边界。</p>
-            <Button variant="primary" onClick={onCreate}>
-              <Plus size={15} /> 创建第一个项目
-            </Button>
-          </div>
-          <div className="cmh-step-card">
-            <span className="cmh-step-num">02</span>
-            <h3>配对电脑上的 Agent</h3>
-            <p>生成 10 分钟一次性链接，复制一句话交给 Claude Code 或 Codex 即可接入。</p>
-            <Button variant="secondary" onClick={() => onNavigate("devices")}>
+            <h3>连接电脑</h3>
+            <p>生成一次配对链接，为这台电脑开启个人记忆和会话接续。</p>
+            <Button variant="primary" onClick={() => onNavigate("devices")}>
               前往设备接入
             </Button>
           </div>
           <div className="cmh-step-card">
-            <span className="cmh-step-num">03</span>
+            <h3>创建共享项目</h3>
+            <p>为需要独立授权的工作创建记忆空间。</p>
+            <Button variant="secondary" onClick={onCreate}>
+              <Plus size={15} /> 创建第一个项目
+            </Button>
+          </div>
+          <div className="cmh-step-card">
             <h3>配置整理模型（可选）</h3>
             <p>无模型也可会话接续；配置 API 后可自动提炼长期结构化记忆。</p>
             <Button

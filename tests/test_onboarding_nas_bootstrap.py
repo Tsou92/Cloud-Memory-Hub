@@ -14,7 +14,7 @@ from pathlib import Path
 BOOTSTRAP = Path(__file__).resolve().parents[1] / "scripts/bootstrap-install.ps1"
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
 WINDOWS_POWERSHELL = shutil.which("powershell") if os.name == "nt" else None
-TAG = "v0.1.16"
+TAG = "v0.1.24"
 PREFIX = f"cloud-memory-hub-{TAG}"
 ARCHIVE = f"{PREFIX}-source.tar.gz"
 FILES = (
@@ -32,6 +32,10 @@ from pathlib import Path
 import sys
 
 root = Path(__file__).resolve().parents[1]
+steps = Path(os.environ["CMH_FIXTURE_STEPS"])
+first = not steps.exists()
+with steps.open("a", encoding="utf-8") as trace:
+    trace.write(json.dumps(sys.argv[1:]) + "\\n")
 Path(os.environ["CMH_FIXTURE_MARKER"]).write_text(
     json.dumps({
         "args": sys.argv[1:],
@@ -40,13 +44,15 @@ Path(os.environ["CMH_FIXTURE_MARKER"]).write_text(
     }),
     encoding="utf-8",
 )
+if first and "--preflight" in sys.argv and os.environ["CMH_FIXTURE_DEPLOY"] == "wizard-retry":
+    raise SystemExit(1)
 """
 FAKE_CURL = r"""
 $ErrorActionPreference = 'Stop'
 $offset = [Array]::IndexOf($args, '-o')
 $url = $args[$offset - 1]
 $target = $args[$offset + 1]
-$base = 'https://github.com/Tsou92/Cloud-Memory-Hub/releases/download/v0.1.16/'
+$base = 'https://github.com/Tsou92/Cloud-Memory-Hub/releases/download/v0.1.24/'
 if (-not $url.StartsWith($base) -or
     $args -notcontains '--proto' -or $args -notcontains '--proto-redir') {
     throw 'unexpected curl request'
@@ -71,20 +77,57 @@ function Get-Command {
         return
     }
     if ($Name -eq 'ssh.exe') {
-        if ($env:CMH_FIXTURE_DEPLOY -ne '1') { throw 'verify-only probed SSH' }
+        if ($env:CMH_FIXTURE_DEPLOY -eq 'wizard-missing-ssh') { return }
+        if ($env:CMH_FIXTURE_DEPLOY -ne '1' -and $env:CMH_FIXTURE_DEPLOY -notlike 'wizard-*') {
+            throw 'unexpected SSH dependency'
+        }
         [pscustomobject]@{ Source = 'synthetic-ssh.exe' }
         return
     }
+    if ($Name -like 'docker*') { throw 'NAS wizard looked for local Docker' }
     Microsoft.PowerShell.Core\Get-Command @PSBoundParameters
 }
-$script = [scriptblock]::Create([IO.File]::ReadAllText($env:CMH_FIXTURE_BOOTSTRAP))
-if ($env:CMH_FIXTURE_DEPLOY -eq 'local') {
+$source = [IO.File]::ReadAllText($env:CMH_FIXTURE_BOOTSTRAP)
+if ($env:CMH_FIXTURE_DEPLOY -like 'wizard-*') {
+    if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+        # Explore the same flow with fixture executables when Windows is unavailable.
+        $source = $source.Replace(
+            '$cmhIsWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT',
+            '$cmhIsWindows = $true'
+        )
+    }
+    $answers = [Collections.Generic.Queue[string]]::new()
+    switch ($env:CMH_FIXTURE_DEPLOY) {
+        'wizard-retry' {
+            $inputs = @('USER@NAS', 'nas-fixture', '2222', 'https://hub.example.invalid', '', '')
+            foreach ($value in $inputs) {
+                $answers.Enqueue($value)
+            }
+        }
+        'wizard-cancel' {
+            foreach ($value in @('nas-fixture', '', '', 'q')) { $answers.Enqueue($value) }
+        }
+        'wizard-edit' {
+            foreach ($value in @('nas-fixture', '', '', 'e', 'nas-alt', '', '', '')) {
+                $answers.Enqueue($value)
+            }
+        }
+    }
+    function Read-Host($Prompt) {
+        if ($answers.Count -eq 0) { throw "unexpected prompt $Prompt" }
+        $answers.Dequeue()
+    }
+    & ([scriptblock]::Create($source)) -Wizard
+    if ($answers.Count) { throw 'the wizard skipped an expected prompt' }
+} elseif ($env:CMH_FIXTURE_DEPLOY -eq 'local') {
+    $script = [scriptblock]::Create($source)
     & $script -Local -Port 8890
 } elseif ($env:CMH_FIXTURE_DEPLOY -eq '1') {
+    $script = [scriptblock]::Create($source)
     & $script -Nas 'nas-fixture' -SshPort 2222 `
         -Origin 'https://hub.example.invalid' -TailscaleContainer 'edge'
 } else {
-    & $script -VerifyOnly
+    & ([scriptblock]::Create($source)) -VerifyOnly
 }
 """
 
@@ -103,6 +146,7 @@ class PowerShellNASBootstrapTests(unittest.TestCase):
         self.driver.write_text(DRIVER, encoding="utf-8")
         self.marker = self.root / "installer.json"
         self.trace = self.root / "downloads.log"
+        self.steps = self.root / "steps.jsonl"
 
     def release(self, *, bad_checksum=False, linked_installer=False):
         archive = self.root / ARCHIVE
@@ -139,6 +183,7 @@ class PowerShellNASBootstrapTests(unittest.TestCase):
                 "CMH_FIXTURE_ASSETS": str(self.root),
                 "CMH_FIXTURE_MARKER": str(self.marker),
                 "CMH_FIXTURE_TRACE": str(self.trace),
+                "CMH_FIXTURE_STEPS": str(self.steps),
                 "CMH_FIXTURE_RETRY": "1" if retry else "0",
                 "CMH_FIXTURE_DEPLOY": deploy,
             },
@@ -149,6 +194,62 @@ class PowerShellNASBootstrapTests(unittest.TestCase):
             timeout=45,
             check=False,
         )
+
+    def test_published_commands_decode_the_release_script_from_utf8_bytes(self):
+        project = BOOTSTRAP.parents[1]
+        commands_by_doc = []
+        for filename in ("README.md", "docs/nas-installation.md"):
+            commands = [
+                line
+                for line in (project / filename).read_text(encoding="utf-8").splitlines()
+                if line.startswith("& ([scriptblock]::Create(")
+                and "/scripts/bootstrap-install.ps1" in line
+            ]
+            self.assertEqual(len(commands), 3, filename)
+            commands_by_doc.append(commands)
+        self.assertEqual(commands_by_doc[0], commands_by_doc[1])
+
+        fixture = self.root / "release.ps1"
+        fixture.write_text(
+            "param([switch]$Wizard, [string]$Nas, [switch]$Local)\n"
+            'Write-Output "$Wizard|${Nas}|$Local|中文"\n',
+            encoding="utf-8-sig",
+        )
+        mock_download = """
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+function Invoke-WebRequest {
+    $payload = [IO.File]::ReadAllBytes($env:CMH_ENCODING_FIXTURE)
+    [pscustomobject]@{
+        Content = [Text.Encoding]::UTF8.GetString($payload)
+        RawContentStream = [IO.MemoryStream]::new($payload)
+    }
+}
+"""
+        self.driver.write_text(mock_download + "\n".join(commands_by_doc[0]), encoding="utf-8-sig")
+        for executable in dict.fromkeys(filter(None, (POWERSHELL, WINDOWS_POWERSHELL))):
+            with self.subTest(executable=executable):
+                result = subprocess.run(
+                    [
+                        executable,
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                        str(self.driver),
+                    ],
+                    env={**os.environ, "CMH_ENCODING_FIXTURE": str(fixture)},
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(
+                    result.stdout.splitlines(),
+                    ["True||False|中文", "False|USER@NAS|False|中文", "False||True|中文"],
+                )
 
     def test_verify_only_uses_verified_files_and_preserves_cwd_after_tls_retry(self):
         self.release()
@@ -192,6 +293,51 @@ class PowerShellNASBootstrapTests(unittest.TestCase):
             ],
         )
 
+    def wizard_steps(self, deploy, executable=POWERSHELL):
+        self.release()
+        result = self.run_entrypoint(deploy=deploy, executable=executable)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.trace.read_text().splitlines(), ["SHA256SUMS", ARCHIVE])
+        return [json.loads(line) for line in self.steps.read_text().splitlines()]
+
+    def test_wizard_retries_preflight_before_installing(self):
+        args = [
+            "--tag",
+            TAG,
+            "--nas",
+            "nas-fixture",
+            "--nas-only",
+            "--ssh-port",
+            "2222",
+            "--origin",
+            "https://hub.example.invalid",
+        ]
+        self.assertEqual(
+            self.wizard_steps("wizard-retry"),
+            [args + ["--preflight"], args + ["--preflight"], args],
+        )
+
+    def test_wizard_cancel_after_preflight_never_deploys(self):
+        self.assertEqual(
+            self.wizard_steps("wizard-cancel"),
+            [["--tag", TAG, "--nas", "nas-fixture", "--nas-only", "--preflight"]],
+        )
+
+    def test_wizard_requires_new_preflight_after_editing_target(self):
+        previous = ["--tag", TAG, "--nas", "nas-fixture", "--nas-only"]
+        updated = ["--tag", TAG, "--nas", "nas-alt", "--nas-only"]
+        self.assertEqual(
+            self.wizard_steps("wizard-edit"),
+            [previous + ["--preflight"], updated + ["--preflight"], updated],
+        )
+
+    def test_wizard_reports_missing_openssh_before_downloading(self):
+        result = self.run_entrypoint(deploy="wizard-missing-ssh")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("OpenSSH", result.stdout + result.stderr)
+        self.assertFalse(self.trace.exists())
+        self.assertFalse(self.steps.exists())
+
     @unittest.skipUnless(os.name == "nt", "Windows-only deployment branch")
     def test_nas_only_options_are_forwarded_on_windows(self):
         self.assert_nas_only_options_are_forwarded(POWERSHELL)
@@ -207,3 +353,10 @@ class PowerShellNASBootstrapTests(unittest.TestCase):
     @unittest.skipUnless(WINDOWS_POWERSHELL, "Windows PowerShell 5.1 is required")
     def test_windows_powershell_51_forwards_nas_only_options(self):
         self.assert_nas_only_options_are_forwarded(WINDOWS_POWERSHELL)
+
+    @unittest.skipUnless(WINDOWS_POWERSHELL, "Windows PowerShell 5.1 is required")
+    def test_windows_powershell_51_wizard_can_cancel_after_preflight(self):
+        self.assertEqual(
+            self.wizard_steps("wizard-cancel", WINDOWS_POWERSHELL),
+            [["--tag", TAG, "--nas", "nas-fixture", "--nas-only", "--preflight"]],
+        )

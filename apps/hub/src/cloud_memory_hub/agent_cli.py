@@ -84,9 +84,19 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(prog="cloud-memory-agent")
     parser.add_argument("--config-file", type=Path, required=True)
-    hooks = {"claude-hook": "claude-code", "codex-hook": "codex", "dsh-hook": "deepseek-harness"}
+    hooks = {
+        "claude-hook": "claude-code",
+        "codex-hook": "codex",
+        "dsh-hook": "deepseek-harness",
+        "antigravity-hook": "antigravity",
+        "opencode-hook": "opencode",
+        "hermes-hook": "hermes",
+        "workbuddy-hook": "workbuddy",
+    }
     parser.add_argument("command", choices=["init", "upgrade-outbox", *hooks, *COMMANDS])
-    parser.add_argument("--workspace", type=Path)
+    binding = parser.add_mutually_exclusive_group()
+    binding.add_argument("--workspace", type=Path)
+    binding.add_argument("--device", action="store_true")
     parser.add_argument("--backup-file", type=Path)
     parser.add_argument("--format", choices=("json", "nas-markdown"), default="json")
     args = parser.parse_args()
@@ -94,12 +104,18 @@ def main():
         parser.error("--backup-file is required only for upgrade-outbox")
     if args.format == "nas-markdown" and args.command != "handoff-load":
         parser.error("--format nas-markdown requires handoff-load")
+    if args.command == "antigravity-hook":
+        from cloud_memory_hub.antigravity_hook import run_antigravity_hook_process
+
+        return run_antigravity_hook_process(args.config_file, args.workspace, automatic=args.device)
     if args.command in hooks:
         from cloud_memory_hub.agent_hook import run_hook_process
 
-        return run_hook_process(args.config_file, args.workspace, adapter=hooks[args.command])
-    if args.workspace is not None:
-        parser.error("--workspace is only accepted by an Agent hook")
+        return run_hook_process(
+            args.config_file, args.workspace, adapter=hooks[args.command], automatic=args.device
+        )
+    if args.workspace is not None or args.device:
+        parser.error("--workspace and --device are only accepted by Agent hooks")
     try:
         settings = AgentSettings.from_file(args.config_file)
         if args.command == "upgrade-outbox":

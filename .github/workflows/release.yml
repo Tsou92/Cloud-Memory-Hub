@@ -77,6 +77,8 @@ jobs:
           docker build --platform linux/amd64 --build-arg "CMH_REVISION=$SOURCE_COMMIT" --tag "$CMH_IMAGE" .
       - name: Run existing installed-image smoke and restart checks
         run: python -m scripts.smoke_container
+      - name: Verify managed upgrade and rollback using disposable copies
+        run: python -m scripts.smoke_managed_updates
       - name: Save exact tested image and bind its receipt
         run: |
           mkdir "$RUNNER_TEMP/linux-artifact"
@@ -114,7 +116,9 @@ jobs:
           python -m pip install uv==0.12.5
           python -m scripts.release_artifacts validate --tag "$RELEASE_TAG" --commit "$SOURCE_COMMIT"
           python -c 'import platform; assert platform.machine() == "arm64"'
-          python -m scripts.build_client_distribution --release "$RELEASE_VERSION" --python "$(command -v python)" --output "$RUNNER_TEMP/build/cloud-memory-hub-client-$RELEASE_TAG-macos-arm64"
+          python -m scripts.build_client_distribution --release "$RELEASE_VERSION" --python "$(command -v python)" \
+            --output "$RUNNER_TEMP/build/cloud-memory-hub-client-$RELEASE_TAG-macos-arm64" \
+            --windows-output "$RUNNER_TEMP/build/cloud-memory-hub-client-$RELEASE_TAG-windows-amd64"
       - name: Verify final tar and install into a new private directory
         run: |
           mkdir "$RUNNER_TEMP/mac-artifact"
@@ -122,6 +126,34 @@ jobs:
           python -m scripts.release_artifacts client --tag "$RELEASE_TAG" --commit "$SOURCE_COMMIT" --directory "$RUNNER_TEMP/mac-artifact" --unpack-to "$RUNNER_TEMP/client-final"
           python -I "$RUNNER_TEMP/client-final/cloud-memory-hub-client-$RELEASE_TAG-macos-arm64/install.py" --verify-only
           python -I "$RUNNER_TEMP/client-final/cloud-memory-hub-client-$RELEASE_TAG-macos-arm64/install.py" --target "$RUNNER_TEMP/client-installed"
+      - name: Verify the Windows variant of the portable client
+        run: |
+          mkdir "$RUNNER_TEMP/windows-artifact"
+          cp "$RUNNER_TEMP/build/cloud-memory-hub-client-$RELEASE_TAG-windows-amd64.tar.gz" "$RUNNER_TEMP/windows-artifact/"
+          python -m scripts.release_artifacts windows-client --tag "$RELEASE_TAG" --commit "$SOURCE_COMMIT" --directory "$RUNNER_TEMP/windows-artifact" --unpack-to "$RUNNER_TEMP/windows-verified"
+      - name: Build and launch the standalone first-install ZIP
+        run: |
+          python - <<'PY'
+          import os
+          from scripts.install_hub import DEFAULT_TAG, STABLE_TAG
+
+          tag = os.environ["RELEASE_TAG"]
+          if STABLE_TAG.fullmatch(tag) and DEFAULT_TAG != tag:
+              raise SystemExit("Update the setup download tag before releasing")
+          PY
+          SETUP_PYTHON=$(python -c 'from scripts.build_setup_package import RUNTIME_VERSION; print(RUNTIME_VERSION)')
+          uv python install "$SETUP_PYTHON" --install-dir "$RUNNER_TEMP/setup-python" --no-bin
+          mkdir "$RUNNER_TEMP/setup-artifact" "$RUNNER_TEMP/setup-home"
+          SETUP_ZIP="cloud-memory-hub-setup-$RELEASE_TAG-macos-arm64.zip"
+          python -m scripts.build_setup_package \
+            --runtime "$RUNNER_TEMP/setup-python/cpython-$SETUP_PYTHON-macos-aarch64-none" \
+            --output "$RUNNER_TEMP/build/$SETUP_ZIP"
+          cp "$RUNNER_TEMP/build/$SETUP_ZIP" "$RUNNER_TEMP/setup-artifact/"
+          python -m scripts.release_artifacts setup --tag "$RELEASE_TAG" --commit "$SOURCE_COMMIT" --directory "$RUNNER_TEMP/setup-artifact"
+          /usr/bin/ditto -x -k "$RUNNER_TEMP/setup-artifact/$SETUP_ZIP" "$RUNNER_TEMP/setup-final"
+          LAUNCHER="$RUNNER_TEMP/setup-final/Cloud Memory Hub Setup/Cloud Memory Hub.command"
+          /usr/bin/env -i HOME="$RUNNER_TEMP/setup-home" PATH="" "$LAUNCHER" --help |
+            grep -F -- --preflight
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: release-mac
@@ -130,8 +162,105 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-windows
+          path: ${{ runner.temp }}/windows-artifact/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-setup
+          path: ${{ runner.temp }}/setup-artifact/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  windows-smoke:
+    needs: [preflight, mac]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+      SOURCE_COMMIT: ${{ needs.preflight.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Check Windows permissions and interrupted installation recovery
+        shell: pwsh
+        run: |
+          python -I tests/test_onboarding_client.py -v `
+            ClientTests.test_windows_acl_empty_directory_and_file_roundtrip `
+            ClientTests.test_windows_bootstrap_runtime_owner_and_interrupted_retry `
+            ClientTests.test_windows_release_timeout_stops_dependency_process_before_retry
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-windows
+          path: ${{ runner.temp }}/windows-artifact
+      - name: Install the verified Windows bundle through device onboarding
+        shell: pwsh
+        run: |
+          $root = $env:RUNNER_TEMP
+          $tag = $env:RELEASE_TAG
+          Remove-Item -LiteralPath "$root/windows-artifact/windows_client-receipt.json"
+          python -m scripts.release_artifacts windows-client --tag $tag --commit $env:SOURCE_COMMIT --directory "$root/windows-artifact" --unpack-to "$root/windows-final"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($tag -match 'rc[0-9]+$') {
+            python -I "$root/windows-final/cloud-memory-hub-client-$tag-windows-amd64/install.py" --target "$root/windows-client-installed"
+            exit $LASTEXITCODE
+          }
+          @'
+          import hashlib
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          workspace = Path(os.environ["GITHUB_WORKSPACE"])
+          sys.path.insert(0, str(workspace / "apps/hub/src"))
+          from cloud_memory_hub.onboarding import connect
+
+          root = Path(os.environ["RUNNER_TEMP"])
+          assets = root / "windows-artifact"
+          tag = os.environ["RELEASE_TAG"]
+          receipt = json.loads((assets / "windows_client-receipt.json").read_bytes())
+          metadata = json.dumps(
+              {"schema_version": 1, "tag": tag, "windows_client": receipt}
+          ).encode("utf-8")
+          (assets / "release.json").write_bytes(metadata)
+          (assets / "SHA256SUMS").write_text(
+              f"{hashlib.sha256(metadata).hexdigest()}  release.json\n", encoding="ascii"
+          )
+          home = root / "windows-onboarding-home"
+          home.mkdir()
+          connect.CLIENT_RELEASE_TAG = tag
+          environment = connect.agent_environment(home)
+          environment.update(PYTHONUTF8="0", PYTHONIOENCODING="cp1252")
+          setup = connect.prepare_automation_setup(home, environment, release_assets=assets)
+          if setup is None or connect.installed_automation_setup(home) != setup:
+              raise SystemExit("Verified bundle did not install a reusable Windows automation client")
+          probe = subprocess.run(
+              [str(setup), "automation", "--help"], env=environment,
+              stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=True,
+          )
+          if "\u590d\u7528\u5df2\u6709\u914d\u5bf9" not in probe.stdout.decode("utf-8"):
+              raise SystemExit("Automation setup did not preserve its UTF-8 help through the pipe")
+          '@ | python -I -
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
   assemble:
-    needs: [preflight, linux, mac]
+    needs: [preflight, linux, mac, windows-smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:

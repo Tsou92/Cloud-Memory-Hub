@@ -14,11 +14,13 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  getHubSummary,
+  getAllHubSources,
   type HubProject,
 } from "../api/hub-api";
 import {
   type Agent,
+  agentCapabilities,
+  agentLabel,
   agents,
   createInvitation,
   type Invitation,
@@ -33,11 +35,15 @@ import {
 } from "../api/hub-invitation";
 import {
   agentAdapter,
+  type AutomaticDevice,
   checkPairing,
   createDevice,
   createSource,
+  type DeviceInventory,
   downloadPairing,
-  getDevices,
+  enableDeviceAutomaticMemory,
+  getAutomaticDevices,
+  getDeviceInventory,
   getSources,
   grantProject,
   hasPermissions,
@@ -56,6 +62,9 @@ import {
   saveProgress,
   validLabel,
 } from "../api/hub-pairing";
+import { AutomaticMemoryPanel } from "../components/AutomaticMemoryPanel";
+import { ComputerAssignmentModal } from "../components/ComputerAssignmentModal";
+import { FirstConversationCheck } from "../components/FirstConversationCheck";
 import {
   Badge,
   Button,
@@ -84,16 +93,27 @@ export function DevicesView({
   const isGlobal = scope === "global";
   const hasValidProject = Boolean(project && !isGlobal);
 
-  const [devices, setDevices] = useState<PairDevice[]>([]);
+  const [inventory, setInventory] = useState<DeviceInventory>({ devices: [], computers: null });
+  const { devices, computers } = inventory;
+  const computersById = new Map(computers?.map((item) => [item.computer_id, item]));
   const [sources, setSources] = useState<PairSource[]>([]);
-  const [acceptedAt, setAcceptedAt] = useState<Record<string, number | null>>(
-    {},
-  );
+  const uploadKey = `${instance}:${scope}`;
+  const [uploads, setUploads] = useState<{
+    key: string;
+    times: Record<string, number | null>;
+    conversations: Set<string>;
+  } | null>(null);
+  const currentUploads = uploads?.key === uploadKey ? uploads : null;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
   const [connectModalOpen, setConnectModalOpen] = useState(false);
+  const [deviceConnectOpen, setDeviceConnectOpen] = useState(false);
+  const [automaticDevices, setAutomaticDevices] = useState<AutomaticDevice[] | null>(null);
+  const [enableTarget, setEnableTarget] = useState<PairDevice | null>(null);
+  const [enabling, setEnabling] = useState(false);
+  const [computerTarget, setComputerTarget] = useState<PairDevice | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<
     | { kind: "device"; value: PairDevice }
     | { kind: "source"; value: PairSource }
@@ -110,20 +130,24 @@ export function DevicesView({
     setLoading(true);
     setError("");
     try {
-      const [nextDevs, nextSrcs] = await Promise.all([
-        getDevices(ctrl.signal),
+      const [nextInventory, nextSrcs, automatic] = await Promise.all([
+        getDeviceInventory(ctrl.signal),
         getSources(ctrl.signal),
+        getAutomaticDevices(ctrl.signal).catch(() => null),
       ]);
       if (ctrl.signal.aborted) return;
-      setDevices(nextDevs);
+      setInventory(nextInventory);
       setSources(nextSrcs);
+      setAutomaticDevices(automatic);
 
       if (scope && !isGlobal) {
-        void getHubSummary(instance, scope, 0, ctrl.signal).then(
-          (summary) => {
+        void getAllHubSources(instance, scope, ctrl.signal).then(
+          (rows) => {
             if (ctrl.signal.aborted) return;
             const times: Record<string, number | null> = {};
-            for (const row of summary.sources) {
+            const conversations = new Set<string>();
+            for (const row of rows) {
+              if (row.conversation_received) conversations.add(row.source_id);
               const stamp = row.last_accepted_at ?? null;
               if (stamp === null) {
                 if (times[row.device_id] === undefined)
@@ -135,10 +159,10 @@ export function DevicesView({
                 times[row.device_id] = stamp;
               }
             }
-            setAcceptedAt(times);
+            setUploads({ key: uploadKey, times, conversations });
           },
           () => {
-            if (!ctrl.signal.aborted) setAcceptedAt({});
+            if (!ctrl.signal.aborted) setUploads(null);
           },
         );
       }
@@ -147,12 +171,28 @@ export function DevicesView({
     } finally {
       if (!ctrl.signal.aborted) setLoading(false);
     }
-  }, [instance, scope, isGlobal]);
+  }, [instance, scope, isGlobal, uploadKey]);
 
   useEffect(() => {
     void refreshLists();
     return () => listCtrl.current?.abort();
   }, [refreshLists]);
+
+  const pollAutomatic = Boolean(automaticDevices?.length);
+  useEffect(() => {
+    if (!pollAutomatic) return;
+    const ctrl = new AbortController();
+    const timer = setInterval(() => {
+      void getAutomaticDevices(ctrl.signal).then(
+        (value) => { if (!ctrl.signal.aborted) setAutomaticDevices(value); },
+        () => undefined,
+      );
+    }, 15_000);
+    return () => {
+      ctrl.abort();
+      clearInterval(timer);
+    };
+  }, [pollAutomatic]);
 
   // Open wizard automatically if an uncompleted invitation exists in sessionStorage
   useEffect(() => {
@@ -173,7 +213,7 @@ export function DevicesView({
     try {
       if (revokeTarget.kind === "device") {
         await revokeDevice(revokeTarget.value);
-        setNotice(`已撤销设备「${revokeTarget.value.display_name}」的访问权限。`);
+        setNotice(`已撤销「${revokeTarget.value.display_name}」的访问权限。`);
       } else {
         await revokeSource(revokeTarget.value);
         setNotice(`已断开来源「${revokeTarget.value.display_name}」。`);
@@ -187,6 +227,23 @@ export function DevicesView({
     }
   }
 
+  async function confirmAutomatic() {
+    if (!enableTarget || enabling) return;
+    setEnabling(true);
+    setError("");
+    try {
+      await enableDeviceAutomaticMemory(enableTarget);
+      setEnableTarget(null);
+      setNotice("设备已有自动记忆权限。更新这台电脑的连接组件，再启用用户级自动记忆。");
+      await refreshLists();
+    } catch (reason) {
+      setEnableTarget(null);
+      setError(pairingMessage(reason));
+    } finally {
+      setEnabling(false);
+    }
+  }
+
   const activeDevices = devices.filter((d) => d.status === "active");
   const projectDevices = hasValidProject
     ? activeDevices.filter(
@@ -197,7 +254,6 @@ export function DevicesView({
     : activeDevices;
 
   const revokedDevices = devices.filter((d) => d.status === "revoked");
-
   return (
     <div className="cmh-page">
       <header className="cmh-page-header">
@@ -210,9 +266,7 @@ export function DevicesView({
               </Badge>
             ) : null}
           </div>
-          <p>
-            使用 10 分钟一次性链接为电脑上的 Claude Code、Codex 等添加远程 MCP 与项目钩子，或管理已授权设备。
-          </p>
+          <p>使用一次性链接连接 Agent，也可以在这里管理授权和所属电脑。</p>
         </div>
         <div className="cmh-page-header__actions">
           <Button variant="secondary" size="sm" onClick={onOpenCreateProject}>
@@ -228,25 +282,24 @@ export function DevicesView({
           </Button>
           {hasValidProject ? (
             <Button
-              variant="primary"
+              variant="secondary"
               onClick={() => setConnectModalOpen(true)}
             >
-              <Plus size={15} /> 连接新 Agent
+              连接新 Agent
             </Button>
           ) : null}
+          <Button variant="primary" onClick={() => setDeviceConnectOpen(true)}>
+            <Plus size={15} /> 连接电脑
+          </Button>
         </div>
       </header>
 
       {!hasValidProject ? (
-        <section className="cmh-callout" aria-label="选择项目提示">
+        <section className="cmh-callout" aria-label="设备级自动记忆">
           <div className="cmh-callout__body">
-            <strong>
-              {isGlobal
-                ? "「全局偏好」不能直接用于设备配对。"
-                : "请先在左上角选择或创建一个共享项目。"}
-            </strong>
+            <strong>每台电脑配对一次</strong>
             <p>
-              每台设备都需要绑定到一个具体的共享项目以获得读写授权。切换或新建项目后即可生成一次性连接链接。
+              启用后，支持的 Agent 可以在任意新会话读写记忆。普通聊天进入个人空间，已授权的仓库自动使用对应项目。
             </p>
           </div>
           <Button variant="primary" onClick={onOpenCreateProject}>
@@ -266,17 +319,32 @@ export function DevicesView({
         </p>
       ) : null}
 
+      <AutomaticMemoryPanel devices={automaticDevices ?? []} scope={hasValidProject ? scope : null} />
+
+      {hasValidProject && (projectDevices.length > 0 || (!loading && !error)) ? (
+        <FirstConversationCheck
+          key={uploadKey}
+          instance={instance}
+          scope={scope}
+          devices={projectDevices}
+          sources={sources}
+          onConnect={() => setConnectModalOpen(true)}
+        />
+      ) : null}
+
       {/* Primary Section: Connected Devices & Sources */}
       <section className="cmh-panel" aria-label="已连接设备与来源">
         <div className="cmh-panel__header">
           <div>
             <h2>
               {hasValidProject
-                ? `「${project?.display_name}」已关联设备 (${projectDevices.length})`
-                : `全部活跃设备 (${activeDevices.length})`}
+                ? `「${project?.display_name}」的连接记录（${projectDevices.length}）`
+                : `全部活跃授权（${activeDevices.length}）`}
             </h2>
             <p>
-              「已授权」仅代表凭证与范围有效，不代表设备此刻在线；撤销后该设备将立即无法读写。
+              {computers
+                ? "把同一台电脑上的授权归到一起，总览按电脑计数。"
+                : "查看授权和与项目关联的来源记录。"}
             </p>
           </div>
         </div>
@@ -293,14 +361,9 @@ export function DevicesView({
                 : "目前整个 Hub 实例尚未注册活跃设备。"
             }
             actions={
-              hasValidProject ? (
-                <Button
-                  variant="primary"
-                  onClick={() => setConnectModalOpen(true)}
-                >
-                  <Link2 size={15} /> 生成 10 分钟连接链接
-                </Button>
-              ) : undefined
+              <Button variant="primary" onClick={() => setDeviceConnectOpen(true)}>
+                <Link2 size={15} /> 生成 10 分钟连接链接
+              </Button>
             }
           />
         ) : (
@@ -317,6 +380,12 @@ export function DevicesView({
               const authorized = hasValidProject
                 ? hasPermissions(dev, scope)
                 : true;
+              const projectGrant = dev.grants.some((grant) => grant.scope_id === scope);
+              const accessBadge = authorized
+                ? { tone: "emerald", text: hasValidProject ? "项目已授权" : "授权有效" } as const
+                : projectGrant
+                  ? { tone: "amber", text: "部分权限" } as const
+                  : { tone: "neutral", text: "项目未授权" } as const;
               return (
                 <article key={dev.device_id} className="cmh-device-card">
                   <header className="cmh-device-card__head">
@@ -328,15 +397,36 @@ export function DevicesView({
                         <h3>{dev.display_name}</h3>
                         <span className="cmh-mono">
                           {hasValidProject
-                            ? formatUploadStatus(acceptedAt[dev.device_id])
+                            ? formatUploadStatus(currentUploads?.times[dev.device_id])
                             : `创建于 ${formatFullTimestamp(dev.created_at)}`}
                         </span>
+                        {computers ? (
+                          <span className="cmh-device-card__computer">
+                            所属电脑：
+                            {computersById.get(dev.computer_id ?? "")?.display_name ?? "待归类"}
+                          </span>
+                        ) : null}
                       </div>
                     </div>
                     <div className="cmh-inline-actions">
-                      <Badge tone={authorized ? "emerald" : "amber"} dot>
-                        {authorized ? "项目已授权" : "部分权限"}
+                      <Badge tone={accessBadge.tone} dot>
+                        {accessBadge.text}
                       </Badge>
+                      {computers ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`设置「${dev.display_name}」的所属电脑`}
+                          onClick={() => setComputerTarget(dev)}
+                        >
+                          所属电脑
+                        </Button>
+                      ) : null}
+                      {automaticDevices && !automaticDevices.some((item) => item.device_id === dev.device_id) ? (
+                        <Button variant="ghost" size="sm" onClick={() => setEnableTarget(dev)}>
+                          开启自动记忆权限
+                        </Button>
+                      ) : null}
                       <Button
                         variant="ghost"
                         size="sm"
@@ -344,7 +434,7 @@ export function DevicesView({
                           setRevokeTarget({ kind: "device", value: dev })
                         }
                       >
-                        <ShieldOff size={14} /> 撤销设备
+                        <ShieldOff size={14} /> {computers ? "撤销授权" : "撤销设备"}
                       </Button>
                     </div>
                   </header>
@@ -358,6 +448,9 @@ export function DevicesView({
                               <Bot size={15} />
                               <strong>{src.display_name}</strong>
                               <code className="cmh-mono">{src.adapter_id}</code>
+                              {currentUploads?.conversations.has(src.source_id) ? (
+                                <Badge tone="emerald">已收到会话</Badge>
+                              ) : null}
                             </div>
                             <Button
                               variant="ghost"
@@ -372,12 +465,12 @@ export function DevicesView({
                         ))}
                       </ul>
                     ) : (
-                      <p className="cmh-muted">该设备在此项目下暂无活跃来源。</p>
+                      <p className="cmh-muted">该授权在此项目下暂无活跃来源。</p>
                     )}
                   </div>
 
                   <footer className="cmh-device-card__foot cmh-mono">
-                    <span>设备 UUID: {dev.device_id}</span>
+                    <span>授权 UUID: {dev.device_id}</span>
                     <span>版本 r{dev.revision}</span>
                   </footer>
                 </article>
@@ -388,7 +481,7 @@ export function DevicesView({
 
         {revokedDevices.length > 0 ? (
           <details className="cmh-CleanDetails cmh-mt-4">
-            <summary>已撤销的历史设备（{revokedDevices.length}）</summary>
+            <summary>已撤销的授权（{revokedDevices.length}）</summary>
             <ul className="cmh-revoked-list">
               {revokedDevices.map((d) => (
                 <li key={d.device_id}>
@@ -422,21 +515,59 @@ export function DevicesView({
       ) : null}
 
       {/* One-Link Agent Connect Wizard Modal */}
+      <ConnectAgentModal
+        open={deviceConnectOpen}
+        instance={instance}
+        project={null}
+        onClose={() => setDeviceConnectOpen(false)}
+        onPaired={refreshLists}
+      />
       {hasValidProject && project ? (
         <ConnectAgentModal
           open={connectModalOpen}
           instance={instance}
           project={project}
           onClose={() => setConnectModalOpen(false)}
-          onPaired={() => void refreshLists()}
+          onPaired={refreshLists}
         />
       ) : null}
+
+      {computerTarget && computers ? (
+        <ComputerAssignmentModal
+          key={computerTarget.device_id}
+          device={computerTarget}
+          computers={computers}
+          onClose={() => setComputerTarget(null)}
+          onSaved={() => {
+            setComputerTarget(null);
+            setNotice("已更新所属电脑。");
+            void refreshLists();
+          }}
+        />
+      ) : null}
+
+      <Modal
+        open={Boolean(enableTarget)}
+        title="为已配对的电脑授权自动记忆"
+        busy={enabling}
+        onClose={() => setEnableTarget(null)}
+        footer={<Button variant="primary" loading={enabling} onClick={() => void confirmAutomatic()}>
+          授权这台电脑
+        </Button>}
+      >
+        <p className="cmh-prose-sm">
+          授权后，在电脑上更新连接组件，并使用现有配置启用用户级钩子。之后支持的 Agent 可以采集新会话并读取个人记忆和原有获准项目。
+        </p>
+        <code>cloud-memory-setup automation --device --agent codex --config-file /path/to/agent.json</code>
+      </Modal>
 
       {/* Revoke Confirmation Modal */}
       <Modal
         open={Boolean(revokeTarget)}
         title={
-          revokeTarget?.kind === "device" ? "确认撤销整台设备？" : "确认断开此来源？"
+          revokeTarget?.kind === "device"
+            ? computers ? "确认撤销这条授权？" : "确认撤销整台设备？"
+            : "确认断开此来源？"
         }
         subtitle="撤销立即在服务端生效，已被客户端读取的本地缓存不会远端抹除"
         busy={revoking}
@@ -455,7 +586,9 @@ export function DevicesView({
               loading={revoking}
               onClick={() => void confirmRevoke()}
             >
-              {revokeTarget?.kind === "device" ? "确认撤销设备" : "确认断开来源"}
+              {revokeTarget?.kind === "device"
+                ? computers ? "确认撤销授权" : "确认撤销设备"
+                : "确认断开来源"}
             </Button>
           </div>
         }
@@ -463,7 +596,7 @@ export function DevicesView({
         {revokeTarget ? (
           <p className="cmh-prose-sm">
             {revokeTarget.kind === "device"
-              ? `撤销设备「${revokeTarget.value.display_name}」后，该设备在所有项目下的凭证将立即失效，后续上传与在线读取均会被拒绝。`
+              ? `撤销「${revokeTarget.value.display_name}」后，这条连接在所有项目中的凭据将立即失效。`
               : `断开来源「${revokeTarget.value.display_name}」（${revokeTarget.value.adapter_id}）后，该来源不能再向当前项目写入或通过对应 MCP 路径访问。`}
           </p>
         ) : null}
@@ -481,13 +614,15 @@ function ConnectAgentModal({
 }: {
   open: boolean;
   instance: string;
-  project: HubProject;
+  project: HubProject | null;
   onClose(): void;
   onPaired(): void;
 }) {
-  const key = invitationKey(instance, project.scope_id);
+  const scope = project?.scope_id ?? null;
+  const deviceMode = scope === null;
+  const key = invitationKey(instance, scope ?? "device");
   const [name, setName] = useState("");
-  const [agent, setAgent] = useState<Agent>("claude");
+  const [agent, setAgent] = useState<Agent>(deviceMode ? "installed" : "claude");
   const [methodTab, setMethodTab] = useState<"prompt" | "unix" | "powershell">(
     "prompt",
   );
@@ -537,7 +672,7 @@ function ConnectAgentModal({
       try {
         const next = await readInvitation(
           id!,
-          project.scope_id,
+          scope,
           current.signal,
         );
         if (current.signal.aborted) return;
@@ -545,7 +680,7 @@ function ConnectAgentModal({
         setError("");
         keepPolling = next.state === "pending";
         if (next.state === "claimed") {
-          setInvitation(null);
+          if (!deviceMode) setInvitation(null);
           onPaired();
         } else if (!keepPolling) {
           setInvitation(null);
@@ -572,7 +707,7 @@ function ConnectAgentModal({
       ctrl?.abort();
       clearTimeout(timer);
     };
-  }, [open, progress?.pairing_id, project.scope_id, busy, onPaired]);
+  }, [open, progress?.pairing_id, scope, busy, onPaired, deviceMode]);
 
   async function mutate(revoke: boolean) {
     if (busy || storageError) return;
@@ -596,7 +731,7 @@ function ConnectAgentModal({
         if (!pairingId) throw new InvitationError("invalid_response");
         const next = await readInvitation(
           pairingId,
-          project.scope_id,
+          scope,
           ctrl.signal,
           true,
         );
@@ -607,7 +742,7 @@ function ConnectAgentModal({
       } else {
         save({ version: 1, pairing_id: null });
         const created = await createInvitation(
-          project.scope_id,
+          scope,
           label,
           ctrl.signal,
           (id) => save({ version: 1, pairing_id: id }),
@@ -646,8 +781,23 @@ function ConnectAgentModal({
     }
   }
 
-  const instructions = invitation && invitationInstructions(invitation, agent);
+  const instructions = invitation && invitationInstructions(invitation, agent, deviceMode);
+  const capability = agentCapabilities[agent];
+  const deviceLabel = agent === "installed" ? "按本机检测结果" : "用户级";
+  const automatic = deviceMode && capability.devicePlatforms
+    ? `${deviceLabel} · ${capability.devicePlatforms}`
+    : !deviceMode && capability.projectHooks
+      ? "Apple Silicon Mac 项目钩子"
+      : "通过 MCP 按需读写";
+  const hint = deviceMode
+    ? agent === "installed"
+      ? "在目标电脑运行命令。安装器会检测本机支持的 Agent，并提示启用或重启。"
+      : capability.devicePlatforms
+        ? "完成宿主信任后，直接打开任意新会话。可在同一台电脑使用同一个链接接入其他 Agent。"
+        : "该宿主可通过 MCP 按需读写。"
+    : capability.hint;
   const terminal = status && status.state !== "pending";
+  const showInstructions = instructions && (!terminal || (deviceMode && status?.state === "claimed"));
   const expiry = status?.expires_at ?? invitation?.expires_at;
 
   return (
@@ -655,8 +805,10 @@ function ConnectAgentModal({
       open={open}
       width="lg"
       busy={busy}
-      title={`连接新 Agent 到「${project.display_name}」`}
-      subtitle="无需安装独立桌面客户端。每台电脑单独生成一条 10 分钟有效的一次性配对链接。"
+      title={project ? `连接新 Agent 到「${project.display_name}」` : "连接电脑并启用自动记忆"}
+      subtitle={deviceMode
+        ? "为这台电脑授权。支持的 Agent 将同步今后普通会话的可见提问和最终回复。"
+        : "每台电脑单独生成一条 10 分钟有效的一次性配对链接。"}
       onClose={onClose}
     >
       <div className="cmh-stack">
@@ -664,7 +816,9 @@ function ConnectAgentModal({
         <div className="cmh-field">
           <span className="cmh-field__label">1. 选择目标 AI 应用</span>
           <div className="cmh-agent-pills" role="radiogroup" aria-label="要连接的 Agent">
-            {(Object.entries(agents) as [Agent, string][]).map(([id, label]) => (
+            {(Object.keys(agents) as Agent[])
+              .filter((id) => deviceMode || id !== "installed")
+              .map((id) => (
               <button
                 key={id}
                 type="button"
@@ -673,10 +827,29 @@ function ConnectAgentModal({
                 className={`cmh-agent-pill${agent === id ? " is-active" : ""}`}
                 onClick={() => setAgent(id)}
               >
-                {label}
+                {agentLabel(id, deviceMode)}
               </button>
             ))}
           </div>
+          <dl className="cmh-agent-capabilities" aria-label="所选 Agent 的能力">
+            <div>
+              <dt>手动读写</dt>
+              <dd>通过 MCP</dd>
+            </div>
+            <div>
+              <dt>自动采集</dt>
+              <dd>{automatic}</dd>
+            </div>
+            <div>
+              <dt>自动召回</dt>
+              <dd>{automatic}</dd>
+            </div>
+            <div>
+              <dt>历史导入</dt>
+              <dd>{capability.history}</dd>
+            </div>
+          </dl>
+          {hint ? <p className="cmh-muted">{hint}</p> : null}
         </div>
 
         {!progress ? (
@@ -739,7 +912,7 @@ function ConnectAgentModal({
               <div>
                 <strong>
                   {status?.state === "claimed"
-                    ? "配对成功！设备凭证已签发。"
+                    ? "已配对。设备凭证已签发。"
                     : status?.state === "expired"
                       ? "该一次性连接链接已过期。"
                       : status?.state === "cancelled"
@@ -755,13 +928,13 @@ function ConnectAgentModal({
                 ) : null}
                 {status?.state === "claimed" ? (
                   <p>
-                    请按安装输出重新加载 Agent 的 MCP 或打开专用共享目录开始对话。
+                    请按安装提示加载 Agent 配置，再回到「设备与接入」验证第一次接续。
                   </p>
                 ) : null}
               </div>
             </div>
 
-            {instructions && !terminal ? (
+            {showInstructions ? (
               <div className="cmh-stack">
                 <div className="cmh-tabs" role="tablist" aria-label="安装方式">
                   <button
@@ -795,7 +968,7 @@ function ConnectAgentModal({
 
                 {methodTab === "prompt" ? (
                   <CopyBlock
-                    label={`直接粘贴发给 ${agents[agent]}`}
+                    label={`直接粘贴发给 ${agentLabel(agent, deviceMode)}`}
                     code={instructions.prompt}
                     copyLabel="复制安装话术"
                   />

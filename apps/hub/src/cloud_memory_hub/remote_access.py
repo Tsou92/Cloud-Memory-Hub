@@ -256,12 +256,13 @@ class DeviceAccessStore:
 
     def list_devices(self) -> list[dict]:
         with self._connection() as db:
-            return [
-                self._receipt(db, row[0])
-                for row in db.execute(
-                    "SELECT device_id FROM devices ORDER BY created_at, device_id"
-                )
-            ]
+            return self._list_devices(db)
+
+    def _list_devices(self, db: sqlite3.Connection) -> list[dict]:
+        return [
+            self._receipt(db, row[0])
+            for row in db.execute("SELECT device_id FROM devices ORDER BY created_at, device_id")
+        ]
 
     def replace_grants(self, device_id: str, request: GrantRequest) -> dict:
         with self._connection(writing=True) as db:

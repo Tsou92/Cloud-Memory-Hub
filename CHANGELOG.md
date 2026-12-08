@@ -4,6 +4,57 @@
 
 2026-11-10 历史维护说明：隐私清理重新生成了 0.1.0～0.1.2 的提交与标签，旧 0.1.2 发行附件已撤回。以下旧版条目保留当时的开发与验收过程；旧提交编号和构建证明不能用于认证重写后的历史对象。
 
+## 0.1.24
+
+- 「设备与接入」自动识别 DeepSeek Harness，并通过宿主的 Profile 管理命令安装自动记忆和 MCP 插件。桌面版首次接入前需打开一次并完全退出，可用原配对链接重试。
+- 独立 Antigravity 在 Apple Silicon Mac 和 Windows x64 支持设备级接入。Windows 钩子支持 UTF-8 转写，并正确识别系统为提权进程分配的默认文件所有者。
+- [验收记录](docs/verification.md)涵盖 DeepSeek Harness 原生运行时的自动采集、新旧会话回读和 MCP，以及 Antigravity 的 Windows 钩子测试。已登录 Antigravity 宿主的完整对话仍待实测。
+
+## 0.1.23
+
+- 「设备与接入」可为整台电脑配对一次，并自动检测已安装的 Agent。完成宿主启用后，可从直接打开的仓库、工作树、普通目录或空白会话收发记忆。
+- 已登记的 Git 仓库遵守项目授权，普通会话进入个人记忆。连接恢复后补传本机队列，管理页显示最近钩子、待传数量、回执和召回。
+- Apple Silicon Mac 和 Windows x64 提供设备级客户端。Windows 网页连接按需准备 Python，后台补传使用当前用户的无窗口计划任务。
+- 旧项目配置可以继续使用，设备级自动化可单独停用。具体宿主与验收范围见客户端文档和测试记录。
+
+## 0.1.22
+
+- 「设备与接入」加入分步诊断，核对当前项目的配对、指定 Agent 的本轮上传回执，以及另一端已有会话的读回结果。
+- Apple Silicon Mac 上的 Hermes v0.23.6 终端插件可按项目启用自动采集和下一轮召回，与 Hermes 已配置的记忆提供者共存。
+- 总览分别统计已授权电脑和 Agent 来源。管理员可把同一台电脑的多份授权归到一起。
+- 「继续上次任务」默认显示简洁预览，可展开交接详情并打开原文。更新入口放入侧栏服务状态区，文档和退出操作单独排列。
+- Windows 安装命令按 UTF-8 读取发行脚本，兼容系统自带的 PowerShell 5.1。
+
+## 0.1.21
+
+- 「设备与接入」分别显示手动读写、自动采集、自动召回和历史导入能力。首次接续检查使用临时测试码显示本次上传回执，由用户确认另一端的已有会话是否读回。
+- Windows PowerShell 新增 NAS 首装向导。向导检查 OpenSSH 和 NAS 环境，按需准备临时 Python，预检通过后由用户确认部署。Windows 电脑无需安装 Docker。
+- 项目首页新增「继续上次任务」，展示当前项目最近一次有效交接的决定、阻塞和下一步，并链接到对应原文。
+- OpenCode 2.2 及之后的 2.x 版本可安装项目插件，自动采集对话并在已有会话的下一轮召回项目上下文。
+
+## 0.1.20
+
+- 修复使用 containerd 镜像存储的 NAS 在安装 Cloud Memory Hub 时误报官方镜像冲突的问题。安装器校验官方镜像归档与平台清单，确认匹配后继续安装。有同名但摘要不同的镜像时给出冲突提示。
+
+## 0.1.19
+
+- Apple Silicon Mac 首装向导加入发行构建。向导 ZIP 带私有 Python 与独立的校验文件，继续兼容 v0.1.18 的安装和更新下载校验。
+- 「设备与接入」显示 Hub 已收到会话的来源，加入首次接续验证步骤与接入方式说明。
+- 修复宿主用 macOS 路径别名报告同一已绑定项目时，自动采集和召回被误拒绝的问题。
+
+## 0.1.18
+
+- 首次部署先检查本机 Docker 或 NAS 所需环境。Apple Silicon Mac 可从源码构建自带 Python 的安装向导预览，首次部署可选本机 Docker 或 NAS。部署完成后可通过后台接入设备。
+- 管理后台新增「系统设置 → 版本更新」。自动检查 GitHub 正式发行版，管理员确认后下载并校验新版镜像。标准 Compose 部署在切换时使用数据副本，候选启动或检查失败后恢复原镜像和原卷。
+- 已有 Hub 可沿用原部署升级到本版并启用更新执行器。以后可在后台发起更新。 [升级指南](https://github.com/Tsou92/Cloud-Memory-Hub/blob/v0.1.18/docs/development-runtime.md#后台版本更新)
+
+## 0.1.17
+
+- 新增 T3 Code 接入支持（ADR-0078、ADR-0079）：
+  - 一键连接与项目钩子新增 `T3 Code (Antigravity)`（`--agent t3-code` / `--agent antigravity`），新增 `antigravity-hook` 对接 `PreInvocation` 与 `Stop`（支持 `transcriptPath` 与 `transcript_full.jsonl` 截断回溯），写入 `~/.gemini/config/mcp_config.json`（仅含 stdio 代理、不含明文凭证）、`SKILL.md` 及项目 `.agents/hooks.json`，实现跨端自动召回注入与会话接续。
+  - 本地来源采集新增 `t3-code` 适配器，以只读 WAL 模式读取 `~/.t3/userdata/statev2.sqlite` 与 `-wal`，统一覆盖 T3 Code 内多 Provider（Codex、Claude Code、Antigravity 等）以及 Local / git worktree 线程，并按绑定工作区隔离过滤；`capture-init --from-now` 支持锚定当前最新已提交水位，在不回扫旧历史的前提下直接开启后续增量实时采集。
+  - 管理后台配对页与安装/采集文档同步补充 T3 Code 及 `t3-code` 接入说明；`.gitignore` 默认忽略工作区本地 `.agents/hooks.json`。
+
 ## 0.1.16
 
 - 修复登录页与初始化页面的品牌图标和 favicon 在未登录时被重定向到登录页的问题：公开静态资源 `/favicon.svg` 与 `/brand-icon.svg` 在认证前放行。

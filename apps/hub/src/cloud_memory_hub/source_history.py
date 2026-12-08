@@ -4,11 +4,13 @@ import re
 import sqlite3
 import unicodedata
 from datetime import datetime
+from time import monotonic
 
 from one_memory.database_access import main_database
 from one_memory.hy_memory_bridge import HySdkRawRecord, _joined_thread
 from pydantic import ValidationError
 
+from cloud_memory_hub.agent_access import AgentAccessError, decode_handoff
 from cloud_memory_hub.events import canonical_uuid
 from cloud_memory_hub.original_archive import validate_original
 from cloud_memory_hub.privacy import CredentialFilter, PrivacyError
@@ -143,6 +145,51 @@ class SourceHistory:
 
     async def get(self, identity):
         return await _joined_thread(self._get, identity)
+
+    def _latest_handoff(self, scope_id, privacy):
+        hidden = self.ingest.suppressed(scope_id)
+        instance = self.ingest.access.instance_id
+        deadline = monotonic() + 3
+        with self.ingest._database() as db:
+            db.set_progress_handler(lambda: monotonic() >= deadline, 1000)
+            candidates = db.execute(
+                """
+                SELECT rowid FROM cmh_event_receipts
+                WHERE scope_id=? AND CASE WHEN json_valid(payload_json) THEN
+                    json_extract(payload_json, '$.kind')='operation'
+                    AND json_extract(payload_json, '$.content.metadata.agent_access_kind')='handoff'
+                END
+                ORDER BY rowid DESC
+                """,
+                (scope_id,),
+            )
+            for (position,) in candidates:
+                if monotonic() >= deadline:
+                    raise AccessError("console_handoff_busy", 503)
+                row = self._current(db, scope_id, position, hidden)
+                if row is None:
+                    continue
+                event = validate_original(row, instance)
+                try:
+                    document = decode_handoff(event)
+                except (AgentAccessError, PrivacyError):
+                    continue
+                break
+            else:
+                return None
+
+        record_id = canonical_uuid(row["receipt_id"])
+        times = self._accepted_times([row])
+        details = privacy.protect(document.model_dump(mode="json")).value
+        self._confirm_session_rows(scope_id, {position: row})
+        return {
+            "record_id": PREFIX + record_id,
+            "accepted_at": times.get(record_id),
+            "document": details,
+        }
+
+    async def latest_handoff(self, scope_id, privacy):
+        return await _joined_thread(self._latest_handoff, scope_id, privacy)
 
     def _search(self, namespace, query, limit, offset):
         """Keyword search over the accepted originals of one scope.

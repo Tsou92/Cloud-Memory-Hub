@@ -21,6 +21,7 @@ from cloud_memory_hub.admin_setup_page import SETUP_FORM, SETUP_SCRIPT, SETUP_SC
 from cloud_memory_hub.config import HubConfig
 from cloud_memory_hub.governance_boundary import guarded_call
 from cloud_memory_hub.onboarding_api import PUBLIC_CONNECT_PATHS, public_connection_response
+from cloud_memory_hub.update_state import STATUS_PATH, in_maintenance
 
 STATIC_PATHS = frozenset({"/", "/index.html", "/favicon.ico", "/favicon.svg", "/brand-icon.svg"})
 PUBLIC_STATIC_PATHS = frozenset({"/favicon.ico", "/favicon.svg", "/brand-icon.svg"})
@@ -140,12 +141,14 @@ class CloudBoundary:
         remote_api=None,
         governance=None,
         admin_credentials: AdminCredentials | None = None,
+        update_root=None,
     ) -> None:
         self.core = core
         self.config = config
         self.internal_token = internal_token
         self.remote_api = remote_api
         self.governance = governance
+        self.update_root = update_root
         self.admin_credentials = admin_credentials or AdminCredentials(config)
         self.sessions = UISessionStore(instance_id=internal_token)
         self.failed_logins: deque[float] = deque(maxlen=20)
@@ -190,6 +193,13 @@ class CloudBoundary:
             await JSONResponse({"detail": "origin_not_allowed"}, status_code=403)(
                 scope, receive, send
             )
+            return
+        if in_maintenance(self.update_root) and (path != STATUS_PATH or request.method != "GET"):
+            await JSONResponse(
+                {"detail": "hub_updating"},
+                status_code=503,
+                headers={"Cache-Control": "no-store", "Retry-After": "5"},
+            )(scope, receive, send)
             return
         if path in PUBLIC_CONNECT_PATHS:
             await public_connection_response(path, request.method, self.config.public_origin)(

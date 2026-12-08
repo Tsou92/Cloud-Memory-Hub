@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install a fresh NAS Hub and connect the Agent in the current project."""
+"""Check and deploy the Hub, with optional first-device pairing."""
 
 import argparse
 import hashlib
@@ -18,15 +18,17 @@ from uuid import UUID
 
 ROOT = Path(__file__).resolve().parents[1]
 CONNECTOR = ROOT / "apps/hub/src/cloud_memory_hub/onboarding/connect.py"
-DEFAULT_TAG = "v0.1.8"
+DEFAULT_TAG = "v0.1.24"
 STABLE_TAG = re.compile(r"v(?:0|[1-9][0-9]{0,7})(?:\.(?:0|[1-9][0-9]{0,7})){2}")
 SSH_TARGET = re.compile(
     r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?(?:[A-Za-z0-9][A-Za-z0-9_.-]*|\[[0-9A-Fa-f:]+\])"
 )
 SAFE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
 READY_PREFIX = "CMH_NAS_READY\t"
+PREFLIGHT_PREFIX = "CMH_NAS_PREFLIGHT\t"
 LOCAL_INSTALL_HELP = {
-    "local_docker_unavailable": "请安装并启动 Docker Desktop 或 Docker Engine。",
+    "local_docker_missing": "未找到 Docker。请按 https://docs.docker.com/get-docker/ 安装。",
+    "local_docker_engine_unavailable": "已找到 Docker，但引擎尚不可用。请启动 Docker 并等待就绪。",
     "local_docker_compose_unavailable": "请启用 Docker Compose v2 后重试。",
     "local_docker_needs_linux": "请将 Docker 切换为 Linux 容器。",
     "local_docker_context_remote": "请将 Docker 切换到本机上下文，再运行同一命令。",
@@ -35,6 +37,8 @@ LOCAL_INSTALL_HELP = {
     "local_install_intent_conflict": "参数与已有部署不一致。请用原命令重试，或按升级指南操作。",
     "local_release_unavailable": "无法取得或校验官方发行附件，请检查 GitHub 网络后重试。",
     "local_docker_health_timeout": "容器启动后未通过健康检查，请查看 Docker 中的 Hub 状态。",
+    "local_pairing_failed": "本机 Hub 已就绪。如后台已有设备，请从「设备与接入」连接。",
+    "nas_ssh_unavailable": "请在 NAS 启用 SSH，并核对地址、端口和登录权限。",
 }
 
 
@@ -72,7 +76,7 @@ def check_arguments(args, connector):
     ):
         raise InstallError("port_invalid")
     if args.local:
-        if args.agent or args.ssh_port or args.origin != "AUTO" or args.tailscale_container:
+        if args.ssh_port or args.origin != "AUTO" or args.tailscale_container:
             raise InstallError("local_mode_conflicts_with_nas_options")
         return
     if args.ssh_port is not None and not 1 <= args.ssh_port <= 65535:
@@ -217,6 +221,8 @@ def remote_script(args, remote_command, script, *, private=False):
     if result.returncode:
         if not private and result.returncode == 42:
             raise ReleaseDownloadError("nas_release_download_failed")
+        if not private and result.returncode == 255:
+            raise InstallError("nas_ssh_unavailable")
         if private:
             code = result.stderr.decode("utf-8", "replace").strip().splitlines()
             code = code[-1] if code else "nas_pairing_failed"
@@ -227,7 +233,7 @@ def remote_script(args, remote_command, script, *, private=False):
     return result.stdout
 
 
-def install_nas(args, connector, staging=""):
+def run_nas(args, staging="", *, preflight=False):
     remote = shlex.join(
         [
             "bash",
@@ -241,9 +247,29 @@ def install_nas(args, connector, staging=""):
             str(args.serve_port),
             args.tailscale_container,
             staging,
+            *(["--preflight"] if preflight else []),
         ]
     )
-    output = remote_script(args, remote, "install_nas.sh").decode("utf-8", "strict")
+    return remote_script(args, remote, "install_nas.sh").decode("utf-8", "strict")
+
+
+def preflight_nas(args, connector):
+    output = run_nas(args, preflight=True)
+    lines = [
+        line.removeprefix(PREFLIGHT_PREFIX)
+        for line in output.splitlines()
+        if line.startswith(PREFLIGHT_PREFIX)
+    ]
+    if len(lines) != 1:
+        raise InstallError("nas_preflight_result_missing")
+    origin = connector.valid_origin(lines[0])
+    if not origin.startswith("https://") or (args.origin != "AUTO" and origin != args.origin):
+        raise InstallError("nas_preflight_result_invalid")
+    return origin
+
+
+def install_nas(args, connector, staging=""):
+    output = run_nas(args, staging)
     lines = [line for line in output.splitlines() if line.startswith(READY_PREFIX)]
     if len(lines) != 1:
         raise InstallError("nas_install_result_missing")
@@ -350,6 +376,19 @@ def deploy(args, connector):
 
 
 def issue_pairing(args, directory, access, project, device, connector, origin):
+    if args.local:
+        installer = load_local_installer()
+        try:
+            payload = installer.local_first_device(
+                args,
+                home=args.home or Path.home(),
+                script=(ROOT / "scripts/install_first_device.py").read_bytes(),
+                project=project,
+                device=device,
+            )
+        except installer.LocalInstallError as error:
+            raise InstallError(str(error)) from None
+        return validate_pairing(payload, connector, origin)
     command = ["env", "-u", "DOCKER_CONTEXT", "-u", "DOCKER_HOST", "-u", "COMPOSE_PROFILES"]
     command.extend(["sudo", "-n", "docker"] if access == "sudo" else ["docker"])
     command.extend(
@@ -461,7 +500,7 @@ def install_client(args, connector, home, workspace, origin, directory, access):
 
 def show_client_result(result, agent):
     if result["status"] != "configured":
-        print("NAS 已就绪。电脑端连接还需完成网络检查。", file=sys.stderr)
+        print("Hub 已就绪。电脑端连接还需完成网络检查。", file=sys.stderr)
         return 3
     automation = result.get("automation", {})
     if agent == "generic":
@@ -471,10 +510,17 @@ def show_client_result(result, agent):
         print("MCP 和 Skill 已配置。当前宿主的逐轮自动共享尚未启用。")
         return 3
     if automation.get("host_review_required"):
-        print("MCP、Skill 和项目钩子已安装。请在 Codex 的 Review hooks 信任本项目两条钩子。")
-        print("确认后在同一项目正常聊天即可自动共享和接续。")
+        print("等待宿主信任。请在 Codex 的 Review hooks 信任本项目两条钩子。")
+        print("完成后在同项目聊一轮测试内容，再看另一对话下一轮能否用上。")
         return 3
-    print("MCP、Skill 和项目钩子已安装。请在这个目录打开 Claude Code，正常聊天即可。")
+    if agent == "opencode":
+        print("MCP、Skill 和项目插件已安装。请在这个目录重启 OpenCode。")
+    else:
+        host_name = (
+            "T3 Code / Antigravity" if agent in {"antigravity", "t3-code"} else "Claude Code"
+        )
+        print(f"MCP、Skill 和项目钩子已安装。请在这个目录打开 {host_name}。")
+    print("在同项目聊一轮测试内容，再看另一对话下一轮能否用上。")
     return 0
 
 
@@ -490,10 +536,12 @@ def main(argv=None):
     parser.add_argument("--ssh-port", type=int, help="SSH 端口，默认沿用本机 SSH 配置")
     installation = parser.add_mutually_exclusive_group()
     installation.add_argument(
-        "--agent", choices=("claude", "codex", "opencode", "hermes", "generic")
+        "--agent",
+        choices=("claude", "codex", "opencode", "hermes", "antigravity", "t3-code", "generic"),
     )
     installation.add_argument("--nas-only", action="store_true", help="只部署 NAS，随后从后台配对")
     parser.add_argument("--open-admin", action="store_true", help="打开已安装 Hub 的管理员入口")
+    parser.add_argument("--preflight", action="store_true", help="仅检查部署环境，不部署或配对")
     parser.add_argument("--workspace", type=Path, help="共享的项目目录，默认当前目录")
     parser.add_argument("--project", help="共享项目名，默认为当前目录名")
     parser.add_argument("--device", help="设备名称，默认为电脑名称")
@@ -510,8 +558,8 @@ def main(argv=None):
     parser.add_argument("--network", choices=("auto", "direct", "environment"), default="auto")
     parser.add_argument("--home", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    if args.nas_only and args.open_admin:
-        parser.error("--nas-only 和 --open-admin 请分别执行。")
+    if args.open_admin and (args.nas_only or args.preflight or args.agent):
+        parser.error("--open-admin 请单独执行。")
     os.umask(0o077)
     connector = load_connector()
     try:
@@ -519,41 +567,48 @@ def main(argv=None):
         if args.open_admin:
             open_admin_entry(args, connector)
             return 0
+        if args.preflight:
+            if args.local:
+                installer = load_local_installer()
+                try:
+                    installer.Docker()
+                except installer.LocalInstallError as error:
+                    raise InstallError(str(error)) from None
+                print("本机 Docker 引擎和 Compose 已就绪。")
+            else:
+                origin = preflight_nas(args, connector)
+                print("NAS 环境已就绪。计划使用的 HTTPS 入口：" + origin)
+            return 0
+        if not (args.agent or args.local or args.nas_only):
+            parser.error("请使用 --nas-only，或通过 --agent 指定要接入的客户端。")
+        home = (args.home or Path.home()).resolve(strict=True)
+        if args.agent:
+            connector.paths_for(
+                args.agent, home, connector.agent_environment(home if args.home else None)
+            )
+            workspace = args.workspace or Path.cwd()
+            if args.workspace is None and workspace == home:
+                workspace = connector.ensure_dir(home / "Cloud Memory Hub", private=True)
+            workspace = connector.automation_workspace(workspace, home)
         if args.local:
             installer = load_local_installer()
-            home = (args.home or Path.home()).resolve(strict=True)
             try:
                 origin = installer.deploy_local(args, home=home, fetcher=load_release_fetcher())
             except installer.LocalInstallError as error:
                 raise InstallError(str(error)) from None
             print("本机 Docker 已就绪。管理页面：" + origin + "/hub", flush=True)
-            print_install_directory(installer.directory_for(home, args.compose_project))
-            if args.home is None:
-                offer_admin_setup(args, connector, origin)
-            return 0
-        if args.nas_only:
+            directory = str(installer.directory_for(home, args.compose_project))
+            access = "local"
+        else:
             print("正在通过 SSH 安装 NAS 服务…", flush=True)
-            origin, directory, _ = deploy(args, connector)
+            origin, directory, access = deploy(args, connector)
             print("NAS 已就绪。管理页面：" + origin + "/hub", flush=True)
-            print_install_directory(directory)
+        print_install_directory(directory)
+        if args.agent is None:
             if args.home is None:
                 offer_admin_setup(args, connector, origin)
             print("登录后可从「连接 Agent」为设备生成配对链接。")
             return 0
-        if args.agent is None:
-            parser.error("请使用 --nas-only，或通过 --agent 指定要接入的客户端。")
-        home = (args.home or Path.home()).resolve(strict=True)
-        connector.paths_for(
-            args.agent, home, connector.agent_environment(home if args.home else None)
-        )
-        workspace = args.workspace or Path.cwd()
-        if args.workspace is None and workspace == home:
-            workspace = connector.ensure_dir(home / "Cloud Memory Hub", private=True)
-        workspace = connector.automation_workspace(workspace, home)
-        print("正在通过 SSH 安装 NAS 服务…", flush=True)
-        origin, directory, access = deploy(args, connector)
-        print("管理页面：" + origin + "/hub", flush=True)
-        print_install_directory(directory)
         print("正在创建项目并连接这台电脑…", flush=True)
         result = install_client(args, connector, home, workspace, origin, directory, access)
         print("共享项目目录：" + str(workspace), flush=True)
@@ -571,7 +626,7 @@ def main(argv=None):
             )
             return 1
         if str(error) == "local_mode_conflicts_with_nas_options":
-            print("本机 Docker 模式只需 --local；请从后台连接 Agent。", file=sys.stderr)
+            print("本机 Docker 模式请使用 --local，HTTPS 和 SSH 参数只用于 NAS。", file=sys.stderr)
             return 1
         guidance = LOCAL_INSTALL_HELP.get(str(error), "处理提示后可重跑同一命令。")
         print(f"安装尚未完成（{error}）。{guidance}", file=sys.stderr)

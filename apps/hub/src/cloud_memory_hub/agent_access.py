@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from cloud_memory_hub.automatic_contract import REPOSITORY_FIELD
 from cloud_memory_hub.events import EventEnvelope, EventError, canonical_uuid, prepare_event
 from cloud_memory_hub.local_outbox import LocalOutbox, OutboxError
 from cloud_memory_hub.privacy import CredentialFilter, PrivacyError, parse_json
@@ -68,6 +69,17 @@ def _handoff(value: object) -> _Handoff:
         raise AgentAccessError("handoff_invalid") from None
 
 
+def decode_handoff(event: EventEnvelope) -> _Handoff:
+    if (
+        event.kind != "operation"
+        or set(event.content) != {"text", "metadata"}
+        or event.content["metadata"] != HANDOFF_METADATA
+        or type(event.content["metadata"]["agent_access_version"]) is not int
+    ):
+        raise AgentAccessError("handoff_original_invalid")
+    return _handoff(parse_json(event.content["text"]))
+
+
 def _identity(value: str | None) -> str:
     try:
         return str(uuid4()) if value is None else canonical_uuid(value)
@@ -77,6 +89,9 @@ def _identity(value: str | None) -> str:
 
 class AgentOperations:
     """Shared validation, reads and handoff format; subclasses choose durable delivery."""
+
+    automatic = False
+    repository_key = None
 
     async def _save(self, content, *, request_id, session_id):
         raise NotImplementedError
@@ -130,6 +145,11 @@ class AgentOperations:
     def prepare_event(self, content: dict, *, request_id, session_id, kind="operation"):
         event_id = _identity(request_id)
         conversation_id = event_id if session_id is None else _identity(session_id)
+        if kind == "conversation_turn" and self.automatic:
+            content = {
+                **content,
+                "metadata": {**content["metadata"], REPOSITORY_FIELD: self.repository_key},
+            }
         try:
             # A retry has no fresh timestamp or identity that could change its digest.
             event = prepare_event(
@@ -159,13 +179,17 @@ class AgentOperations:
 
     async def _read(self, operation: str, request: dict):
         """Live read used by automatic recall; the hook renders reply models."""
+        return await self._read_in_scope(self.scope_id, operation, request)
+
+    async def _read_in_scope(self, scope_id, operation, request):
         try:
             return await read_remote(
                 self.connection,
                 operation,
-                {**request, "scope_id": self.scope_id},
+                {**request, "scope_id": scope_id},
                 privacy=self.privacy,
                 transport=self.transport,
+                repository_key=self.repository_key if scope_id != "global" else None,
             )
         except TransportError as error:
             raise AgentAccessError(error.code, retryable=error.retryable) from None
@@ -255,15 +279,11 @@ class AgentOperations:
             if (
                 event.instance_id != self.connection.instance_id
                 or event.scope_id != self.scope_id
-                or event.kind != "operation"
-                or set(event.content) != {"text", "metadata"}
-                or event.content["metadata"] != HANDOFF_METADATA
-                or type(event.content["metadata"]["agent_access_version"]) is not int
                 or item.agent_id != "cmh:" + event.source_id
                 or item.session_id != event.conversation_id
             ):
                 raise ValueError("invalid_handoff_original")
-            document = _handoff(parse_json(event.content["text"]))
+            document = decode_handoff(event)
         except (ValueError, TypeError, PrivacyError, AgentAccessError):
             raise AgentAccessError("handoff_original_invalid") from None
         result = {
@@ -291,6 +311,8 @@ class AgentAccess(AgentOperations):
         source_id: str,
         transport=None,
         cache=None,
+        automatic=False,
+        repository_key=None,
     ):
         try:
             canonical_uuid(source_id)
@@ -319,6 +341,8 @@ class AgentAccess(AgentOperations):
         self.source_id = source_id
         self.transport = transport
         self.cache = cache
+        self.automatic = automatic
+        self.repository_key = repository_key
 
     async def capture_message(
         self, role: str, text: str, *, request_id, session_id, adapter_id="claude-code"
@@ -327,7 +351,17 @@ class AgentAccess(AgentOperations):
         try:
             if (
                 role not in {"user", "assistant"}
-                or adapter_id not in {"claude-code", "codex", "deepseek-harness"}
+                or adapter_id
+                not in {
+                    "claude-code",
+                    "codex",
+                    "deepseek-harness",
+                    "antigravity",
+                    "t3-code",
+                    "opencode",
+                    "hermes",
+                    "workbuddy",
+                }
                 or not isinstance(text, str)
                 or not text.strip()
                 or len(text.encode()) > MAX_CAPTURE_BYTES
@@ -378,7 +412,9 @@ class AgentAccess(AgentOperations):
 
     async def _deliver(self):
         try:
-            await send_pending(self.connection, self.outbox, transport=self.transport)
+            await send_pending(
+                self.connection, self.outbox, transport=self.transport, report_automatic_status=True
+            )
         except TransportError as error:
             return error
         return None

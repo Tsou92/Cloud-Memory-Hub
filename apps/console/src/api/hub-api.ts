@@ -1,4 +1,6 @@
 /** Administrator console transport. Never falls back to Core's local namespace. */
+import { isHandoffDocument, type HandoffDocument } from "./history-display";
+
 export interface HubProject {
   scope_id: string;
   display_name: string;
@@ -29,6 +31,8 @@ export interface HubSource {
   device_status: string;
   /** Unix seconds of the last accepted upload; absent when it cannot be proven. */
   last_accepted_at?: number | null;
+  /** True when Hub has a visible conversation receipt for this source. */
+  conversation_received?: boolean;
 }
 
 export interface HubSummary {
@@ -38,6 +42,12 @@ export interface HubSummary {
   next_offset: number | null;
   visible_memory_total: number | null;
   visible_history_total: number | null;
+}
+
+export interface LatestHandoff {
+  record_id: string;
+  accepted_at: number | null;
+  document: HandoffDocument;
 }
 
 export interface HubDashboardData {
@@ -50,6 +60,10 @@ export interface HubDashboardData {
     agent_connections: number;
     shared_records: number;
     handoffs: number;
+  };
+  computers?: {
+    authorized: number;
+    unassigned_connections: number;
   };
   record_types: {
     kind: "conversation" | "remember" | "handoff" | "other";
@@ -97,6 +111,7 @@ const errors: Record<string, string> = {
   administrator_required: "登录已失效，请重新登录管理网页。",
   authentication_required: "登录已失效，请重新登录管理网页。",
   console_scope_not_found: "这个项目已不存在，请刷新项目列表后重新选择。",
+  console_handoff_busy: "任务交接暂时无法读取，请稍后刷新。",
   record_not_found: "这条内容已不可读取，请刷新当前项目。",
   read_busy: "记忆服务正在处理其他请求，请稍后重试。",
   read_unavailable: "记忆服务暂时不可用，请稍后重试。",
@@ -251,8 +266,38 @@ export async function getHubSummary(
       !Number.isSafeInteger(row.last_accepted_at)
     )
       invalid();
+    if (
+      row.conversation_received !== undefined &&
+      typeof row.conversation_received !== "boolean"
+    )
+      invalid();
   }
   return value as unknown as HubSummary;
+}
+
+export async function getLatestHandoff(
+  instance: string,
+  scope: string,
+  signal?: AbortSignal,
+): Promise<LatestHandoff | null> {
+  const value = object(
+    await request("latest-handoff", { scope_id: scope }, signal),
+  );
+  if (
+    value.schema_version !== 1 ||
+    value.instance_id !== instance ||
+    value.scope_id !== scope ||
+    value.content_trust !== "untrusted_history"
+  ) invalid();
+  if (value.handoff === null) return null;
+  const { record_id, accepted_at, document } = object(value.handoff);
+  if (
+    typeof record_id !== "string" ||
+    !/^cmhe:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(record_id) ||
+    !cursor(accepted_at) ||
+    !isHandoffDocument(document)
+  ) invalid();
+  return { record_id, accepted_at, document };
 }
 
 export async function getHubDashboard(
@@ -286,6 +331,11 @@ export async function getHubDashboard(
     !count(value.missing_timestamps)
   )
     invalid();
+  if (value.computers !== undefined) {
+    const computers = object(value.computers);
+    if (!count(computers.authorized) || !count(computers.unassigned_connections))
+      invalid();
+  }
   for (const entry of value.record_types) {
     const row = object(entry);
     if (

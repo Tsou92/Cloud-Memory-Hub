@@ -3,14 +3,21 @@
 import asyncio
 import json
 import os
+import runpy
 import shlex
+import sqlite3
+import stat
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
 import pytest
 import test_transport
+from cloud_memory_hub import client_setup
 from cloud_memory_hub.agent_config import AgentSettings
 from cloud_memory_hub.client_setup import (
     ClientSetupError,
@@ -25,6 +32,45 @@ from test_read_transport import json_response
 from test_transport import bind_live, connection_data, queue_for
 
 live_hub = test_transport.live_hub
+
+
+@pytest.mark.parametrize("entrypoint", ["setup_cli", "agent_cli", "connector"])
+def test_client_entrypoint_starts_without_posix_only_modules(entrypoint, tmp_path):
+    script = """\
+import sys
+from importlib import import_module
+
+sys.modules['fcntl'] = None
+sys.modules['pwd'] = None
+entrypoint = sys.argv[1]
+sys.argv = [entrypoint, '--help']
+raise SystemExit(import_module('cloud_memory_hub.' + entrypoint).main())
+"""
+    completed = subprocess.run(
+        [sys.executable, "-I", "-X", "utf8", "-c", script, entrypoint],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        cwd=tmp_path,
+        timeout=15,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "--help" in completed.stdout
+
+
+def test_automation_help_is_utf8_with_a_legacy_pipe(tmp_path):
+    completed = subprocess.run(
+        [sys.executable, "-m", "cloud_memory_hub.setup_cli", "automation", "--help"],
+        env={**os.environ, "PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252"},
+        cwd=tmp_path,
+        capture_output=True,
+        timeout=15,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr.decode("utf-8", errors="replace")
+    assert "复用已有配对" in completed.stdout.decode("utf-8")
 
 
 def pairing(tmp_path, **overrides):
@@ -96,6 +142,66 @@ def test_import_checks_remote_and_tightens_download_and_configs(tmp_path):
     assert raw["credential"] not in config.read_text()
     assert str(config.parent) not in path.read_text()
     assert not list(config.parent.parent.glob(".pairing-*"))
+
+
+def test_import_flushes_the_new_queue_and_closes_its_connections(tmp_path, monkeypatch):
+    open_database, flush = sqlite3.connect, os.fsync
+    connections = []
+
+    def track_database(*args, **kwargs):
+        connection = open_database(*args, **kwargs)
+        connections.append(connection)
+        return connection
+
+    def flush_writable_file(descriptor):
+        if stat.S_ISREG(os.fstat(descriptor).st_mode):
+            os.write(descriptor, b"")
+        flush(descriptor)
+
+    monkeypatch.setattr(sqlite3, "connect", track_database)
+    monkeypatch.setattr(os, "fsync", flush_writable_file)
+    _, _, config = install(tmp_path)
+    assert config.is_file()
+    assert connections
+    for connection in connections:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            connection.execute("SELECT 1")
+
+
+def test_windows_codex_reuses_the_host_shell_and_updates_owned_hooks(monkeypatch):
+    monkeypatch.setattr(client_setup, "os", SimpleNamespace(name="nt"))
+    argv = [
+        r"C:\个人资料\O'Neil\cloud-memory-agent.exe",
+        "--config-file",
+        r"C:\个人资料\agent.json",
+        "codex-hook",
+        "--device",
+    ]
+    fallback = client_setup._hook_invocation(argv)
+    fresh = json.loads(client_setup._replace_device_hook(None, "codex", argv, None))["hooks"]
+    for event in ("UserPromptSubmit", "Stop"):
+        handler = fresh[event][0]["hooks"][0]
+        assert handler["command"] == fallback
+        assert handler["timeout"] == 55
+        assert r"& 'C:\个人资料\O''Neil\cloud-memory-agent.exe'" in handler["commandWindows"]
+        assert "ReadToEnd" not in handler["commandWindows"]
+
+    other = {"type": "command", "command": "echo independent", "timeout": 9}
+    old = {"type": "command", "command": fallback, "timeout": 12}
+    custom = {**old, "commandWindows": "echo custom", "timeout": 17}
+    original = json.dumps(
+        {"hooks": {"UserPromptSubmit": [{"hooks": [old, other]}], "Stop": [{"hooks": [custom]}]}}
+    ).encode()
+    assert client_setup._replace_device_hook(original, "codex", argv, None) == original
+
+    upgraded = client_setup._replace_device_hook(original, "codex", argv, argv)
+    handlers = json.loads(upgraded)["hooks"]
+    assert handlers["UserPromptSubmit"][0]["hooks"] == [
+        fresh["UserPromptSubmit"][0]["hooks"][0],
+        other,
+    ]
+    assert handlers["Stop"][0]["hooks"] == [custom]
+    assert client_setup._replace_device_hook(upgraded, "codex", argv, argv) == upgraded
 
 
 def test_repeat_import_keeps_pending_event_and_original_binding(tmp_path):
@@ -229,6 +335,233 @@ def test_dsh_automation_records_an_exact_workspace_binding(tmp_path, monkeypatch
     assert not (workspace / ".claude").exists() and not (workspace / ".codex").exists()
 
 
+def test_opencode_installs_an_exact_project_plugin_and_preserves_other_files(tmp_path, monkeypatch):
+    import cloud_memory_hub.client_setup as setup
+
+    _, raw, config = install(tmp_path)
+    workspace = tmp_path / "OpenCode project"
+    target = workspace / ".opencode/plugins/cloud-memory-hub.js"
+    target.parent.mkdir(parents=True)
+    other_plugin = target.with_name("editor.js")
+    other_plugin.write_text("export default { id: 'synthetic-editor' };\n")
+    executable = tmp_path / "cloud-memory-agent"
+    executable.write_text("#!/bin/sh\nexit 0\n")
+    executable.chmod(0o700)
+    monkeypatch.setattr(setup.sys, "platform", "linux")
+    kwargs = {
+        "agent": "opencode",
+        "workspace": workspace,
+        "home": tmp_path,
+        "executable": executable,
+    }
+    original = "export default { id: 'synthetic-conflict' };\n"
+    target.write_text(original)
+    with pytest.raises(ClientSetupError, match="automation_configuration_conflict"):
+        install_automation(config, **kwargs)
+    assert target.read_text() == original
+
+    target.unlink()
+    assert install_automation(config, **kwargs)["status"] == "configured"
+    plugin = target.read_text()
+    assert raw["credential"] not in plugin
+    assert str(workspace) in plugin and '"opencode-hook"' in plugin
+    assert install_automation(config, **kwargs)["status"] == "configured"
+    assert target.read_text() == plugin
+    assert "synthetic-editor" in other_plugin.read_text()
+
+
+def test_hermes_installs_opt_in_hooks_and_forwards_only_bound_cli_turns(tmp_path, monkeypatch):
+    import cloud_memory_hub.client_setup as setup
+
+    _, raw, config = install(tmp_path)
+    workspace = tmp_path / "Hermes project"
+    workspace.mkdir()
+    profile = tmp_path / "hermes-profile"
+    profile.mkdir()
+    preferences = profile / "config.yaml"
+    preferences.write_text("memory:\n  provider: synthetic\n")
+    executable = tmp_path / "cloud-memory-agent"
+    executable.write_text("#!/bin/sh\nexit 0\n")
+    executable.chmod(0o700)
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    monkeypatch.setattr(setup.sys, "platform", "linux")
+    kwargs = {"agent": "hermes", "workspace": workspace, "home": tmp_path, "executable": executable}
+    plugin = profile / "plugins/cloud-memory-hub"
+    assert (
+        install_automation(config, **kwargs)["enable_command"]
+        == "hermes plugins enable cloud-memory-hub"
+    )
+    bindings = plugin / "bindings.json"
+    saved = bindings.read_bytes()
+    assert not bindings.stat().st_mode & 0o077
+    assert raw["credential"].encode() not in saved
+    assert install_automation(config, **kwargs)["status"] == "configured"
+    assert bindings.read_bytes() == saved
+    assert preferences.read_text() == "memory:\n  provider: synthetic\n"
+
+    callbacks = {}
+    active = {
+        "surface": "cli",
+        "cwd": str(workspace),
+        "delegated_child": False,
+        "fork_origin": "",
+        "turn_origin": None,
+    }
+    context = SimpleNamespace(
+        register_hook=callbacks.__setitem__,
+        session_surface=lambda: active["surface"],
+        session_cwd=lambda: active["cwd"],
+        in_delegated_child=lambda *, include_subprocesses: active["delegated_child"],
+        fork_origin=lambda: active["fork_origin"],
+        turn_origin=lambda: active["turn_origin"],
+    )
+    captured = []
+    monkeypatch.setenv("PYTHONPATH", str(profile / "host-site-packages"))
+    monkeypatch.setenv("PYTHONHOME", str(profile / "host-python"))
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.test")
+
+    def runner(argv, *, input, cwd, **_options):
+        assert argv == json.loads(saved)["bindings"][0]["command"]
+        assert cwd == workspace
+        environment = _options.get("env", os.environ)
+        assert environment.get("PYTHONPATH") is None
+        assert environment.get("PYTHONHOME") is None
+        assert environment["HTTPS_PROXY"] == "http://proxy.example.test"
+        captured.append(json.loads(input))
+        return SimpleNamespace(
+            returncode=0,
+            stdout=b'{"hookSpecificOutput":{"additionalContext":"Synthetic context"}}',
+        )
+
+    monkeypatch.setattr(subprocess, "run", runner)
+    runpy.run_path(plugin / "__init__.py")["register"](context)
+    event = {
+        "session_id": "synthetic-hermes-session",
+        "turn_id": "synthetic-hermes-turn",
+        "user_message": "Current visible question",
+        "assistant_response": "Final visible answer",
+        "conversation_history": ["Prior unrelated text"],
+    }
+    assert callbacks["pre_llm_call"](**event) == {"context": "Synthetic context"}
+    callbacks["post_llm_call"](**event)
+    assert [row["hook_event_name"] for row in captured] == ["UserPromptSubmit", "Stop"]
+    assert captured[0]["prompt"] == event["user_message"]
+    assert captured[1]["last_assistant_message"] == event["assistant_response"]
+    assert "Prior unrelated text" not in json.dumps(captured)
+    # A child or detached fork can report exactly the same CLI surface and cwd.
+    for key, blocked in (
+        ("delegated_child", True),
+        ("fork_origin", "background_review"),
+        ("turn_origin", "delegation_result"),
+    ):
+        previous = active[key]
+        active[key] = blocked
+        assert callbacks["pre_llm_call"](**event) is None
+        assert callbacks["post_llm_call"](**event) is None
+        active[key] = previous
+    active["surface"] = "telegram"
+    assert callbacks["pre_llm_call"](**event) is None
+    active.update(surface="cli", cwd=str(tmp_path))
+    assert callbacks["post_llm_call"](**event) is None
+    assert len(captured) == 2
+
+
+def test_hermes_retries_preserve_other_projects_in_the_same_profile(tmp_path, monkeypatch):
+    import cloud_memory_hub.client_setup as setup
+
+    profile = tmp_path / "hermes-profile"
+    plugin = profile / "plugins/cloud-memory-hub"
+    executable = tmp_path / "cloud-memory-agent"
+    executable.write_text("#!/bin/sh\nexit 0\n")
+    executable.chmod(0o700)
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    monkeypatch.setattr(setup.sys, "platform", "linux")
+
+    projects = [tmp_path / name for name in ("first", "second")]
+    configurations = []
+    for project in projects:
+        project.mkdir()
+        _, _, config = install(project)
+        configurations.append(config)
+
+    def configure(config, project):
+        return install_automation(
+            config, agent="hermes", workspace=project, home=tmp_path, executable=executable
+        )
+
+    assert configure(configurations[0], projects[0])["status"] == "configured"
+    assert configure(configurations[1], projects[1])["status"] == "configured"
+    registry = plugin / "bindings.json"
+    original = registry.read_bytes()
+    assert {row["workspace"]: row["command"][2] for row in json.loads(original)["bindings"]} == {
+        str(project): str(config) for config, project in zip(configurations, projects, strict=True)
+    }
+
+    assert configure(configurations[0], projects[0])["status"] == "configured"
+    with pytest.raises(ClientSetupError, match="automation_configuration_conflict"):
+        configure(configurations[0], projects[1])
+    assert registry.read_bytes() == original
+
+    with setup.exclusive_lock(plugin):
+        with pytest.raises(ClientSetupError, match="installation_busy"):
+            configure(configurations[1], projects[1])
+    assert registry.read_bytes() == original
+
+
+@pytest.mark.parametrize("agent_name", ["antigravity", "t3-code"])
+def test_antigravity_automation_merges_hooks_json_preserving_other_hooks(
+    tmp_path, monkeypatch, agent_name
+):
+    import cloud_memory_hub.client_setup as setup
+
+    _, raw, config = install(tmp_path)
+    workspace = tmp_path / "t3 project"
+    target = workspace / ".agents/hooks.json"
+    target.parent.mkdir(parents=True)
+    foreign = {
+        "lint-checker": {"PostToolUse": [{"matcher": "run_command", "hooks": [{"command": "ls"}]}]}
+    }
+    target.write_text(json.dumps(foreign))
+    executable = tmp_path / "cloud-memory-agent"
+    executable.write_text("#!/bin/sh\nexit 0\n")
+    executable.chmod(0o700)
+    monkeypatch.setattr(setup.sys, "platform", "linux")
+    kwargs = {
+        "agent": agent_name,
+        "workspace": workspace,
+        "home": tmp_path,
+        "executable": executable,
+    }
+    assert install_automation(config, **kwargs) == {
+        "status": "configured",
+        "background_delivery": "unavailable",
+    }
+    first = target.read_text()
+    assert raw["credential"] not in first
+    document = json.loads(first)
+    assert document["lint-checker"] == foreign["lint-checker"]
+    cmh_hook = document["cloud-memory-hub"]
+    for event in ("PreInvocation", "Stop"):
+        assert len(cmh_hook[event]) == 1
+        assert cmh_hook[event][0]["type"] == "command"
+        assert shlex.split(cmh_hook[event][0]["command"]) == [
+            str(executable),
+            "--config-file",
+            str(config),
+            "antigravity-hook",
+            "--workspace",
+            str(workspace),
+        ]
+    assert install_automation(config, **kwargs)["status"] == "configured"
+    assert target.read_text() == first
+
+    other = tmp_path / "other t3 project"
+    other.mkdir()
+    with pytest.raises(ClientSetupError, match="automation_configuration_conflict"):
+        install_automation(config, **{**kwargs, "workspace": other})
+    assert not (other / ".agents/hooks.json").exists()
+
+
 @pytest.mark.parametrize(
     "status,code,retryable",
     [
@@ -341,7 +674,7 @@ def test_probe_rejects_mismatched_authority_before_install(tmp_path, change):
     assert not (tmp_path / "clients").exists()
 
 
-@pytest.mark.parametrize("format_name", ["json", "codex"])
+@pytest.mark.parametrize("format_name", ["json", "codex", "antigravity"])
 def test_cli_mcp_configuration_contains_paths_without_credentials(
     tmp_path, monkeypatch, capsys, format_name
 ):

@@ -10,7 +10,7 @@ from one_memory.hy_memory_bridge import HySdkMemoryRecord
 from test_chat_graph import produce
 from test_governance_execution import EXECUTE, preview
 from test_original_archive import config_for
-from test_output_lineage import fixture
+from test_output_lineage import accepted, fixture
 from test_remote_ingest import provision
 from test_remote_read import grant_reads
 
@@ -26,6 +26,45 @@ async def read(web, admin, scope, operation="memory-list", **fields):
 def ids(response):
     assert response.status_code == 200, response.text
     return {item["record_id"] for item in response.json()["items"]}
+
+
+def test_summary_proves_conversation_receipt_only_for_its_visible_source(tmp_path, monkeypatch):
+    config = config_for(tmp_path)
+
+    async def scenario():
+        async with fixture(config) as (app, web):
+            admin, device, _, event = await provision(web, config)
+            scope = event["scope_id"]
+            other = await web.post(
+                "/hub/v1/sources",
+                headers=admin,
+                json={
+                    "device_id": event["device_id"],
+                    "scope_id": scope,
+                    "adapter_id": "claude-code.cli",
+                    "display_name": "Second synthetic source",
+                },
+            )
+            assert other.status_code == 201
+            other_source = other.json()["source_id"]
+
+            async def evidence():
+                response = await web.post(SUMMARY, headers=admin, json={"scope_id": scope})
+                assert response.status_code == 200
+                return {
+                    row["source_id"]: row["conversation_received"]
+                    for row in response.json()["sources"]
+                }
+
+            assert await evidence() == {event["source_id"]: False, other_source: False}
+            job = await accepted(web, device, event)
+            assert await evidence() == {event["source_id"]: True, other_source: False}
+            monkeypatch.setattr(
+                app.core.state.cmh_console.reads, "suppressed", lambda scope: {"cmhe:" + job}
+            )
+            assert await evidence() == {event["source_id"]: False, other_source: False}
+
+    asyncio.run(scenario())
 
 
 def test_real_two_project_reads_match_device_content_and_show_registered_sources(
@@ -50,7 +89,11 @@ def test_real_two_project_reads_match_device_content_and_show_registered_sources
                 assert value["instance_id"] == first[4]["instance_id"]
                 assert value["global_scope"]["scope_id"] == "global"
                 assert value["build_revision"] is None
-                assert value["features"] == ["scoped_console_reads", "scoped_console_ask"]
+                assert value["features"] == [
+                    "scoped_console_reads",
+                    "scoped_console_ask",
+                    "latest_project_handoff",
+                ]
                 assert value["next_offset"] == (1 if offset == 0 else None)
                 pages.extend(value["projects"])
             assert {item["scope_id"] for item in pages} == scopes

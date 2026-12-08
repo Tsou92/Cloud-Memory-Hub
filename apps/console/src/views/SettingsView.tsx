@@ -1,9 +1,10 @@
-import { Coins, Cpu, HardDrive, ShieldCheck } from "lucide-react";
+import { Coins, Cpu, Download, HardDrive, ShieldCheck } from "lucide-react";
 import type { SettingsTab } from "../router";
 import { BackupsSettingsTab } from "./settings/BackupsSettingsTab";
 import { ModelSettingsTab } from "./settings/ModelSettingsTab";
 import { SecuritySettingsTab } from "./settings/SecuritySettingsTab";
 import { UsageSettingsTab } from "./settings/UsageSettingsTab";
+import { UpdatesSettingsTab, type useUpdateStatus } from "./settings/UpdatesSettingsTab";
 
 const TABS: {
   id: SettingsTab;
@@ -14,14 +15,17 @@ const TABS: {
   { id: "usage", label: "用量与费用估算", Icon: Coins },
   { id: "backups", label: "备份与恢复", Icon: HardDrive },
   { id: "security", label: "账户与安全", Icon: ShieldCheck },
+  { id: "updates", label: "版本更新", Icon: Download },
 ];
 
 export function SettingsView({
   tab,
   onSelectTab,
+  updates,
 }: {
   tab: SettingsTab;
   onSelectTab(next: SettingsTab): void;
+  updates: ReturnType<typeof useUpdateStatus>;
 }) {
   return (
     <div className="cmh-page">
@@ -55,6 +59,7 @@ export function SettingsView({
         {tab === "usage" ? <UsageSettingsTab /> : null}
         {tab === "backups" ? <BackupsSettingsTab /> : null}
         {tab === "security" ? <SecuritySettingsTab /> : null}
+        {tab === "updates" ? <UpdatesSettingsTab updates={updates} /> : null}
       </div>
     </div>
   );

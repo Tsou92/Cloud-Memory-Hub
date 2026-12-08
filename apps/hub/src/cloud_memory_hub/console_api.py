@@ -88,6 +88,10 @@ def console_routes(console):
         body = await read_body(request, ScopeRequest)
         return await console.dashboard(body, session_credential=cookie)
 
+    async def latest_handoff(request, cookie):
+        body = await read_body(request, ScopeRequest)
+        return await console.latest_handoff(body, session_credential=cookie)
+
     def reading(operation, model):
         async def read(request, cookie):
             body = await read_body(request, model)
@@ -99,6 +103,7 @@ def console_routes(console):
         Route("/hub/v1/console/bootstrap", endpoint(bootstrap), methods=["GET"]),
         Route("/hub/v1/console/summary", endpoint(summary), methods=["POST"]),
         Route("/hub/v1/console/dashboard", endpoint(dashboard), methods=["POST"]),
+        Route("/hub/v1/console/latest-handoff", endpoint(latest_handoff), methods=["POST"]),
         *[
             Route(
                 "/hub/v1/console/read/" + operation,

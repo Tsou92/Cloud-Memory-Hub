@@ -1,12 +1,17 @@
-# Cloud Memory Hub Mac 客户端安装包
+# Cloud Memory Hub 客户端安装包
 
 关联 FR-01、FR-02、FR-03、FR-06、FR-07、FR-12、ENG-01，设计见 ADR-0060。
 
 本包提供 `cloud-memory-setup`、`cloud-memory-agent`、`cloud-memory-mcp` 和
-`cloud-memory-connector`。它连接您已经部署的 Hub，不启动本地 Core，不安装 Node，
-不会修改 Claude、Codex 或其他 Agent 的配置，也不会自动启动后台服务。
+`cloud-memory-connector`。独立运行安装器会安装这些命令和公共 Skill 模板。通过控制台接入时，由连接组件配置所选 Agent，记忆服务仍由已部署的 Hub 提供。
 
-## 安装
+## Windows x64 设备接入
+
+在 Hub 的「设备与接入」选择「连接电脑」，在目标 Windows 电脑上运行页面生成的 PowerShell 命令。连接组件根据发行清单和 SHA-256 校验此包，准备当前用户的 Python 3.12，将命令安装到当前用户目录。安装完成后按 Agent 的提示加载插件或审查钩子。
+
+包内 Python 命令位于安装目录的 `venv/Scripts`。自动接入使用页面生成的 PowerShell 命令。
+
+## Mac 手动安装
 
 1. 安装本机架构的 Python **3.12**，并确保可以运行 `python3.12`。
 2. 从正式发布页面核对压缩包 SHA-256，解压后进入安装包目录。
@@ -24,12 +29,10 @@
 安装目录下的 `skill/cloud-memory-hub/SKILL.md` 是可手动安装到 Agent 的公共 Skill 模板，
 不含设备凭证或本机绑定；具体 MCP 配置由配对后的 setup 命令生成。
 
-每个包的 `manifest.json` 声明目标架构。安装器拒绝其他架构和非 macOS 系统；
-构建机架构与 Python 架构必须一致。首批实际验证范围在发布说明中逐项列出，
-存在 arm64 或 x86_64 构建能力不等于两种架构都已验证。不要将虚拟环境复制到另一台机器
-或移动安装目录；应在目标位置重新安装。
+每个包的 `manifest.json` 声明目标系统和架构。安装时使用与目标匹配的 Python。
+实际验证范围见对应版本的发布说明。更换机器或安装目录时，在目标位置重新安装。
 
-## 升级与移除
+## Mac 手动升级与移除
 
 新版本安装到新目录，通过新目录的命令进行接入和检查；旧版本继续保留。
 本安装器不改变 Agent 连接或 LaunchAgent。切换已有后台服务时，先用旧版本的

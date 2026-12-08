@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import pytest
 from cloud_memory_hub import client_service as service
+from cloud_memory_hub import windows_delivery
 from cloud_memory_hub.agent_config import AgentSettings
 from test_agent_mcp import config_file
 from test_transport import connection_data
@@ -326,6 +327,43 @@ def test_unsupported_platform_and_start_before_install(binding, launchd, monkeyp
     monkeypatch.setattr(service.sys, "platform", "linux")
     with pytest.raises(service.ClientServiceError, match="^service_platform_unsupported$"):
         invoke("status", binding)
+
+
+@pytest.mark.parametrize(
+    ("attempts", "status"),
+    [
+        ((0,), "waiting"),
+        (("timeout", 0), "waiting"),
+        ((1, 0), "waiting"),
+        ((3,), "unavailable"),
+        (("timeout", "timeout"), "unavailable"),
+    ],
+)
+def test_windows_delivery_uses_the_console_free_client_runtime(
+    binding, tmp_path, monkeypatch, attempts, status
+):
+    runner = tmp_path / "pythonw.exe"
+    runner.touch()
+    monkeypatch.setattr(
+        windows_delivery, "sys", SimpleNamespace(executable=str(tmp_path / "python.exe"))
+    )
+
+    scheduled = []
+
+    def run_shell(arguments, *, env, timeout, **kwargs):
+        assert arguments[0] == "powershell.exe"
+        assert env["CMH_DELIVERY_PROGRAM"] == str(runner)
+        assert env["CMH_DELIVERY_ARGUMENTS"].startswith("-I -m cloud_memory_hub.connector watch ")
+        assert timeout == 60
+        outcome = attempts[len(scheduled)]
+        scheduled.append(env["CMH_DELIVERY_TASK"])
+        if outcome == "timeout":
+            raise subprocess.TimeoutExpired(arguments, timeout)
+        return subprocess.CompletedProcess(arguments, outcome)
+
+    monkeypatch.setattr(windows_delivery.subprocess, "run", run_shell)
+    assert windows_delivery.start_delivery_task(binding.config) == status
+    assert len(scheduled) == len(attempts) and len(set(scheduled)) == 1
 
 
 @pytest.mark.skipif(

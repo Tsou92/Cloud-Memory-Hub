@@ -1,6 +1,29 @@
 # 在 NAS 安装 Cloud Memory Hub
 
-**服务装在 NAS 的 Docker 中；电脑只负责连接，不需要再装一个 App。**
+<a id="从干净电脑启动安装向导预览"></a>
+
+## 从干净电脑启动（安装向导）
+
+在含安装向导的 [GitHub 发行版](https://github.com/Tsou92/Cloud-Memory-Hub/releases)下载 `cloud-memory-hub-setup-<tag>-macos-arm64.zip` 与同名 `.sha256` 文件。在下载目录用 `shasum -a 256 -c <校验文件>` 校验后解压，打开 `Cloud Memory Hub.command`。安装包内含固定的私有 Python。
+
+开发者可在源码目录运行 `make build-setup-package` 生成本地预览包 `dist/cloud-memory-hub-setup-preview-macos-arm64.zip` 和校验文件。构建需要 `uv`。
+
+1. **本机 Docker 部署。** 向导检查 Docker 引擎和 Compose。缺 Docker 时输入 `o` 打开 [Docker 官方安装说明](https://docs.docker.com/get-docker/)。向导等待 Docker 就绪并自动复测，也可按回车手动复测。本机服务默认绑定 `127.0.0.1:8800`。
+2. **NAS 部署。** 提供 SSH 地址或别名和已有 HTTPS 入口，也可使用已登录的 Tailscale。检查结果会指出 NAS 缺少的命令或权限。下次打开向导可继续上次选定的部署位置。
+
+选定 Agent 和项目后，向导可以一次部署并配对首台电脑。也可以先部署，再安装想用的 Agent。打开后台「设备与接入」的「验证第一次接续」，用接入后的普通对话核对会话上传与另一端的下一轮接续。历史导入和模型设置在管理页进行。
+
+已有 Hub 使用 GitHub 上的发行制品升级原实例。新增设备从 Hub 后台发起配对。 [升级指南](development-runtime.md#已有实例升级保持配置和身份) · [设备接入](client-installation.md)
+
+### Windows NAS 安装向导
+
+打开 Windows PowerShell，运行下列命令。向导先检查 OpenSSH，按需准备经过校验的临时 Python，然后通过 SSH 部署 NAS。电脑端无需安装 Docker、Python 或 Agent。
+
+```powershell
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.24/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Wizard
+```
+
+输入 NAS 的 SSH 地址或别名。SSH 端口留空会沿用电脑的 SSH 配置，HTTPS 入口留空会使用 NAS 上已登录的 Tailscale。若缺少 OpenSSH 客户端，向导会指引你在 Windows 的「可选功能」中安装。其余预检问题可处理后按回车复测，或输入 `e` 修改参数。预检通过后按回车开始部署，输入 `q` 可退出。安装完成后在打开的后台设置管理员密码，再接入需要的 Agent。
 
 ## 一条命令部署 NAS
 
@@ -9,13 +32,13 @@
 **Mac / Linux 终端**
 
 ```sh
-(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.16/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --nas USER@NAS --nas-only)
+(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.24/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --nas USER@NAS --nas-only)
 ```
 
 **Windows PowerShell**
 
 ```powershell
-& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.16/scripts/bootstrap-install.ps1').Content)) -Nas 'USER@NAS'
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.24/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Nas 'USER@NAS'
 ```
 
 也可以把填好 NAS 地址的命令交给能运行对应终端的 Agent，附上下面这句话：
@@ -44,13 +67,13 @@ NAS 需具备 Linux amd64、已启用的 Docker Compose、SSH 和已登录的 Ta
 **Mac / Linux 终端**
 
 ```sh
-(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.16/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --local)
+(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.24/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --local)
 ```
 
 **Windows PowerShell**
 
 ```powershell
-& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.16/scripts/bootstrap-install.ps1').Content)) -Local
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.24/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Local
 ```
 
 默认管理地址是 `http://127.0.0.1:8800/hub`。服务和端口仅供本机访问，不需要 SSH 或 Tailscale。端口已被占用时，Mac/Linux 在右括号前加 `--port 8890`，Windows 在末尾加 `-Port 8890`。重新打开管理员入口，在同一目标命令加 `--open-admin` 或 `-OpenAdmin`。
@@ -129,7 +152,7 @@ NAS 服务安装和电脑的 Agent 接入是两步：前者只需部署一次，
 从[发行页](https://github.com/Tsou92/Cloud-Memory-Hub/releases/latest)下载同一版本的 NAS 镜像、源码包和 `SHA256SUMS`，放入 NAS 的一个新目录。下面的版本号仅演示文件命名；执行前必须将第一行改为发行页实际提供且已经下载的版本号：
 
 ```sh
-CMH_VERSION=v0.1.16
+CMH_VERSION=v0.1.24
 test -f "cloud-memory-hub-${CMH_VERSION}-linux-amd64.tar.gz" &&
 test -f "cloud-memory-hub-${CMH_VERSION}-source.tar.gz" &&
 sha256sum --ignore-missing -c SHA256SUMS &&

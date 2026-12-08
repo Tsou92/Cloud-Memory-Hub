@@ -1,4 +1,7 @@
+import type { HubItem } from "./hub-api";
+
 type JsonObject = Record<string, unknown>;
+type HistoryPayload = { raw_id: string; content: string; truncated: boolean };
 
 export interface HandoffDocument {
   goal: string;
@@ -63,28 +66,26 @@ function text(value: unknown, maxLength: number): value is string {
 function metadata(value: unknown) {
   return value === undefined || object(value);
 }
-function handoff(value: unknown): value is HandoffDocument {
+export function isHandoffDocument(value: unknown): value is HandoffDocument {
+  const handoffText = (value: unknown, max: number): value is string =>
+    typeof value === "string" &&
+    !!value.trim() &&
+    (value.length <= max || Array.from(value).length <= max);
   return (
     object(value) &&
     onlyKeys(value, ["goal", "state", "decisions", "next_steps", "blockers"]) &&
-    text(value.goal, 4096) &&
-    !!value.goal.trim() &&
-    text(value.state, 4096) &&
-    !!value.state.trim() &&
+    handoffText(value.goal, 4096) &&
+    handoffText(value.state, 4096) &&
     [value.decisions, value.next_steps, value.blockers].every(
       (items) =>
         Array.isArray(items) &&
         items.length <= 8 &&
-        items.every((item) => text(item, 1024) && !!item.trim()),
+        items.every((item) => handoffText(item, 1024)),
     )
   );
 }
 
-export function historyDisplay(item: {
-  raw_id: string;
-  content: string;
-  truncated: boolean;
-}): HistoryDisplay | null {
+function historyEvent(item: HistoryPayload): (JsonObject & { content: JsonObject }) | null {
   if (
     !item.raw_id.startsWith("cmhe:") ||
     !uuid.test(item.raw_id.slice(5)) ||
@@ -117,7 +118,52 @@ export function historyDisplay(item: {
       !object(event.content)
     )
       return null;
-    const content = event.content;
+    return { ...event, content: event.content };
+  } catch {
+    return null;
+  }
+}
+
+export function isHandoffTestReceipt(
+  item: HubItem,
+  test: { instance: string; scope: string; device: string; source: string; code: string },
+): boolean {
+  if (item.agent_id !== `cmh:${test.source}` || item.content_offset !== 0) return false;
+  const event = historyEvent({
+    raw_id: item.record_id,
+    content: item.content,
+    truncated: item.next_content_offset !== null,
+  });
+  if (
+    !event ||
+    event.kind !== "conversation_turn" ||
+    event.instance_id !== test.instance ||
+    event.scope_id !== test.scope ||
+    event.device_id !== test.device ||
+    event.source_id !== test.source
+  )
+    return false;
+  const { metadata: capture, messages } = event.content;
+  return (
+    object(capture) &&
+    capture.capture_kind === "visible_hook" &&
+    capture.capture_version === 1 &&
+    Array.isArray(messages) &&
+    messages.some(
+      (message) =>
+        object(message) &&
+        message.role === "user" &&
+        typeof message.text === "string" &&
+        message.text.includes(test.code),
+    )
+  );
+}
+
+export function historyDisplay(item: HistoryPayload): HistoryDisplay | null {
+  const event = historyEvent(item);
+  if (!event) return null;
+  const { content } = event;
+  try {
     if (
       event.kind === "operation" &&
       onlyKeys(content, ["text", "metadata"]) &&
@@ -130,7 +176,7 @@ export function historyDisplay(item: {
       }
       if (content.metadata.agent_access_kind === "handoff") {
         const document: unknown = JSON.parse(content.text);
-        if (handoff(document)) return { kind: "handoff", handoff: document };
+        if (isHandoffDocument(document)) return { kind: "handoff", handoff: document };
       }
     }
     if (

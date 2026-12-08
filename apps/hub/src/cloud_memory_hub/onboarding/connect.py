@@ -4,8 +4,8 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import contextlib
+import ctypes
 import gzip
 import hashlib
 import http.client
@@ -27,6 +27,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from codecs import BOM_UTF8
+from ctypes import wintypes
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
 MAX_BYTES = 1024 * 1024
@@ -41,6 +44,8 @@ CLIENT_ASSET_HOSTS = {
 }
 CLIENT_COMPRESSED_LIMIT = 128 * 1024 * 1024
 CLIENT_EXPANDED_LIMIT = 512 * 1024 * 1024
+WINDOWS_CLIENT_INSTALL_TIMEOUT = 20 * 60
+AGENT_ALIASES = {"t3-code": "antigravity"}
 TOOL_NAMES = {
     "memory_status",
     "memory_recent",
@@ -171,7 +176,11 @@ def parse_link(link):
             fail("invalid_link")
         origin = valid_origin(urllib.parse.urlunsplit((parts.scheme, parts.netloc, "", "", "")))
         fields = urllib.parse.parse_qs(parts.fragment, strict_parsing=True)
-        if set(fields) != {"pairing_id", "secret"} or any(len(v) != 1 for v in fields.values()):
+        if (
+            set(fields) - {"mode"} != {"pairing_id", "secret"}
+            or ("mode" in fields and fields["mode"] != ["device"])
+            or any(len(v) != 1 for v in fields.values())
+        ):
             fail("invalid_link")
         pairing_id = canonical_uuid(fields["pairing_id"][0])
         invitation = fields["secret"][0]
@@ -195,52 +204,303 @@ def checked_path(path):
     return path
 
 
-def windows_acl(path, *, apply=False):
-    # Paths are passed as argv, never interpolated as PowerShell source. No secrets in argv.
-    script = r"""$ErrorActionPreference='Stop';
-$p=$env:CMH_ACL_TARGET; $apply=$env:CMH_ACL_APPLY -eq 'yes';
-$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User;
-if($apply) {
- $a=Get-Acl -LiteralPath $p; $a.SetOwner($sid); $a.SetAccessRuleProtection($true,$false);
- foreach($r in @($a.Access)) { [void]$a.RemoveAccessRuleSpecific($r) };
- $inherit=if((Get-Item -LiteralPath $p).PSIsContainer){
-  'ContainerInherit,ObjectInherit'
- }else{'None'};
- $r=[Security.AccessControl.FileSystemAccessRule]::new(
-  $sid,'FullControl',$inherit,'None','Allow');
- $a.AddAccessRule($r); Set-Acl -LiteralPath $p -AclObject $a
-};
-$a=Get-Acl -LiteralPath $p;
-$owner=$a.GetOwner([Security.Principal.SecurityIdentifier]).Value;
-if($owner -ne $sid.Value -or !$a.AreAccessRulesProtected){exit 3};
-foreach($r in $a.Access) {
- $identity=$r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value;
- if($r.AccessControlType -ne 'Allow' -or $identity -ne $sid.Value){exit 3}
-};
-if(@($a.Access).Count -eq 0){exit 3}
-"""
-    # A pwsh -> Python -> powershell.exe chain otherwise inherits incompatible PS7
-    # modules. Let Windows PowerShell construct its native module path at startup;
-    # only this child environment changes, not the caller's settings or ACL policy.
-    environment = {key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"}
-    environment.update(CMH_ACL_TARGET=str(path), CMH_ACL_APPLY="yes" if apply else "no")
+_SE_FILE_OBJECT = 1
+_OWNER_SECURITY_INFORMATION = 0x00000001
+_DACL_SECURITY_INFORMATION = 0x00000004
+_PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
+_SE_DACL_PROTECTED = 0x1000
+_ACL_REVISION = 2
+_ACL_SIZE_INFORMATION = 2
+_FILE_ALL_ACCESS = 0x1F01FF
+_OBJECT_AND_CONTAINER_INHERIT = 0x03
+_TOKEN_QUERY = 0x0008
+_TOKEN_USER = 1
+_TOKEN_OWNER = 4
+_SECURITY_DESCRIPTOR_REVISION = 1
+_GENERIC_WRITE = 0x40000000
+_CREATE_NEW = 1
+_FILE_ATTRIBUTE_NORMAL = 0x0080
+
+
+class _AclSize(ctypes.Structure):
+    _fields_ = [
+        ("ace_count", wintypes.DWORD),
+        ("bytes_in_use", wintypes.DWORD),
+        ("bytes_free", wintypes.DWORD),
+    ]
+
+
+class _SecurityDescriptor(ctypes.Structure):
+    _fields_ = [
+        ("revision", ctypes.c_ubyte),
+        ("reserved", ctypes.c_ubyte),
+        ("control", wintypes.WORD),
+        ("owner", wintypes.LPVOID),
+        ("group", wintypes.LPVOID),
+        ("sacl", wintypes.LPVOID),
+        ("dacl", wintypes.LPVOID),
+    ]
+
+
+class _SecurityAttributes(ctypes.Structure):
+    _fields_ = [
+        ("length", wintypes.DWORD),
+        ("descriptor", ctypes.POINTER(_SecurityDescriptor)),
+        ("inherit_handle", wintypes.BOOL),
+    ]
+
+
+@lru_cache(maxsize=1)
+def _windows_security_api():
+    api = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    pointer = ctypes.POINTER(wintypes.LPVOID)
+    dword_ptr = ctypes.POINTER(wintypes.DWORD)
+    api.InitializeAcl.argtypes = [wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD]
+    api.InitializeAcl.restype = wintypes.BOOL
+    api.AddAccessAllowedAceEx.argtypes = [
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+    ]
+    api.AddAccessAllowedAceEx.restype = wintypes.BOOL
+    descriptor = ctypes.POINTER(_SecurityDescriptor)
+    api.InitializeSecurityDescriptor.argtypes = [descriptor, wintypes.DWORD]
+    api.InitializeSecurityDescriptor.restype = wintypes.BOOL
+    api.SetSecurityDescriptorOwner.argtypes = [descriptor, wintypes.LPVOID, wintypes.BOOL]
+    api.SetSecurityDescriptorOwner.restype = wintypes.BOOL
+    api.SetSecurityDescriptorDacl.argtypes = [
+        descriptor,
+        wintypes.BOOL,
+        wintypes.LPVOID,
+        wintypes.BOOL,
+    ]
+    api.SetSecurityDescriptorDacl.restype = wintypes.BOOL
+    api.SetSecurityDescriptorControl.argtypes = [descriptor, wintypes.WORD, wintypes.WORD]
+    api.SetSecurityDescriptorControl.restype = wintypes.BOOL
+    api.SetNamedSecurityInfoW.argtypes = [
+        wintypes.LPWSTR,
+        ctypes.c_int,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.LPVOID,
+        wintypes.LPVOID,
+        wintypes.LPVOID,
+    ]
+    api.SetNamedSecurityInfoW.restype = wintypes.DWORD
+    api.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPWSTR,
+        ctypes.c_int,
+        wintypes.DWORD,
+        pointer,
+        pointer,
+        pointer,
+        pointer,
+        pointer,
+    ]
+    api.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    api.GetSecurityDescriptorControl.argtypes = [
+        wintypes.LPVOID,
+        ctypes.POINTER(wintypes.WORD),
+        dword_ptr,
+    ]
+    api.GetSecurityDescriptorControl.restype = wintypes.BOOL
+    api.GetAclInformation.argtypes = [
+        wintypes.LPVOID,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        ctypes.c_int,
+    ]
+    api.GetAclInformation.restype = wintypes.BOOL
+    api.GetAce.argtypes = [wintypes.LPVOID, wintypes.DWORD, pointer]
+    api.GetAce.restype = wintypes.BOOL
+    api.EqualSid.argtypes = [wintypes.LPVOID, wintypes.LPVOID]
+    api.EqualSid.restype = wintypes.BOOL
+    api.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    api.OpenProcessToken.restype = wintypes.BOOL
+    api.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        dword_ptr,
+    ]
+    api.GetTokenInformation.restype = wintypes.BOOL
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(_SecurityAttributes),
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.LocalFree.argtypes = [wintypes.HLOCAL]
+    kernel.LocalFree.restype = wintypes.HLOCAL
+    return api, kernel
+
+
+def _windows_token_sid(api, kernel, information_class=_TOKEN_USER):
+    token = wintypes.HANDLE()
+    if not api.OpenProcessToken(kernel.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)):
+        raise ValueError("client_acl_unavailable")
     try:
-        result = subprocess.run(
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-NonInteractive",
-                "-EncodedCommand",
-                base64.b64encode(script.encode("utf-16-le")).decode(),
-            ],
-            env=environment,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=20,
+        length = wintypes.DWORD()
+        api.GetTokenInformation(token, information_class, None, 0, ctypes.byref(length))
+        if not ctypes.sizeof(wintypes.LPVOID) <= length.value <= 8192:
+            raise ValueError("client_acl_unavailable")
+        data = ctypes.create_string_buffer(length.value)
+        if not api.GetTokenInformation(
+            token, information_class, data, length.value, ctypes.byref(length)
+        ):
+            raise ValueError("client_acl_unavailable")
+        return data
+    finally:
+        kernel.CloseHandle(token)
+
+
+def _verify_windows_acl(path, api, kernel, sid, *, require_private=True):
+    owner, acl, descriptor = (wintypes.LPVOID() for _ in range(3))
+    result = api.GetNamedSecurityInfoW(
+        str(path),
+        _SE_FILE_OBJECT,
+        _OWNER_SECURITY_INFORMATION | _DACL_SECURITY_INFORMATION,
+        ctypes.byref(owner),
+        None,
+        ctypes.byref(acl),
+        None,
+        ctypes.byref(descriptor),
+    )
+    if result:
+        raise ValueError("client_acl_unavailable")
+    try:
+        if not owner:
+            raise ValueError("unsafe_client_acl")
+        if not api.EqualSid(owner, sid):
+            if require_private:
+                raise ValueError("unsafe_client_acl")
+            # An elevated Windows token can assign its default owner to new host files.
+            token_owner = _windows_token_sid(api, kernel, _TOKEN_OWNER)
+            default_sid = ctypes.cast(token_owner, ctypes.POINTER(wintypes.LPVOID)).contents
+            if not default_sid or not api.EqualSid(owner, default_sid):
+                raise ValueError("unsafe_client_acl")
+        if not require_private:
+            return
+        control, revision = wintypes.WORD(), wintypes.DWORD()
+        if (
+            not acl
+            or not api.GetSecurityDescriptorControl(
+                descriptor, ctypes.byref(control), ctypes.byref(revision)
+            )
+            or not control.value & _SE_DACL_PROTECTED
+        ):
+            raise ValueError("unsafe_client_acl")
+        size = _AclSize()
+        if (
+            not api.GetAclInformation(
+                acl, ctypes.byref(size), ctypes.sizeof(size), _ACL_SIZE_INFORMATION
+            )
+            or not size.ace_count
+        ):
+            raise ValueError("unsafe_client_acl")
+        for index in range(size.ace_count):
+            entry = wintypes.LPVOID()
+            if (
+                not api.GetAce(acl, index, ctypes.byref(entry))
+                or not entry
+                or ctypes.c_ubyte.from_address(entry.value).value != 0
+                or not api.EqualSid(wintypes.LPVOID(entry.value + 8), sid)
+            ):
+                raise ValueError("unsafe_client_acl")
+    finally:
+        kernel.LocalFree(descriptor)
+
+
+def _windows_owner_only_dacl(api, sid, *, directory=False):
+    # Over 8 bytes for the header and one ACE with the maximum-length Windows SID.
+    acl = ctypes.create_string_buffer(256)
+    inherit = _OBJECT_AND_CONTAINER_INHERIT if directory else 0
+    if not api.InitializeAcl(acl, len(acl), _ACL_REVISION) or not api.AddAccessAllowedAceEx(
+        acl, _ACL_REVISION, inherit, _FILE_ALL_ACCESS, sid
+    ):
+        raise ValueError("client_acl_unavailable")
+    return acl
+
+
+def _grant_windows_owner_only(path, api, sid):
+    acl = _windows_owner_only_dacl(api, sid, directory=path.is_dir())
+    if api.SetNamedSecurityInfoW(
+        str(path),
+        _SE_FILE_OBJECT,
+        _OWNER_SECURITY_INFORMATION
+        | _DACL_SECURITY_INFORMATION
+        | _PROTECTED_DACL_SECURITY_INFORMATION,
+        sid,
+        None,
+        acl,
+        None,
+    ):
+        raise ValueError("client_acl_unavailable")
+
+
+def _windows_private_tempfile(directory):
+    import msvcrt
+
+    temporary = directory / (".cmh-" + secrets.token_hex(12))
+    try:
+        api, kernel = _windows_security_api()
+        token_user = _windows_token_sid(api, kernel)
+        sid = ctypes.cast(token_user, ctypes.POINTER(wintypes.LPVOID)).contents
+        acl = _windows_owner_only_dacl(api, sid)
+        descriptor = _SecurityDescriptor()
+        if (
+            not api.InitializeSecurityDescriptor(descriptor, _SECURITY_DESCRIPTOR_REVISION)
+            or not api.SetSecurityDescriptorOwner(descriptor, sid, False)
+            or not api.SetSecurityDescriptorDacl(descriptor, True, acl, False)
+            or not api.SetSecurityDescriptorControl(
+                descriptor, _SE_DACL_PROTECTED, _SE_DACL_PROTECTED
+            )
+        ):
+            fail("private_acl_unavailable")
+        attributes = _SecurityAttributes(
+            ctypes.sizeof(_SecurityAttributes), ctypes.pointer(descriptor), False
         )
-    except (OSError, subprocess.SubprocessError):
+        handle = kernel.CreateFileW(
+            str(temporary), _GENERIC_WRITE, 0, attributes, _CREATE_NEW, _FILE_ATTRIBUTE_NORMAL, None
+        )
+        if handle == wintypes.HANDLE(-1).value:
+            fail("private_acl_unavailable")
+        try:
+            return msvcrt.open_osfhandle(handle, os.O_BINARY | os.O_WRONLY), temporary
+        except OSError:
+            kernel.CloseHandle(handle)
+            temporary.unlink(missing_ok=True)
+            raise
+    except (OSError, ValueError, AttributeError):
         fail("private_acl_unavailable")
-    if result.returncode:
+
+
+def windows_acl(path, *, apply=False, require_private=True):
+    # The standalone bootstrap and the installed connector use the same native checks.
+    # A Windows PowerShell subprocess on every file is too slow during a cold start.
+    path = checked_path(path)
+    try:
+        api, kernel = _windows_security_api()
+        token_user = _windows_token_sid(api, kernel)
+        sid = ctypes.cast(token_user, ctypes.POINTER(wintypes.LPVOID)).contents
+        if apply:
+            _grant_windows_owner_only(path, api, sid)
+        _verify_windows_acl(path, api, kernel, sid, require_private=require_private or apply)
+    except (OSError, ValueError, AttributeError):
         fail("private_acl_unavailable")
 
 
@@ -298,11 +558,14 @@ def read_file(path, *, private=False):
 def atomic_write(path, data):
     path = checked_path(path)
     ensure_dir(path.parent)
-    fd, name = tempfile.mkstemp(prefix=".cmh-", dir=path.parent)
-    temporary = Path(name)
+    if os.name == "nt":
+        fd, temporary = _windows_private_tempfile(path.parent)
+    else:
+        fd, name = tempfile.mkstemp(prefix=".cmh-", dir=path.parent)
+        temporary = Path(name)
     try:
-        # Secure empty file before writing bytes, including on Windows.
-        secure(temporary)
+        if os.name != "nt":
+            os.fchmod(fd, 0o600)
         with os.fdopen(fd, "wb") as handle:
             fd = -1
             handle.write(data)
@@ -564,7 +827,8 @@ def network_guidance(origin, agent):
 def validate_bundle(value, origin):
     if (
         not isinstance(value, dict)
-        or set(value) != BUNDLE_KEYS
+        or set(value) - {"automation_mode"} != BUNDLE_KEYS
+        or ("automation_mode" in value and value["automation_mode"] != "device")
         or type(value["schema_version"]) is not int
         or value["schema_version"] != 1
         or value["kind"] != "cloud-memory-hub-pairing"
@@ -692,6 +956,8 @@ def agent_environment(home=None):
             CLAUDE_CONFIG_DIR=str(home / ".claude"),
             CODEX_HOME=str(home / ".codex"),
             HERMES_HOME=str(home / ".hermes"),
+            DSH_HOME=str(home / ".dsh"),
+            WORKBUDDY_CONFIG_DIR=str(home / ".workbuddy"),
             XDG_CONFIG_HOME=str(home / ".config"),
             XDG_CACHE_HOME=str(home / ".cache"),
             XDG_DATA_HOME=str(home / ".local/share"),
@@ -704,6 +970,8 @@ def agent_environment(home=None):
             "HERMES_PROFILE",
         ):
             env.pop(key, None)
+        if os.name == "nt":
+            env["LOCALAPPDATA"] = str(home / "AppData/Local")
     return env
 
 
@@ -739,7 +1007,137 @@ def paths_for(agent, home, env):
         )
         directory = Path(env.get("HERMES_HOME", str(default))).expanduser()
         return directory / "config.yaml", directory / "skills"
+    if agent == "antigravity":
+        directory = home / ".gemini/config"
+        return directory / "mcp_config.json", directory / "skills"
+    if agent == "workbuddy":
+        directory = Path(env.get("WORKBUDDY_CONFIG_DIR") or home / ".workbuddy").expanduser()
+        return directory / "mcp.json", directory / "skills"
     return None, None
+
+
+def workbuddy_runtime(home):
+    if sys.platform != "darwin":
+        return None
+    for applications in (Path("/Applications"), home / "Applications"):
+        contents = applications / "WorkBuddy.app/Contents"
+        runtime = contents / "MacOS/Electron"
+        cli = contents / "Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs"
+        if runtime.is_file() and cli.is_file() and os.access(runtime, os.X_OK):
+            return checked_path(runtime), checked_path(cli)
+    return None
+
+
+def codex_desktop_present(home, env):
+    if sys.platform == "darwin":
+        bundled = "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+        return any(
+            (applications / name / bundled).is_file()
+            for applications in (Path("/Applications"), home / "Applications")
+            for name in ("ChatGPT.app", "Codex.app")
+        )
+    if sys.platform == "win32":
+        local = Path(env.get("LOCALAPPDATA") or home / "AppData/Local")
+        return (local / "Programs/OpenAI/Codex/bin/codex.exe").is_file() or any(
+            path.is_dir() for path in (local / "Packages").glob("OpenAI.Codex_*")
+        )
+    return False
+
+
+def antigravity_present(home, env):
+    if shutil.which("agy", path=env.get("PATH")):
+        return True
+    if sys.platform == "darwin":
+        return (home / ".local/bin/agy").is_file() or any(
+            (applications / "Antigravity.app/Contents/MacOS/Antigravity").is_file()
+            for applications in (Path("/Applications"), home / "Applications")
+        )
+    if sys.platform == "win32":
+        local = Path(env.get("LOCALAPPDATA") or home / "AppData/Local")
+        return (local / "agy/bin/agy.exe").is_file() or (
+            local / "Programs/Antigravity/Antigravity.exe"
+        ).is_file()
+    return False
+
+
+DSH_BUNDLE = "@cloud-memory-hub/dsh-capture"
+DSH_SERVER = "cloud_memory_hub"
+
+
+def dsh_runtime(home, env):
+    if sys.platform == "darwin":
+        for applications in (home / "Applications", Path("/Applications")):
+            cli = applications / "DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
+            if cli.is_file() and os.access(cli, os.X_OK):
+                return "desktop", [str(cli)], {}
+    elif sys.platform == "win32":
+        local = Path(env.get("LOCALAPPDATA") or home / "AppData/Local")
+        roots = [local / "Programs"]
+        if env.get("ProgramFiles"):
+            roots.append(Path(env["ProgramFiles"]))
+        for root in roots:
+            product = root / "DeepSeek Harness"
+            executable = product / "DeepSeek Harness.exe"
+            archive = product / "resources/app.asar"
+            desktop_cli = product / "resources/runtime/cli/bin/dsh.cmd"
+            if executable.is_file() and archive.is_file() and desktop_cli.is_file():
+                script = archive / "dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js"
+                return (
+                    "desktop",
+                    [str(executable), "--expose-internals", str(script)],
+                    {"ELECTRON_RUN_AS_NODE": "1"},
+                )
+    executable = shutil.which("dsh", path=env.get("PATH"))
+    if executable:
+        cli = Path(executable)
+        if sys.platform != "win32" or cli.suffix.lower() == ".exe":
+            return "web", [str(cli)], {}
+        # npm's Windows shim normally goes through cmd.exe. Invoke its package
+        # with Node directly so a package path is never parsed as a command.
+        node = shutil.which("node", path=env.get("PATH"))
+        script = cli.parent / "node_modules/@deepseek-ai/dsh/lib/bin.js"
+        if node and script.is_file():
+            return "web", [node, str(script)], {}
+    return None
+
+
+def _dsh_bundle_registered(profile, package):
+    manifest = json_config(read_file(profile))
+    dependencies = manifest.get("dependencies")
+    dsh = manifest.get("dsh")
+    if not isinstance(dependencies, dict) or not isinstance(dsh, dict):
+        return False
+    definition = dsh.get("profile")
+    bundles = definition.get("bundles") if isinstance(definition, dict) else None
+    source = dependencies.get(DSH_BUNDLE)
+    return (
+        isinstance(bundles, list)
+        and DSH_BUNDLE in bundles
+        and isinstance(source, str)
+        and source.startswith(("link:", "file:"))
+        and (profile.parent / source.split(":", 1)[1]).resolve() == package
+    )
+
+
+def register_dsh_plugin(package, home, env):
+    runtime = dsh_runtime(home, env)
+    if runtime is None:
+        fail("dsh_profile_action_required")
+    profile, command, extra_env = runtime
+    dsh_home = Path(env.get("DSH_HOME") or home / ".dsh").expanduser()
+    manifest = checked_path(dsh_home / "profiles" / profile / "package.json")
+    if _dsh_bundle_registered(manifest, package):
+        return
+    try:
+        run_host(
+            [*command, "plugin", "--profile", profile, "add", str(package)],
+            {**env, **extra_env},
+            home,
+        )
+    except ConnectError:
+        fail("dsh_profile_action_required")
+    if not _dsh_bundle_registered(manifest, package):
+        fail("dsh_profile_action_required")
 
 
 def run_host(arguments, env, cwd, *, missing_section=False):
@@ -991,11 +1389,33 @@ class Installation:
         self.save()
 
 
+def stable_python():
+    try:
+        executable = Path(sys.executable).absolute()
+        resolved = executable.resolve(strict=True)
+        temporary = (Path(tempfile.gettempdir()).resolve(), Path("/tmp").resolve())
+        if (
+            sys.version_info < (3, 11)
+            or any(executable.is_relative_to(root) for root in temporary)
+            or any(resolved.is_relative_to(root) for root in temporary)
+            or not resolved.is_file()
+            or not os.access(resolved, os.X_OK)
+        ):
+            fail("automation_runtime_unavailable")
+        return executable
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        fail("automation_runtime_unavailable")
+
+
 def configure(installation, agent, home, env, bundle, token):
+    if agent == "dsh":
+        # The installed Cordis bundle declares its local MCP connection.
+        return DSH_SERVER
     name = "cloud_memory_hub_" + bundle["source_id"].replace("-", "")[:16]
     url = bundle["origin"] + "/hub/v1/mcp/" + bundle["source_id"]
     directory = installation.directory
     header_path = directory / "authorization.header"
+    bridge_path = directory / "mcp-bridge.py"
     config, skills = paths_for(agent, home, env)
     if agent == "generic":
         config, skills = directory / "mcp.json", directory / "skills"
@@ -1005,11 +1425,28 @@ def configure(installation, agent, home, env, bundle, token):
         expected_targets.add(header_path)
     if agent == "hermes":
         expected_targets.add(config.parent / ".env")
+    if agent == "antigravity":
+        expected_targets.add(bridge_path)
     if agent not in installation.state.get("plans", {}):
         raw = read_file(config)
         entry = {"type": "http", "url": url, "headers": {"Authorization": "Bearer " + token}}
         files = []
-        if agent in {"claude", "generic"}:
+        if agent == "antigravity":
+            script_path = Path(__file__).absolute()
+            if script_path.is_symlink() or not script_path.is_file():
+                fail("automation_runtime_unavailable")
+            bridge_bytes = script_path.read_bytes()
+            if len(bridge_bytes) > MAX_BYTES:
+                fail("file_too_large")
+            if read_file(bridge_path) is not None:
+                fail("managed_configuration_conflict")
+            entry = {
+                "command": str(stable_python()),
+                "args": ["-I", str(bridge_path), "mcp-stdio", "--state-dir", str(directory)],
+            }
+            files.append((bridge_path, bridge_bytes, None))
+            proposed = insert_json_server(raw, ("mcpServers",), name, entry)
+        elif agent in {"claude", "generic", "workbuddy"}:
             proposed = insert_json_server(raw, ("mcpServers",), name, entry)
         elif agent == "codex":
             proposed = codex_config(raw, name, url, token)
@@ -1075,10 +1512,18 @@ def managed_automation_workspace(home, bundle):
     return automation_workspace(project, home)
 
 
+def client_platform():
+    architecture = platform.machine().lower()
+    if sys.platform == "darwin" and architecture == "arm64":
+        return "macos", "arm64", "cloud-memory-hub-mac-client"
+    if sys.platform == "win32" and architecture == "amd64":
+        return "windows", "amd64", "cloud-memory-hub-windows-client"
+    return None
+
+
 def automation_release_version():
     if (
-        sys.platform != "darwin"
-        or platform.machine() != "arm64"
+        client_platform() is None
         or not isinstance(CLIENT_RELEASE_TAG, str)
         or re.fullmatch(r"v[0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8}", CLIENT_RELEASE_TAG) is None
     ):
@@ -1086,25 +1531,38 @@ def automation_release_version():
     return CLIENT_RELEASE_TAG[1:]
 
 
+def client_release_root(home):
+    if sys.platform == "win32":
+        local = home / "AppData/Local"
+        if home == Path.home() and os.environ.get("LOCALAPPDATA"):
+            local = Path(os.environ["LOCALAPPDATA"])
+        return local / "CloudMemoryHub/client-releases"
+    return home / CLIENT_RELEASE_ROOT
+
+
 def installed_automation_setup(home):
     version = automation_release_version()
     if version is None:
         return None
-    directory = home / CLIENT_RELEASE_ROOT / (version + "-arm64")
+    system, architecture, _ = client_platform()
+    windows = system == "windows"
+    directory = client_release_root(home) / (version + "-" + architecture)
     try:
         marker = parse_json(read_file(directory / "installation.json", private=True) or b"")
-        command = checked_path(directory / "venv/bin/cloud-memory-setup")
+        command = checked_path(
+            directory
+            / ("venv/Scripts/cloud-memory-setup.exe" if windows else "venv/bin/cloud-memory-setup")
+        )
         info = command.lstat()
         if (
             type(marker) is dict
             and type(marker.get("schema_version")) is int
             and marker["schema_version"] == 1
             and marker.get("release") == version
-            and marker.get("architecture") == "arm64"
+            and marker.get("architecture") == architecture
             and re.fullmatch(r"[0-9a-f]{64}", str(marker.get("distribution_sha256")))
             and stat.S_ISREG(info.st_mode)
-            and info.st_uid == os.getuid()
-            and not info.st_mode & 0o022
+            and (windows or (info.st_uid == os.getuid() and not info.st_mode & 0o022))
             and os.access(command, os.X_OK)
         ):
             return command
@@ -1216,6 +1674,7 @@ def unpack_client_release(archive_path, directory, prefix):
                 or relative.parts[0] != prefix
                 or ".." in relative.parts
                 or "\\" in member.name
+                or ":" in member.name
                 or any(ord(char) < 32 or ord(char) == 127 for char in member.name)
                 or relative.as_posix() != member.name.rstrip("/")
                 or relative in seen
@@ -1256,38 +1715,155 @@ def copy_client_release_asset(source, destination, limit):
     return hasher.hexdigest()
 
 
+class _JobBasicLimitInformation(ctypes.Structure):
+    _fields_ = [
+        ("per_process_user_time_limit", ctypes.c_longlong),
+        ("per_job_user_time_limit", ctypes.c_longlong),
+        ("limit_flags", wintypes.DWORD),
+        ("minimum_working_set_size", ctypes.c_size_t),
+        ("maximum_working_set_size", ctypes.c_size_t),
+        ("active_process_limit", wintypes.DWORD),
+        ("affinity", ctypes.c_size_t),
+        ("priority_class", wintypes.DWORD),
+        ("scheduling_class", wintypes.DWORD),
+    ]
+
+
+class _JobExtendedLimitInformation(ctypes.Structure):
+    _fields_ = [
+        ("basic", _JobBasicLimitInformation),
+        ("io_counters", ctypes.c_ulonglong * 6),
+        ("process_memory_limit", ctypes.c_size_t),
+        ("job_memory_limit", ctypes.c_size_t),
+        ("peak_process_memory_used", ctypes.c_size_t),
+        ("peak_job_memory_used", ctypes.c_size_t),
+    ]
+
+
+@contextlib.contextmanager
+def _windows_install_job():
+    _, kernel = _windows_security_api()
+    kernel.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.POINTER(_JobExtendedLimitInformation),
+        wintypes.DWORD,
+    ]
+    kernel.SetInformationJobObject.restype = wintypes.BOOL
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel.AssignProcessToJobObject.restype = wintypes.BOOL
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        limits = _JobExtendedLimitInformation()
+        limits.basic.limit_flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        extended_limit_information = 9
+        if not kernel.SetInformationJobObject(
+            job, extended_limit_information, ctypes.byref(limits), ctypes.sizeof(limits)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        yield kernel, job
+    finally:
+        kernel.CloseHandle(job)
+
+
+def _run_windows_release_installer(python, installer, target, *, env, cwd):
+    # Keep the installer idle until the job contains it. Its pip subprocesses
+    # then leave with the job even if the connection process terminates.
+    bootstrap = """
+import runpy
+import sys
+
+if sys.stdin.buffer.read(1) != b"1":
+    sys.exit(1)
+runpy.run_path(sys.argv.pop(1), run_name="__main__")
+"""
+    with subprocess.Popen(
+        [str(python), "-I", "-c", bootstrap, str(installer), "--target", str(target)],
+        env=env,
+        cwd=cwd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ) as process:
+        with _windows_install_job() as (kernel, job):
+            # PROCESS_SET_QUOTA | PROCESS_TERMINATE are required for job assignment.
+            handle = kernel.OpenProcess(0x101, False, process.pid)
+            if not handle:
+                raise ctypes.WinError(ctypes.get_last_error())
+            try:
+                if not kernel.AssignProcessToJobObject(job, handle):
+                    raise ctypes.WinError(ctypes.get_last_error())
+            finally:
+                kernel.CloseHandle(handle)
+            process.communicate(b"1", timeout=WINDOWS_CLIENT_INSTALL_TIMEOUT)
+            return process.returncode
+
+
 def prepare_automation_setup(home, env, *, release_assets=None):
     version = automation_release_version()
     if version is None:
         return None
+    system, architecture, kind = client_platform()
     python = stable_automation_python()
-    root = ensure_dir(home / CLIENT_RELEASE_ROOT, private=True)
-    target = root / (version + "-arm64")
+    root = ensure_dir(client_release_root(home), private=True)
+    target = root / (version + "-" + architecture)
     tag = CLIENT_RELEASE_TAG
-    prefix = f"cloud-memory-hub-client-{tag}-macos-arm64"
+    prefix = f"cloud-memory-hub-client-{tag}-{system}-{architecture}"
     filename = prefix + ".tar.gz"
     release_url = f"{CLIENT_RELEASE_ORIGIN}/{tag}"
     opener = urllib.request.build_opener(ClientReleaseRedirect())
     with exclusive_lock(root):
-        if target.exists() or target.is_symlink():
-            return installed_automation_setup(home)
+        target = checked_path(target)
+        journal = root / f".{target.name}.installing.json"
+        attempt = json_bytes({"schema_version": 1, "artifact": filename})
+        saved = read_file(journal, private=True)
+        if target.exists():
+            available = installed_automation_setup(home)
+            if available is not None or saved != attempt or not target.is_dir():
+                return available
+            # A venv records its install path, so it must be created in place.
+            # Preserve interrupted files while freeing that path for a retry.
+            previous = root / f".{target.name}.interrupted-{secrets.token_hex(6)}"
+            os.replace(target, previous)
+        if saved is not None and saved != attempt:
+            fail("automation_configuration_conflict")
         with tempfile.TemporaryDirectory(prefix=".cmh-client-", dir=root) as stage:
             staging = Path(stage)
             checksums = staging / "SHA256SUMS"
             archive_path = staging / filename
-            if release_assets is None:
-                download_client_asset(opener, release_url + "/SHA256SUMS", checksums, 64 * 1024)
+
+            def fetch(name, path, maximum):
+                if release_assets is None:
+                    return download_client_asset(opener, release_url + "/" + name, path, maximum)
+                return copy_client_release_asset(release_assets / name, path, maximum)
+
+            fetch("SHA256SUMS", checksums, 64 * 1024)
+            if system == "windows":
+                descriptor = staging / "release.json"
+                expected = client_archive_checksum(checksums, "release.json")
+                if fetch("release.json", descriptor, 128 * 1024) != expected:
+                    fail("automation_release_checksum_mismatch")
+                release = parse_json(descriptor.read_bytes())
+                receipt = release.get("windows_client") if isinstance(release, dict) else None
+                artifact = receipt.get("artifact") if isinstance(receipt, dict) else None
+                if (
+                    not isinstance(artifact, dict)
+                    or release.get("tag") != tag
+                    or receipt.get("tag") != tag
+                    or artifact.get("filename") != filename
+                    or re.fullmatch(r"[a-f0-9]{64}", str(artifact.get("sha256"))) is None
+                ):
+                    fail("automation_release_manifest_invalid")
+                expected = artifact["sha256"]
             else:
-                copy_client_release_asset(release_assets / "SHA256SUMS", checksums, 64 * 1024)
-            expected = client_archive_checksum(checksums, filename)
-            if release_assets is None:
-                actual = download_client_asset(
-                    opener, release_url + "/" + filename, archive_path, CLIENT_COMPRESSED_LIMIT
-                )
-            else:
-                actual = copy_client_release_asset(
-                    release_assets / filename, archive_path, CLIENT_COMPRESSED_LIMIT
-                )
+                expected = client_archive_checksum(checksums, filename)
+            actual = fetch(filename, archive_path, CLIENT_COMPRESSED_LIMIT)
             if actual != expected:
                 fail("automation_release_checksum_mismatch")
             package = unpack_client_release(archive_path, staging, prefix)
@@ -1296,26 +1872,53 @@ def prepare_automation_setup(home, env, *, release_assets=None):
             installer_bytes = read_file(installer)
             if (
                 type(manifest) is not dict
-                or manifest.get("kind") != "cloud-memory-hub-mac-client"
+                or manifest.get("kind") != kind
                 or manifest.get("release") != version
-                or manifest.get("architecture") != "arm64"
+                or manifest.get("architecture") != architecture
                 or type(manifest.get("files")) is not dict
                 or installer_bytes is None
                 or manifest["files"].get("install.py") != digest(installer_bytes)
             ):
                 fail("automation_release_manifest_invalid")
-            installed = subprocess.run(
-                [str(python), "-I", str(installer), "--target", str(target)],
-                env=env,
-                cwd=package,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=300,
-                check=False,
-            )
-            if installed.returncode:
+            if saved is None:
+                atomic_write(journal, attempt)
+            if system == "windows":
+                try:
+                    exit_code = _run_windows_release_installer(
+                        python, installer, target, env=env, cwd=package
+                    )
+                except subprocess.TimeoutExpired:
+                    fail("automation_release_installation_timeout")
+            else:
+                exit_code = subprocess.run(
+                    [str(python), "-I", str(installer), "--target", str(target)],
+                    env=env,
+                    cwd=package,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=300,
+                    check=False,
+                ).returncode
+            if exit_code:
                 fail("automation_release_installation_failed")
-    return installed_automation_setup(home)
+            if system == "windows":
+                secure(target / "installation.json")
+        available = installed_automation_setup(home)
+        if available is not None:
+            journal.unlink()
+        return available
+
+
+AUTOMATION_AGENTS = {"claude", "codex", "antigravity", "opencode"}
+DEVICE_AUTOMATION_AGENTS = {
+    "claude",
+    "codex",
+    "opencode",
+    "hermes",
+    "workbuddy",
+    "antigravity",
+    "dsh",
+}
 
 
 def configure_automation(
@@ -1330,16 +1933,37 @@ def configure_automation(
     managed_workspace=False,
     release_assets=None,
 ):
-    if agent not in {"claude", "codex"}:
+    device_mode = bundle.get("automation_mode") == "device"
+    supported = DEVICE_AUTOMATION_AGENTS if device_mode else AUTOMATION_AGENTS
+    if agent not in supported:
         return {"status": "unsupported_agent"}
-    if workspace is None and not managed_workspace:
+    if device_mode and agent == "antigravity" and sys.platform not in {"darwin", "win32"}:
+        return {"status": "unsupported_agent"}
+    if agent == "workbuddy" and workbuddy_runtime(home) is None:
+        return {"status": "unsupported_agent"}
+    if agent == "opencode":
+        if automation_release_version() is None:
+            return {"status": "unsupported_agent"}
+        executable = shutil.which("opencode", path=env.get("PATH"))
+        if not executable:
+            return {"status": "unsupported_agent"}
+        try:
+            version = run_host([executable, "--version"], env, home).strip()
+        except ConnectError:
+            return {"status": "unsupported_agent"}
+        match = re.fullmatch(rb"(?:opencode\s+v?)?2\.([0-9]{1,8})\.[0-9]+", version)
+        if match is None or int(match[1]) < 2:
+            return {"status": "unsupported_agent"}
+    if not device_mode and workspace is None and not managed_workspace:
         return {"status": "automation_workspace_required"}
     environment = env.copy()
     for name in ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE"):
         environment.pop(name, None)
     environment["PYTHONNOUSERSITE"] = "1"
     try:
-        if not managed_workspace:
+        if device_mode:
+            project = home
+        elif not managed_workspace:
             project = automation_workspace(workspace, home)
         install_options = {"release_assets": release_assets} if release_assets is not None else {}
         command = installed_automation_setup(home) or prepare_automation_setup(
@@ -1347,7 +1971,7 @@ def configure_automation(
         )
         if command is None:
             return {"status": "automation_runtime_unavailable"}
-        if managed_workspace:
+        if managed_workspace and not device_mode:
             project = managed_automation_workspace(home, bundle)
         probe = subprocess.run(
             [str(command), "automation", "--help"],
@@ -1355,13 +1979,16 @@ def configure_automation(
             cwd=project,
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            timeout=10,
+            timeout=30 if sys.platform == "win32" else 10,
             check=False,
         )
         if probe.returncode:
             return {"status": "automation_runtime_unavailable"}
+        option = ["--device"] if device_mode else ["--workspace", str(project)]
+        if agent == "dsh":
+            option.append("--register-host")
         result = subprocess.run(
-            [str(command), "automation", "--agent", agent, "--workspace", str(project)],
+            [str(command), "automation", "--agent", agent, *option],
             env=environment,
             cwd=project,
             input=json_bytes(
@@ -1372,26 +1999,52 @@ def configure_automation(
                 }
             ),
             capture_output=True,
-            timeout=60,
+            timeout=240 if agent == "dsh" else 180 if sys.platform == "win32" else 60,
             check=False,
         )
         response = (
             parse_json(result.stdout)
-            if not result.returncode and len(result.stdout) <= 4096
+            if (not result.returncode or agent == "dsh" and result.returncode == 3)
+            and len(result.stdout) <= 4096
             else None
         )
         if (
+            agent == "dsh"
+            and result.returncode == 3
+            and isinstance(response, dict)
+            and response.get("status") == "dsh_profile_action_required"
+        ):
+            return {"status": "dsh_profile_action_required"}
+        if (
             type(response) is dict
+            and result.returncode == 0
             and response.get("status") == "configured"
             and response.get("background_delivery") in ("running", "waiting", "unavailable")
+            and (not device_mode or response.get("mode") == "device")
         ):
-            return {
+            configured = {
                 "status": "configured",
                 "background_delivery": response["background_delivery"],
                 "host_review_required": agent == "codex",
                 "host_verified": False,
-                "workspace": str(project),
             }
+            if device_mode:
+                configured["mode"] = "device"
+                if agent == "hermes":
+                    executable = shutil.which("hermes", path=environment.get("PATH"))
+                    try:
+                        if not executable:
+                            fail("hermes_cli_unavailable")
+                        run_host(
+                            [executable, "plugins", "enable", "cloud-memory-hub"],
+                            environment,
+                            home,
+                        )
+                    except ConnectError:
+                        configured["enable_command"] = "hermes plugins enable cloud-memory-hub"
+            else:
+                configured["workspace"] = str(project)
+            return configured
     except ConnectError as error:
         return {"status": str(error)}
     except (OSError, UnicodeError, tarfile.TarError, subprocess.SubprocessError):
@@ -1410,7 +2063,9 @@ def connect(
     managed_workspace=False,
     expected_scope_id=None,
     release_assets=None,
+    require_device=False,
 ):
+    agent = AGENT_ALIASES.get(agent, agent)
     if managed_workspace and workspace is not None:
         fail("automation_workspace_conflict")
     origin, pairing_id, invitation = parse_link(link)
@@ -1432,6 +2087,7 @@ def connect(
                 "pairing_id": pairing_id,
                 "invitation_sha256": digest(invitation.encode()),
                 "claimant_secret": secrets.token_urlsafe(32),
+                "network": network,
                 "plans": {},
             }
             installation = Installation(directory, state)
@@ -1449,6 +2105,9 @@ def connect(
                 or not isinstance(state.get("plans"), dict)
             ):
                 fail("pending_state_invalid")
+            network_changed = state.get("network") != network
+            if network_changed:
+                state["network"] = network
             installation = Installation(directory, state)
         remote = (
             remote_factory(origin)
@@ -1466,6 +2125,8 @@ def connect(
                 "network": network_status,
                 "private_state": str(directory),
             }
+        if pending is not None and network_changed:
+            installation.save()
         if "bundle" not in state:
             value = remote.request(
                 "/hub/v1/pairings/claim",
@@ -1481,6 +2142,8 @@ def connect(
             state["bundle"] = bundle
             installation.save()
         bundle = validate_bundle(state["bundle"], origin)
+        if (require_device or agent == "dsh") and bundle.get("automation_mode") != "device":
+            fail("device_invitation_required")
         if expected_scope_id is not None and bundle["scope_id"] != expected_scope_id:
             fail("pairing_scope_mismatch")
         token = "cmhdev_v1_" + bundle["device_id"] + "_" + state["claimant_secret"]
@@ -1507,8 +2170,91 @@ def connect(
             "host_connection_verified": False,
             "network": network_status,
             "automation": automation,
+            **({"automation_mode": "device"} if bundle.get("automation_mode") == "device" else {}),
             "private_state": str(directory),
         }
+
+
+def detect_device_agents(home, env):
+    detected = []
+    for agent in ("claude", "codex", "opencode", "hermes"):
+        try:
+            config, _ = paths_for(agent, home, env)
+            if (
+                shutil.which(agent, path=env.get("PATH"))
+                or config.is_file()
+                or (agent == "codex" and codex_desktop_present(home, env))
+            ):
+                detected.append(agent)
+        except (ConnectError, OSError):
+            continue
+    if sys.platform in {"darwin", "win32"} and antigravity_present(home, env):
+        detected.append("antigravity")
+    if dsh_runtime(home, env) is not None:
+        detected.append("dsh")
+    try:
+        if workbuddy_runtime(home):
+            detected.append("workbuddy")
+    except (ConnectError, OSError):
+        pass
+    return detected
+
+
+def connect_installed(link, *, home=None, network="auto", report_json=False):
+    base = checked_path(Path(home).expanduser() if home is not None else Path.home())
+    env = agent_environment(base if home is not None else None)
+    agents = detect_device_agents(base, env)
+    if not agents:
+        fail("agent_not_installed")
+    results = []
+    for agent in agents:
+        try:
+            result = connect(link, agent, home=home, network=network, require_device=True)
+        except ConnectError as error:
+            if str(error) == "device_invitation_required":
+                raise
+            results.append({"agent": agent, "status": "connection_failed"})
+            continue
+        if result.get("status") == "network_action_required":
+            results.append({"agent": agent, "status": "network_action_required"})
+            break
+        automation = result.get("automation", {})
+        status = automation.get("status")
+        results.append(
+            {
+                "agent": agent,
+                "status": (
+                    "dsh_profile_action_required"
+                    if status == "dsh_profile_action_required"
+                    else "pending_host_enable"
+                    if automation.get("enable_command")
+                    else "pending_host_trust"
+                    if status == "configured" and automation.get("host_review_required")
+                    else "hooks_installed"
+                    if status == "configured"
+                    else "connection_failed"
+                    if agent == "dsh"
+                    else "mcp_configured"
+                ),
+            }
+        )
+    ready = {"hooks_installed", "pending_host_enable", "pending_host_trust"}
+    complete = len(results) == len(agents) and all(row["status"] in ready for row in results)
+    if report_json:
+        print(json.dumps({"status": "configured" if complete else "partial", "agents": results}))
+    else:
+        labels = {
+            "hooks_installed": "已安装用户级自动记忆，重新打开宿主后验证",
+            "pending_host_enable": "请运行 hermes plugins enable cloud-memory-hub",
+            "dsh_profile_action_required": "请打开并完全退出 DeepSeek Harness 桌面版，再重试原链接",
+            "pending_host_trust": "请按 Codex 提示审查并信任钩子",
+            "mcp_configured": "已配置 MCP，自动记忆组件待完成",
+            "connection_failed": "接入失败，可重试同一链接",
+            "network_action_required": "请先完成 Hub 网络配置",
+        }
+        for row in results:
+            print(row["agent"] + " · " + labels[row["status"]])
+    return 0 if complete else 3
 
 
 def recovery_message(code):
@@ -1530,6 +2276,8 @@ def recovery_message(code):
         )
     if code == "agent_not_installed":
         return "未找到选定 Agent 的命令。请先安装并启动该 Agent，或选择 generic 生成通用 MCP 配置。"
+    if code == "workbuddy_runtime_unavailable":
+        return "没有找到可安装用户级插件的 WorkBuddy 桌面包。可先在 WorkBuddy 中验证 MCP。"
     if code == "opencode_custom_config_requires_review":
         return (
             "检测到 OpenCode 自定义配置覆盖。官方 --global 命令"
@@ -1601,7 +2349,8 @@ def show_recovery_directory(args):
 def read_link_stdin():
     if sys.stdin.isatty():
         fail("invalid_link_input")
-    data = sys.stdin.buffer.read(MAX_LINK_BYTES + 1)
+    # Windows PowerShell can prepend a UTF-8 BOM to the native input stream.
+    data = sys.stdin.buffer.read(MAX_LINK_BYTES + len(BOM_UTF8) + 1).removeprefix(BOM_UTF8)
     if len(data) > MAX_LINK_BYTES:
         fail("invalid_link_input")
     data = data.removesuffix(b"\n").removesuffix(b"\r")
@@ -1654,10 +2403,19 @@ def write_connection_status(agent, result=None, *, error=None):
                 mcp="manual_import_required",
                 automation="unsupported",
             )
+        elif agent == "dsh" and automation.get("status") != "configured":
+            status["error"] = (
+                "dsh_profile_action_required"
+                if automation.get("status") == "dsh_profile_action_required"
+                else "automation_setup_failed"
+            )
         else:
             status.update(status="mcp_configured", mcp="configured")
             if automation.get("status") == "configured":
-                if automation.get("host_review_required") is True:
+                if automation.get("enable_command"):
+                    status.update(status="pending_host_enable", automation="hooks_installed")
+                    status["enable_command"] = automation["enable_command"]
+                elif automation.get("host_review_required") is True:
                     status.update(status="pending_host_trust", automation="pending_host_trust")
                 else:
                     status.update(status="pending_host_reload", automation="hooks_installed")
@@ -1672,6 +2430,7 @@ def write_connection_status(agent, result=None, *, error=None):
                     "automation_runtime_unavailable",
                     "automation_release_checksum_mismatch",
                     "automation_release_installation_failed",
+                    "automation_release_installation_timeout",
                     "automation_setup_failed",
                     "private_permissions_required",
                     "unsafe_path",
@@ -1681,11 +2440,103 @@ def write_connection_status(agent, result=None, *, error=None):
     print(json.dumps(status, sort_keys=True))
 
 
+def run_mcp_stdio(argv):
+    parser = argparse.ArgumentParser(prog="cloud-memory-connect mcp-stdio")
+    parser.add_argument("--state-dir", type=Path, required=True)
+    args = parser.parse_args(argv)
+    if sys.version_info < (3, 11):  # noqa: UP036 - downloaded standalone script
+        fail("python_311_required")
+    state_dir = checked_path(args.state_dir)
+    check_private(state_dir)
+    raw = read_file(state_dir / "pending.json", private=True)
+    if raw is None:
+        fail("pending_state_invalid")
+    state = parse_json(raw)
+    if (
+        not isinstance(state, dict)
+        or state.get("schema_version") != 1
+        or not isinstance(state.get("origin"), str)
+        or not isinstance(state.get("claimant_secret"), str)
+        or not SECRET.fullmatch(state["claimant_secret"])
+        or "bundle" not in state
+    ):
+        fail("pending_state_invalid")
+    origin = valid_origin(state["origin"])
+    bundle = validate_bundle(state["bundle"], origin)
+    token = "cmhdev_v1_" + bundle["device_id"] + "_" + state["claimant_secret"]
+    network = state.get("network", "auto")
+    if network not in {"auto", "environment", "direct"}:
+        network = "auto"
+    mcp_path = "/hub/v1/mcp/" + bundle["source_id"]
+    remote = None
+
+    def write_line(payload):
+        sys.stdout.buffer.write(
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+        )
+        sys.stdout.buffer.flush()
+
+    while line := sys.stdin.buffer.readline(MAX_BYTES + 1):
+        if len(line) > MAX_BYTES:
+            write_line(
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32600, "message": "file_too_large"},
+                }
+            )
+            continue
+        if not line.strip():
+            continue
+        try:
+            message = parse_json(line)
+        except ConnectError as error:
+            write_line(
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(error)}}
+            )
+            continue
+        if not isinstance(message, dict):
+            write_line(
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid_json"}}
+            )
+            continue
+        req_id = message.get("id")
+        is_notification = "id" not in message or req_id is None
+        try:
+            if remote is None:
+                candidate = Remote(origin, network=network)
+                if candidate.network_status["action_required"]:
+                    fail("network_action_required")
+                remote = candidate
+            reply = remote.request(
+                mcp_path, payload=message, token=token, notification=is_notification
+            )
+            if not is_notification:
+                write_line(reply)
+        except ConnectError as error:
+            if not is_notification:
+                write_line(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {"code": -32000, "message": str(error)},
+                    }
+                )
+    return 0
+
+
 def main(argv=None):
     # Downloaded scripts may run under a Windows console or a captured Agent pipe.
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    if args_list[:1] == ["mcp-stdio"]:
+        try:
+            return run_mcp_stdio(args_list[1:])
+        except ConnectError as error:
+            print(str(error), file=sys.stderr)
+            return 1
     parser = argparse.ArgumentParser(
         description="将当前 Agent 连接至 Cloud Memory Hub；不安装本地记忆核心。"
     )
@@ -1694,7 +2545,20 @@ def main(argv=None):
     source.add_argument("--link-stdin", action="store_true", help="从管道读取一条私有连接链接")
     parser.add_argument("--json-status", action="store_true", help="只输出不含凭证的 JSON 状态")
     parser.add_argument(
-        "--agent", choices=("claude", "codex", "opencode", "hermes", "generic"), required=True
+        "--agent",
+        choices=(
+            "claude",
+            "codex",
+            "opencode",
+            "hermes",
+            "workbuddy",
+            "dsh",
+            "antigravity",
+            "t3-code",
+            "generic",
+            "installed",
+        ),
+        required=True,
     )
     parser.add_argument("--home", type=Path, help="隔离安装根目录（测试或显式独立配置用）")
     workspace = parser.add_mutually_exclusive_group()
@@ -1708,12 +2572,17 @@ def main(argv=None):
         default="auto",
         help="Hub 网络路径；固定在无凭证健康检查选中的线路，不在写入结果未知后换线重放",
     )
-    args = parser.parse_args(argv)
+    args = parser.parse_args(args_list)
+    normalized_agent = AGENT_ALIASES.get(args.agent, args.agent)
     try:
         if sys.version_info < (3, 11):  # noqa: UP036 - downloaded standalone script
             fail("python_311_required")
         if args.link_stdin:
             args.link = read_link_stdin()
+        if normalized_agent == "installed":
+            return connect_installed(
+                args.link, home=args.home, network=args.network, report_json=args.json_status
+            )
         result = connect(
             args.link,
             args.agent,
@@ -1724,7 +2593,7 @@ def main(argv=None):
         )
     except ConnectError as error:
         if args.json_status:
-            write_connection_status(args.agent, error=str(error))
+            write_connection_status(normalized_agent, error=str(error))
             return 2 if str(error) == "network_action_required" else 1
         print(f"连接未完成（{error}）。" + recovery_message(str(error)), file=sys.stderr)
         show_recovery_directory(args)
@@ -1735,13 +2604,13 @@ def main(argv=None):
         }:
             try:
                 origin, _, _ = parse_link(args.link)
-                print(network_guidance(origin, args.agent), file=sys.stderr)
+                print(network_guidance(origin, normalized_agent), file=sys.stderr)
             except ConnectError:
                 pass
         return 1
     except (OSError, ValueError, TypeError, KeyError):
         if args.json_status:
-            write_connection_status(args.agent, error="local_state_unavailable")
+            write_connection_status(normalized_agent, error="local_state_unavailable")
             return 1
         print(
             "连接未完成（local_state_unavailable）。保留现场后重试，不要删除配对进度。",
@@ -1750,36 +2619,53 @@ def main(argv=None):
         return 1
     automation = result.get("automation", {})
     automation_incomplete = (
-        args.managed_workspace
-        and args.agent in {"claude", "codex"}
-        and automation.get("status") != "configured"
-    )
+        result.get("automation_mode") == "device"
+        and normalized_agent in DEVICE_AUTOMATION_AGENTS
+        or args.managed_workspace
+        and normalized_agent in AUTOMATION_AGENTS
+    ) and automation.get("status") not in {"configured", "unsupported_agent"}
     if args.json_status:
-        write_connection_status(args.agent, result)
+        write_connection_status(normalized_agent, result)
         if result.get("status") == "network_action_required":
             return 2
         return 3 if automation_incomplete else 0
     if result.get("status") == "network_action_required":
         origin, _, _ = parse_link(args.link)
-        print(network_guidance(origin, args.agent), file=sys.stderr)
+        print(network_guidance(origin, normalized_agent), file=sys.stderr)
         return 2
-    if args.agent == "generic":
+    if normalized_agent == "generic":
         print("远程 MCP 及身份验证通过，已生成通用配置；仍需将它添加到对应 Agent。")
+    elif normalized_agent == "dsh" and automation.get("status") != "configured":
+        print("已验证 Hub 和设备配对，DeepSeek Harness 插件待登记。")
     else:
         print(f"远程 MCP 及身份验证通过，已配置 {result['agent']} 的连接 {result['server']}。")
     if automation.get("status") == "configured":
-        print("已配置自动采集与接续。共享目录：" + repr(automation["workspace"]))
-        print("请在 Agent 中打开这个目录，随后在该项目里开始聊天。")
+        if automation.get("mode") == "device":
+            print("此 Agent 已安装用户级自动记忆。完成宿主信任后，可直接打开任意新会话。")
+        else:
+            print("已配置自动采集与接续。共享目录：" + repr(automation["workspace"]))
+            print("请在 Agent 中打开这个目录，随后在该项目里开始聊天。")
         if automation["host_review_required"]:
-            print("请在 Codex 首次审查并信任当前项目的 Cloud Memory Hub 钩子。")
+            print("请在 Codex 首次审查并信任 Cloud Memory Hub 钩子。")
+        if automation.get("enable_command"):
+            print("请在当前 Hermes 配置中启用插件，再打开新会话。")
+            print(automation["enable_command"])
         if automation["background_delivery"] == "unavailable":
             print("后台补传服务暂不可用，已配置的钩子仍会在对话时运行。")
-    elif args.agent in {"claude", "codex"}:
+    elif (
+        normalized_agent in AUTOMATION_AGENTS | DEVICE_AUTOMATION_AGENTS
+        and automation.get("status") != "unsupported_agent"
+    ):
         guidance = {
             "automation_workspace_required": "请在要共享的项目目录重试同一链接。",
             "automation_runtime_unavailable": "当前没有可用的配套自动采集客户端。",
             "automation_release_checksum_mismatch": "发行客户端校验失败，请重新执行同一链接。",
             "automation_release_installation_failed": "安装失败，请检查网络和磁盘空间后重试。",
+            "automation_release_installation_timeout": "依赖安装超时，进程已结束。请重试同一链接。",
+            "dsh_profile_action_required": (
+                "请先打开并完全退出 DeepSeek Harness 桌面版，再重试原链接。"
+                "CLI 用户请检查 Web Profile 的插件管理状态。"
+            ),
             "private_permissions_required": "专用目录须为当前用户私有，请检查权限后重试。",
             "unsafe_path": "专用目录路径不能包含符号链接，请检查后重试。",
         }
@@ -1788,7 +2674,7 @@ def main(argv=None):
             + guidance.get(automation.get("status"), "请检查项目钩子与客户端状态后重试同一链接。")
         )
     print("请重新连接 MCP 或重启该 Agent，让当前会话加载新连接与 Skill。尚未验证宿主实际调用。")
-    if args.agent == "generic":
+    if normalized_agent == "generic":
         print("通用 MCP 配置保存在私有目录：" + result["private_state"])
     return 3 if automation_incomplete else 0
 

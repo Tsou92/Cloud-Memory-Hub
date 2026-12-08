@@ -11,7 +11,7 @@
 ## 数据合同
 
 - 响应包含 schema_version=1、instance_id、scope_id、generated_at，以及 statistics、record_types、daily_activity、activity_timezone、activity_state、missing_timestamps。
-- statistics 包含 device_connections、agent_connections、shared_records、handoffs，均为非负整数。设备连接按有效来源的 device_id 去重；Agent 连接按 source_id 计数。有效权限为 events:write、memory:read、history:read 至少一项。
+- statistics 包含 device_connections、agent_connections、shared_records、handoffs，均为非负整数。device_connections 保留按有效来源的 device_id 去重的授权连接数。Agent 连接按 source_id 计数。有效权限为 events:write、memory:read、history:read 至少一项。
 - shared_records 是本项目当前未被忘记／删除屏蔽的接纳事件数，包括各个 revision；不是提炼后的 SDK 记忆条目数。record_types 固定为 conversation、remember、handoff、other 四项，分别提供 kind、label、count。handoff／remember 只识别 operation 中 agent_access_version=1 的对应元数据。
 - 继续调用既有已校验 suppressed(scope_id)；在结果发布前重新核对。近期正文继续走原 history-list/get 的完整性和隐私检查，摘要接口不返回正文、凭证、请求身份或另一项目的数据。
 - 七日活动按 Core 持久队列的服务端 created_at 统计；同时匹配接纳回执 request_id 与 receipt_id。日期为 UTC，包含当天和此前六日。来源消息时间、模型处理时间和页面加载时间均不替代接纳时间。
@@ -20,9 +20,17 @@
 
 ## 复用与兼容
 
-复用 cmh_event_receipts 的范围索引、已有来源／设备／grant 表，以及 Core main_database 的只读连接池读取队列时间元数据。分页读取必要的回执身份与 SQL 分类，避免向浏览器或 Python 投影全部正文；无新的索引库或数据迁移。所有显示名沿用隐私过滤和 React 文本渲染。
+复用 cmh_event_receipts 的范围索引、已有来源／设备／grant 表，以及 Core main_database 的只读连接池读取队列时间元数据。分页读取必要的回执身份与 SQL 分类，避免向浏览器或 Python 投影全部正文。总览接口的显示名沿用隐私过滤和 React 文本渲染。
 
 光球为本次生成的静态素材，以固定路径提供；与公共安装页面同样先校验 Host/Origin，只允许 GET/HEAD。登录页和连接引导只换样式，原凭证、签发、一次性消费与未知结果恢复行为保持。
+
+## 已授权电脑归类（FR-03、FR-12）
+
+一次性链接为每次 Agent 接入独立签发一份授权。管理员在「设备与接入」把这些授权归到已有电脑或创建电脑标签，支持修改或清除归属。旧授权初始待归类。显示名、网络地址和客户端标识只作为用户线索，不用于推断归属。
+
+- 管理员读取 `GET /hub/v1/devices` 时，响应追加 `computers` 列表，各授权记录追加 `computer_id`。管理员可用 `PUT /hub/v1/devices/{device_id}/computer` 写入归属。用旧归属检查并发修改。未确认的写入可刷新核对或重试同一选择。
+- 总览追加 `computers.authorized` 和 `computers.unassigned_connections`。持有当前项目有效权限的授权按所属电脑去重，待归类数按授权 ID 去重。Agent 来源继续以有效授权及来源状态为条件，按 `source_id` 计数。因此断开来源只更新 Agent 计数，撤销电脑上最后一条项目授权会更新电脑计数。
+- 在既有配置库中增加仅用于管理展示的 `cmh_computers` 和 `cmh_computer_assignments`，运行后台时以单个事务初始化。沿用配置库备份快照和 SQLite 外键，不改动授权表、设备修订、历史来源、客户端协议或库版本。旧备份升级后可直接使用待归类状态。旧镜像可继续打开带有新表的库，原授权接口照常工作。
 
 ## 验证场景
 
