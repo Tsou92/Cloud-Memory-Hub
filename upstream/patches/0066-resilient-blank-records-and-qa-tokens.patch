@@ -1,0 +1,262 @@
+diff --git a/memhub/apps/core/src/one_memory/hy_memory_bridge.py b/memhub/apps/core/src/one_memory/hy_memory_bridge.py
+index c7a9c6a..3a90ec4 100644
+--- a/memhub/apps/core/src/one_memory/hy_memory_bridge.py
++++ b/memhub/apps/core/src/one_memory/hy_memory_bridge.py
+@@ -1550,9 +1550,15 @@ class HyMemoryBridge:
+         for item in sorted(hits, key=_hy_score, reverse=True):
+             memory_id = item.get("memory_id") or item.get("id")
+             if isinstance(memory_id, str) and memory_id not in seen:
+-                seen.add(memory_id)
+                 formatted_content = item.get("content")
+                 member_ids, formatting_complete = _formatted_member_ids(item)
++                if (
++                    isinstance(formatted_content, str)
++                    and not formatted_content.strip()
++                    and not member_ids
++                ):
++                    continue
++                seen.add(memory_id)
+                 found.append(
+                     SemanticMemoryHit(
+                         memory_id=memory_id,
+@@ -2586,6 +2592,19 @@ def _sdk_source_raw_ids(raw: Mapping[str, object]) -> tuple[str, ...]:
+     )
+ 
+ 
++def _is_blank_memory_row(raw: object) -> bool:
++    if not isinstance(raw, Mapping):
++        return False
++    memory_id = raw.get("memory_id")
++    content = raw.get("content")
++    return (
++        isinstance(memory_id, str)
++        and bool(memory_id.strip())
++        and isinstance(content, str)
++        and not content.strip()
++    )
++
++
+ def _sdk_memory_page(raw: object, *, limit: int, offset: int) -> HySdkMemoryPage:
+     if not isinstance(raw, Mapping):
+         raise HyMemoryBridgeError("hy_memory_list_shape_unknown")
+@@ -2604,6 +2623,8 @@ def _sdk_memory_page(raw: object, *, limit: int, offset: int) -> HySdkMemoryPage
+         rows.extend(bucket[rows_name])
+     deduplicated: dict[str, HySdkMemoryRecord] = {}
+     for row in rows:
++        if _is_blank_memory_row(row):
++            continue
+         record = _sdk_memory_record(row)
+         deduplicated.setdefault(record.memory_id, record)
+     return HySdkMemoryPage(
+diff --git a/memhub/apps/core/src/one_memory/sdk_memory_qa.py b/memhub/apps/core/src/one_memory/sdk_memory_qa.py
+index f82f1e4..b363fb8 100644
+--- a/memhub/apps/core/src/one_memory/sdk_memory_qa.py
++++ b/memhub/apps/core/src/one_memory/sdk_memory_qa.py
+@@ -452,6 +452,7 @@ def _sdk_answer_request(
+                 "options": {"temperature": 0.1, "num_predict": 768},
+             },
+         )
++    max_tokens = 2048 if not profile.disable_thinking else 768
+     if profile.provider_kind is ProviderKind.ANTHROPIC:
+         messages[0]["content"] += (
+             " 仅返回 JSON 对象，字段为 answer（字符串）和 citations（memory_id 字符串数组）。"
+@@ -459,7 +460,7 @@ def _sdk_answer_request(
+         payload = hy_anthropic_build_payload(
+             messages,
+             model=profile.model,
+-            max_tokens=768,
++            max_tokens=max_tokens,
+             temperature=0.1,
+         )
+         attach_disable_thinking(profile, payload)
+@@ -474,7 +475,7 @@ def _sdk_answer_request(
+         "messages": messages,
+         "stream": stream,
+         "temperature": 0.1,
+-        "max_tokens": 768,
++        "max_tokens": max_tokens,
+     }
+     if profile.capabilities.structured_output:
+         payload["response_format"] = {
+diff --git a/memhub/apps/core/tests/test_hy_memory_bridge.py b/memhub/apps/core/tests/test_hy_memory_bridge.py
+index 996faf6..d7fb10a 100644
+--- a/memhub/apps/core/tests/test_hy_memory_bridge.py
++++ b/memhub/apps/core/tests/test_hy_memory_bridge.py
+@@ -1941,3 +1941,87 @@ def test_native_mutation_delta_reads_chat_status_from_the_sdk() -> None:
+ 
+     assert result.retired_memory_ids == ("old-chat",)
+     assert result.superseded_memory_ids == {"old-chat": ("new-chat",)}
++
++
++def test_sdk_memory_page_skips_legacy_blank_content_rows_but_rejects_malformed_rows() -> None:
++    from one_memory.hy_memory_bridge import _sdk_memory_page
++
++    page = _sdk_memory_page(
++        {
++            "vdb": {
++                "memories": [
++                    {
++                        "memory_id": "blank-legacy-1",
++                        "content": "",
++                        "layer": "l2_fact",
++                        "status": "active",
++                    },
++                    {
++                        "memory_id": "whitespace-legacy-2",
++                        "content": "   ",
++                        "layer": "l2_fact",
++                        "status": "active",
++                    },
++                    {
++                        "memory_id": "valid-1",
++                        "content": "合成有效记忆",
++                        "layer": "l2_fact",
++                        "status": "active",
++                    },
++                ],
++                "total": 3,
++            }
++        },
++        limit=10,
++        offset=0,
++    )
++    assert [record.memory_id for record in page.memories] == ["valid-1"]
++    assert page.total == 3
++
++    for bad_row in (
++        "not-a-mapping",
++        {"memory_id": "", "content": ""},
++        {"memory_id": "missing-content"},
++        {"memory_id": "non-str-content", "content": 123},
++    ):
++        with pytest.raises(HyMemoryBridgeError, match="hy_memory_record_shape_unknown"):
++            _sdk_memory_page(
++                {"vdb": {"memories": [bad_row], "total": 1}},
++                limit=10,
++                offset=0,
++            )
++
++
++def test_search_memories_skips_blank_content_hit_without_members(tmp_path) -> None:
++    client = FakeHyMemoryClient(
++        {"success": True},
++        search_result={
++            "memories": [
++                {"memory_id": "blank-1", "content": "", "score": 0.99},
++                {"memory_id": "whitespace-2", "content": "  \n ", "score": 0.95},
++                {"memory_id": "valid-1", "content": "有效记忆正文", "score": 0.8},
++                {"memory_id": "id-only-2", "score": 0.7},
++            ]
++        },
++    )
++    bridge = HyMemoryBridge(
++        profile=snapshot(
++            ProviderKind.OLLAMA,
++            base_url="http://127.0.0.1:11434",
++            has_api_key=False,
++        ),
++        api_key=None,
++        data_dir=tmp_path,
++        client=client,
++    )
++
++    hits = asyncio.run(
++        bridge.search_memories(
++            "你好",
++            user_id="local",
++            agent_id="*",
++            limit=6,
++        )
++    )
++
++    assert [hit.memory_id for hit in hits] == ["valid-1", "id-only-2"]
+diff --git a/memhub/apps/core/tests/test_sdk_memory_qa.py b/memhub/apps/core/tests/test_sdk_memory_qa.py
+index 2125659..e27eb27 100644
+--- a/memhub/apps/core/tests/test_sdk_memory_qa.py
++++ b/memhub/apps/core/tests/test_sdk_memory_qa.py
+@@ -379,3 +379,85 @@ def test_openai_compatible_without_structured_output_requests_prompted_json(stre
+             assert result.memories[0].memory_id == "memory-1"
+ 
+     asyncio.run(scenario())
++
++
++@pytest.mark.parametrize(
++    "disable_thinking,expected_max_tokens",
++    [
++        (False, 2048),
++        (True, 768),
++    ],
++)
++def test_openai_compatible_thinking_budget_scales_max_tokens(
++    disable_thinking: bool,
++    expected_max_tokens: int,
++) -> None:
++    from datetime import UTC, datetime
++    import json
++
++    import httpx
++
++    from one_memory.model_profiles import ModelCapabilities, ModelProfile, ProviderKind
++
++    seen_max_tokens: list[int] = []
++
++    def handler(request):
++        payload = json.loads(request.content)
++        seen_max_tokens.append(payload["max_tokens"])
++        return httpx.Response(
++            200,
++            json={
++                "choices": [
++                    {
++                        "message": {
++                            "content": json.dumps(
++                                {"citations": ["memory-1"], "answer": "你偏好本地优先。"},
++                                ensure_ascii=False,
++                            )
++                        }
++                    }
++                ]
++            },
++        )
++
++    profile = ModelProfile(
++        profile_id="profile-thinking",
++        name="Synthetic Thinking",
++        provider_kind=ProviderKind.OPENAI_COMPATIBLE,
++        base_url="https://api.example.invalid/v1",
++        model="synthetic-reasoning-model",
++        has_api_key=True,
++        has_configured_api_key=True,
++        credential_state="available",
++        timeout_seconds=30,
++        max_concurrency=2,
++        context_window=None,
++        disable_thinking=disable_thinking,
++        capabilities=ModelCapabilities(
++            endpoint_reachable=True,
++            model_available=True,
++            structured_output=True,
++            embedding_available=True,
++        ),
++        revision=1,
++        is_active=True,
++        created_at=datetime.now(UTC),
++        updated_at=datetime.now(UTC),
++    )
++
++    class ProfilesStub:
++        def active(self, _secrets):
++            return profile
++
++        def resolve_snapshot_secret(self, _profile_id, _revision, _secrets):
++            return "synthetic-credential"
++
++    answerer = SdkMemoryAnswerer(
++        bridge=Bridge(),
++        profiles=ProfilesStub(),
++        secrets=object(),
++        transport=httpx.MockTransport(handler),
++    )
++    result = asyncio.run(answerer.answer("偏好是什么？"))
++    assert result.mode == "generated"
++    assert seen_max_tokens == [expected_max_tokens]

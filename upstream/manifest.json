@@ -329,6 +329,11 @@
       "path": "patches/0065-sdk-qa-prompted-json.patch",
       "scope": "request_prompted_json_and_unfence_streamed_answers_when_openai_compatible_gateways_omit_json_schema",
       "digest": "sha256:13cb564e945d0648849185ed3f889b2de14a1cfe9c8ee4cd7ad3021569a80db7"
+    },
+    {
+      "path": "patches/0066-resilient-blank-records-and-qa-tokens.patch",
+      "scope": "skip_legacy_blank_content_memory_rows_in_search_and_list_and_raise_qa_token_budget_when_thinking_is_enabled",
+      "digest": "sha256:b353deab1133352b353a262c4195640d6da7a4489aa99aec77ea323d2ef13b78"
     }
   ]
 }

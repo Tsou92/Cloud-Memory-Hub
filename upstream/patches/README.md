@@ -103,3 +103,9 @@
 - 触发：`model_probe.py` 允许拒绝 `response_format: json_schema` 的 OpenAI 兼容端点（如 DeepSeek、部分国产及中转模型）通过提示词 JSON 探测并将 `capabilities.structured_output` 记为 `False`、`model_available` 记为 `True`。但 `sdk_memory_qa.py` 在 `structured_output=False` 时省略了 `response_format`，却只在 `ANTHROPIC` 分支追加了 JSON 输出格式指令，漏掉了 `OPENAI_COMPATIBLE` 分支，导致模型返回纯文本并在 `_parse_model_answer` 稳定报 `memory_answer_invalid_model_output`。
 - 修复：在 `sdk_memory_qa.py` 中对 `structured_output=False` 的 OpenAI 兼容请求显式补充 JSON 对象输出约束（要求 `answer` 和 `citations` 字段且不输出 JSON 以外内容），并在 `memory_qa.py` 的 `_StreamingAnswerReader.finish()` 中复用 `_unfence` 兼容带 Markdown 代码围栏的 JSON 输出；不放松任何 schema、引用归属或权限复核。
 - 验证：新增上游回归 `test_openai_compatible_without_structured_output_requests_prompted_json` 与 Hub 端 `test_console_qa.py` OpenAI 兼容无 `structured_output` 问答回归。
+
+## 0066-resilient-blank-records-and-qa-tokens.patch
+
+- 触发：历史上写入向量库的个别空正文 `l2_fact` 记录在简短问候（如“你好”“hello”）的向量检索或记忆库分页中命中后，`_sdk_memory_record` 抛出 `HyMemoryBridgeError("hy_memory_record_shape_unknown")`，使整次搜索、列表页与「问记忆」退化为 `503 read_unavailable`；同时启用思考模式的模型（`disable_thinking=False`）在问答链路中 `max_tokens=768` 容易在思考阶段耗尽预算并截断 JSON。
+- 修复：在 `hy_memory_bridge.py` 中，`_sdk_memory_page` 仅跳过拥有非空字符串 `memory_id` 且 `content` 为空白字符串的遗留记录（其余非映射、缺字段或非字符串类型仍严格 fail-closed 报错），`search_memories` 跳过无成员 ID 且显式空正文的命中项；在 `sdk_memory_qa.py` 中，当 `disable_thinking=False` 时将 `max_tokens` 提升为 `2048`，关闭思考模式时维持 `768`。
+- 验证：新增 `test_sdk_memory_page_skips_legacy_blank_content_rows_but_rejects_malformed_rows`、`test_search_memories_skips_blank_content_hit_without_members` 与 `test_openai_compatible_thinking_budget_scales_max_tokens`，配合 Hub 端 `test_remote_read_resilience.py` 与 `test_console_qa.py` 回归测试。

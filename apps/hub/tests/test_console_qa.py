@@ -511,3 +511,61 @@ def test_openai_compatible_without_json_schema_answers_and_handles_empty_greetin
             assert greeting_events[-1]["memories"] == []
 
     asyncio.run(scenario())
+
+
+def test_console_qa_skips_legacy_blank_memory_hit_instead_of_read_unavailable(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from one_memory.hy_memory_bridge import HyMemoryBridgeError
+
+    config = config_for(tmp_path)
+
+    async def scenario():
+        async with fixture(config) as (app, web):
+            _, _, results, _, event, _ = await produce(app, web, config, monkeypatch)
+            admin = {"Authorization": "Bearer " + config.admin_token}
+            valid_id = results[0]["memory_ids"][0]
+            blank_id = str(uuid4())
+            real_bridge = app.core.state.cmh_reads.bridge
+
+            class _BridgeWithBlankHit:
+                def __init__(self, inner, hits):
+                    self._inner = inner
+                    self._hits = hits
+
+                async def search_memories(self, query, *, user_id, agent_id, limit):
+                    return tuple(
+                        SimpleNamespace(memory_id=mid, member_ids=()) for mid in self._hits
+                    )
+
+                async def get_sdk_memory(self, memory_id):
+                    if memory_id == blank_id:
+                        raise HyMemoryBridgeError("hy_memory_record_shape_unknown")
+                    return await self._inner.get_sdk_memory(memory_id)
+
+                async def enrich_memory(self, record):
+                    return await self._inner.enrich_memory(record)
+
+            # Blank hit ahead of a valid hit: extractive QA succeeds with the valid hit.
+            app.core.state.cmh_reads.bridge = lambda: _BridgeWithBlankHit(
+                real_bridge(), (blank_id, valid_id)
+            )
+            mixed = await ask(web, admin, event["scope_id"], path=STREAM, question="你好")
+            mixed_events = sse_events(mixed)
+            assert [item["type"] for item in mixed_events] == ["recall", "delta", "final"]
+            assert mixed_events[-1]["mode"] == "extractive"
+            assert [m["memory_id"] for m in mixed_events[-1]["memories"]] == [valid_id]
+
+            # Blank-only hit: returns empty mode cleanly instead of 503 read_unavailable.
+            app.core.state.cmh_reads.bridge = lambda: _BridgeWithBlankHit(
+                real_bridge(), (blank_id,)
+            )
+            blank_only = await ask(web, admin, event["scope_id"], path=STREAM, question="你好")
+            blank_events = sse_events(blank_only)
+            assert [item["type"] for item in blank_events] == ["recall", "delta", "final"]
+            assert blank_events[-1]["mode"] == "empty"
+            assert blank_events[-1]["memories"] == []
+
+    asyncio.run(scenario())
