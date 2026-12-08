@@ -1,9 +1,16 @@
 import asyncio
+from types import SimpleNamespace
 
+import pytest
 from cloud_memory_hub.privacy import CredentialFilter
-from cloud_memory_hub.read_contract import ListRequest
+from cloud_memory_hub.read_contract import ListRequest, SearchRequest
+from cloud_memory_hub.remote_access import AccessError
 from cloud_memory_hub.remote_read import RemoteRead
-from one_memory.hy_memory_bridge import HySdkMemoryPage, HySdkMemoryRecord
+from one_memory.hy_memory_bridge import (
+    HyMemoryBridgeError,
+    HySdkMemoryPage,
+    HySdkMemoryRecord,
+)
 
 
 class _Access:
@@ -55,3 +62,52 @@ def test_one_failed_hydration_or_lineage_does_not_hide_the_library():
     )
     assert {item.record_id for item in page.items} == {"a", "b"}
     assert all(item.kind == "memory" for item in page.items)
+
+
+def test_search_skips_blank_record_shape_error_but_fails_closed_on_backend_error():
+    class _SearchBridge:
+        def __init__(self, hits, failure_kind="hy_memory_record_shape_unknown"):
+            self.hits = hits
+            self.failure_kind = failure_kind
+
+        async def search_memories(self, query, *, user_id, agent_id, limit):
+            return tuple(SimpleNamespace(memory_id=hit, member_ids=()) for hit in self.hits)
+
+        async def get_sdk_memory(self, memory_id):
+            if memory_id == "blank":
+                raise HyMemoryBridgeError(self.failure_kind)
+            return _record(memory_id)
+
+    reader = RemoteRead(_Access(), lambda: _SearchBridge(("blank", "valid")))
+    page = asyncio.run(
+        reader.query(
+            "memory-search",
+            SearchRequest(scope_id="global", query="你好", limit=6),
+            privacy=CredentialFilter(),
+        )
+    )
+    assert [item.record_id for item in page.items] == ["valid"]
+
+    empty_reader = RemoteRead(_Access(), lambda: _SearchBridge(("blank",)))
+    empty_page = asyncio.run(
+        empty_reader.query(
+            "memory-search",
+            SearchRequest(scope_id="global", query="你好", limit=1),
+            privacy=CredentialFilter(),
+        )
+    )
+    assert empty_page.items == ()
+
+    failing_reader = RemoteRead(
+        _Access(), lambda: _SearchBridge(("blank", "valid"), failure_kind="hy_memory_get_failed")
+    )
+    with pytest.raises(AccessError) as exc_info:
+        asyncio.run(
+            failing_reader.query(
+                "memory-search",
+                SearchRequest(scope_id="global", query="你好", limit=6),
+                privacy=CredentialFilter(),
+            )
+        )
+    assert exc_info.value.code == "read_unavailable"
+    assert exc_info.value.status == 503

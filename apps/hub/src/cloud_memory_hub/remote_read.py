@@ -5,7 +5,7 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from one_memory.hy_memory_bridge import HyMemoryBridge, HySdkMemoryRecord
+from one_memory.hy_memory_bridge import HyMemoryBridge, HyMemoryBridgeError, HySdkMemoryRecord
 from starlette.concurrency import run_in_threadpool
 
 from cloud_memory_hub.privacy import CredentialFilter, PrivacyError
@@ -198,7 +198,12 @@ class RemoteRead:
                         limited = True
                         break
                     seen.add(memory_id)
-                    record = await bridge.get_sdk_memory(memory_id)
+                    try:
+                        record = await bridge.get_sdk_memory(memory_id)
+                    except HyMemoryBridgeError as error:
+                        if str(error) == "hy_memory_record_shape_unknown":
+                            continue
+                        raise
                     if visible(record, history=False):
                         records.append(record)
                     if len(records) >= request.limit:
