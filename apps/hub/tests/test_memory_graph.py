@@ -346,3 +346,101 @@ def test_archive_failure_is_atomic_and_completed_recovery_never_writes(tmp_path,
                 )
 
     asyncio.run(scenario())
+
+
+def test_bounded_display_lineage_stops_at_limit_and_shares_page_cache(tmp_path, monkeypatch):
+    from cloud_memory_hub.chat_graph import ChatGraph
+    from cloud_memory_hub.memory_graph import MemoryGraph
+    from cloud_memory_hub.output_lineage import _digest
+    from cloud_memory_hub.reconcile_graph import ReconcileGraph
+
+    config = config_for(tmp_path)
+
+    async def scenario():
+        async with fixture(config) as (app, web):
+            jobs, requests, results, _, event = await produce(app, web, config, monkeypatch)
+            lineage = app.core.state.cmh_lineage
+            target = results[-1]["memory_ids"][0]
+            scope = event["scope_id"]
+            record = await _sdk_library_bridge(app.core).get_sdk_memory(target)
+            assert record is not None
+
+            # 1. Bounded BFS stops once `limit` verified originals are collected,
+            #    without expanding deeper historical cmhm: nodes.
+            with app.core.state.cmh_ingest._database() as db:
+                bounded_graph = ReconcileGraph(
+                    db,
+                    app.core.state.cmh_ingest.access.instance_id,
+                    scope,
+                    lineage._stored_links,
+                    _digest,
+                )
+                bounded_chat = ChatGraph(bounded_graph)
+                bounded_mem = MemoryGraph(bounded_graph, bounded_chat)
+                bounded = bounded_mem.original_parents([(jobs[2], target)], limit=2)
+                assert len(bounded) >= 2
+                assert "cmhm:" + jobs[2] in bounded_mem.nodes
+                assert "cmhm:" + jobs[1] not in bounded_mem.nodes
+
+                # Unbounded traversal (used by governance) still walks every hop.
+                full_graph = ReconcileGraph(
+                    db,
+                    app.core.state.cmh_ingest.access.instance_id,
+                    scope,
+                    lineage._stored_links,
+                    _digest,
+                )
+                full_chat = ChatGraph(full_graph)
+                full_mem = MemoryGraph(full_graph, full_chat)
+                full = full_mem.original_parents([(jobs[2], target)])
+                assert {"cmhe:" + job for job in jobs} <= full
+                assert {"cmhm:" + jobs[2], "cmhm:" + jobs[1]} <= set(full_mem.nodes)
+
+            # 2. Batch enrich_many shares verified graph caches across items on a page.
+            entry_misses = []
+            original_entry = ReconcileGraph.entry
+
+            def counted_entry(self, receipt):
+                if receipt not in self.entries:
+                    entry_misses.append(receipt)
+                return original_entry(self, receipt)
+
+            monkeypatch.setattr(ReconcileGraph, "entry", counted_entry)
+            single = await lineage.enrich(record)
+            single_misses = len(entry_misses)
+            entry_misses.clear()
+
+            batch = await lineage.enrich_many([record, record], tolerate_errors=True)
+            assert len(batch) == 2
+            assert batch[0].source_raw_ids == single.source_raw_ids
+            assert batch[1].source_raw_ids == single.source_raw_ids
+            assert len(entry_misses) == single_misses
+
+            # 3. If a shared page cache hits governance_scan_limit on a sibling item,
+            #    enrich_many retries that item with a fresh graph and still succeeds.
+            original_new_graphs = lineage._new_graphs
+            created = []
+
+            def tracked_new_graphs(db, scope_id):
+                graphs = original_new_graphs(db, scope_id)
+                created.append(graphs)
+                return graphs
+
+            monkeypatch.setattr(lineage, "_new_graphs", tracked_new_graphs)
+            original_refs = lineage._references_in_db
+            injected = {"fired": False}
+
+            def fail_once_on_shared(db, rec, scope_id, profile=None, graphs=None):
+                if graphs is not None and graphs[0].entries and not injected["fired"]:
+                    injected["fired"] = True
+                    raise GovernanceError("governance_scan_limit")
+                return original_refs(db, rec, scope_id, profile=profile, graphs=graphs)
+
+            monkeypatch.setattr(lineage, "_references_in_db", fail_once_on_shared)
+            recovered = await lineage.enrich_many([record, record], tolerate_errors=False)
+            assert injected["fired"] is True
+            assert len(created) == 2
+            assert recovered[0].source_raw_ids == single.source_raw_ids
+            assert recovered[1].source_raw_ids == single.source_raw_ids
+
+    asyncio.run(scenario())

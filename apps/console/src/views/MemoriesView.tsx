@@ -115,6 +115,7 @@ export function MemoriesView({
       detailAbort.current?.abort();
       const controller = new AbortController();
       detailAbort.current = controller;
+      setDetail((prev) => (prev && prev.record_id === recordId ? prev : null));
       setDetailLoading(true);
       setDetailError("");
       setEditing(false);
@@ -131,7 +132,10 @@ export function MemoriesView({
           setDraft(page.items[0].content);
         }
       } catch (reason) {
-        if (!controller.signal.aborted) setDetailError(hubErrorMessage(reason));
+        if (!controller.signal.aborted) {
+          setDetail((prev) => (prev && prev.record_id === recordId ? prev : null));
+          setDetailError(hubErrorMessage(reason));
+        }
       } finally {
         if (!controller.signal.aborted) setDetailLoading(false);
       }
@@ -141,7 +145,10 @@ export function MemoriesView({
 
   useEffect(() => {
     if (selectedId) void loadDetail(selectedId);
-    return () => detailAbort.current?.abort();
+    const activeDetail =
+    detail && selectedId && detail.record_id === selectedId ? detail : null;
+
+  return () => detailAbort.current?.abort();
   }, [selectedId, loadDetail]);
 
   function handleSearchSubmit(event: FormEvent) {
@@ -201,6 +208,9 @@ export function MemoriesView({
       setSaving(false);
     }
   }
+
+  const activeDetail =
+    detail && selectedId && detail.record_id === selectedId ? detail : null;
 
   return (
     <div className="cmh-page">
@@ -360,7 +370,10 @@ export function MemoriesView({
               {items.map((item) => {
                 const meta = layerMeta(item.layer);
                 const selected = item.record_id === selectedId;
-                return (
+                const activeDetail =
+    detail && selectedId && detail.record_id === selectedId ? detail : null;
+
+  return (
                   <li key={item.record_id}>
                     <button
                       type="button"
@@ -408,19 +421,34 @@ export function MemoriesView({
 
           {/* Detail & Inline Correction Pane */}
           <section className="cmh-detail-pane" aria-label="记忆详情">
-            {detailLoading && !detail ? (
+            {detailLoading && !activeDetail ? (
               <p className="cmh-muted">正在读取记忆详情…</p>
-            ) : !detail ? (
+            ) : !activeDetail && detailError && selectedId ? (
+              <div className="cmh-stack">
+                <p role="alert" className="cmh-alert cmh-alert--danger">
+                  {detailError}
+                </p>
+                <div className="cmh-inline-actions">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void loadDetail(selectedId)}
+                  >
+                    <RefreshCw size={14} /> 重试
+                  </Button>
+                </div>
+              </div>
+            ) : !activeDetail ? (
               <p className="cmh-muted">在左侧选择一条记忆查看完整正文、来源依据或执行修改。</p>
             ) : (
               <div className="cmh-stack">
                 <header className="cmh-detail-pane__header">
                   <div className="cmh-detail-pane__badges">
-                    <Badge tone={layerMeta(detail.layer).tone}>
-                      {layerMeta(detail.layer).label}
+                    <Badge tone={layerMeta(activeDetail.layer).tone}>
+                      {layerMeta(activeDetail.layer).label}
                     </Badge>
                     <span className="cmh-mono cmh-muted">
-                      {formatFullTimestamp(detail.memory_at)}
+                      {formatFullTimestamp(activeDetail.memory_at)}
                     </span>
                   </div>
                   <div className="cmh-inline-actions">
@@ -428,14 +456,14 @@ export function MemoriesView({
                       <Button
                         variant="secondary"
                         size="sm"
-                        disabled={detail.next_content_offset !== null}
+                        disabled={activeDetail.next_content_offset !== null}
                         title={
-                          detail.next_content_offset !== null
+                          activeDetail.next_content_offset !== null
                             ? "请先加载完整正文后再编辑"
                             : undefined
                         }
                         onClick={() => {
-                          setDraft(detail.content);
+                          setDraft(activeDetail.content);
                           setEditing(true);
                         }}
                       >
@@ -447,11 +475,11 @@ export function MemoriesView({
                       size="sm"
                       onClick={() => {
                         setPendingSources([
-                          ...new Set(detail.source_raw_ids.filter(Boolean)),
+                          ...new Set(activeDetail.source_raw_ids.filter(Boolean)),
                         ]);
                         setRetainedSources([]);
                         setNotice("");
-                        setGovernanceId(detail.record_id);
+                        setGovernanceId(activeDetail.record_id);
                       }}
                     >
                       <Trash2 size={14} /> 忘记 / 删除
@@ -482,7 +510,7 @@ export function MemoriesView({
                       <Button
                         variant="primary"
                         loading={saving}
-                        disabled={!draft.trim() || draft === detail.content}
+                        disabled={!draft.trim() || draft === activeDetail.content}
                         onClick={() => void saveCorrection()}
                       >
                         保存修改
@@ -491,7 +519,7 @@ export function MemoriesView({
                         variant="ghost"
                         disabled={saving}
                         onClick={() => {
-                          setDraft(detail.content);
+                          setDraft(activeDetail.content);
                           setEditing(false);
                         }}
                       >
@@ -501,8 +529,8 @@ export function MemoriesView({
                   </div>
                 ) : (
                   <div className="cmh-detail-body">
-                    <p className="cmh-prose">{detail.content}</p>
-                    {detail.next_content_offset !== null ? (
+                    <p className="cmh-prose">{activeDetail.content}</p>
+                    {activeDetail.next_content_offset !== null ? (
                       <Button
                         variant="secondary"
                         size="sm"
@@ -518,12 +546,12 @@ export function MemoriesView({
                 <div className="cmh-detail-meta">
                   <div>
                     <span>记忆 ID</span>
-                    <code className="cmh-mono">{detail.record_id}</code>
+                    <code className="cmh-mono">{activeDetail.record_id}</code>
                   </div>
-                  {detail.agent_id ? (
+                  {activeDetail.agent_id ? (
                     <div>
                       <span>产出标识</span>
-                      <code className="cmh-mono">{detail.agent_id}</code>
+                      <code className="cmh-mono">{activeDetail.agent_id}</code>
                     </div>
                   ) : null}
                 </div>
@@ -531,9 +559,9 @@ export function MemoriesView({
                 {/* Source Provenance Chips */}
                 <div className="cmh-provenance-box">
                   <h4>来源依据追溯</h4>
-                  {detail.source_raw_ids.filter(Boolean).length > 0 ? (
+                  {activeDetail.source_raw_ids.filter(Boolean).length > 0 ? (
                     <div className="cmh-chip-list">
-                      {detail.source_raw_ids.filter(Boolean).map((rawId, idx) => (
+                      {activeDetail.source_raw_ids.filter(Boolean).map((rawId, idx) => (
                         <button
                           key={rawId}
                           type="button"
@@ -549,7 +577,7 @@ export function MemoriesView({
                   ) : (
                     <p className="cmh-muted">该记忆条目未附带可打开的原始记录引用。</p>
                   )}
-                  {detail.references_truncated ? (
+                  {activeDetail.references_truncated ? (
                     <small className="cmh-muted">
                       仅展示前段关联引用，完整影响范围可在「忘记 / 删除」预览中查看。
                     </small>

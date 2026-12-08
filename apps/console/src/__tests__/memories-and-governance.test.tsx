@@ -236,4 +236,162 @@ describe("Memories master-detail editing, source provenance drawer, and Governan
     });
     expect(screen.getByRole("button", { name: "查看保留来源" })).toBeTruthy();
   });
+
+  it("clears previous detail content and actions when switching to a card whose memory-get fails, and allows retry", async () => {
+    const SECOND_ID = "mem_synthetic_002";
+    let secondAttempts = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/hub/v1/console/bootstrap")) {
+        return jsonResponse({
+          schema_version: 1,
+          mode: "hub",
+          product: "Cloud Memory Hub",
+          instance_id: INSTANCE,
+          version: "0.1.27",
+          build_revision: null,
+          features: ["scoped_console_reads", "scoped_console_ask"],
+          projects: [{ scope_id: SCOPE, display_name: "研发项目" }],
+          next_offset: null,
+          global_scope: { scope_id: "global", display_name: "全局偏好" },
+        });
+      }
+      if (url.includes("/hub/v1/console/read/memory-list")) {
+        return jsonResponse({
+          schema_version: 1,
+          authority: "administrator",
+          instance_id: INSTANCE,
+          scope_id: SCOPE,
+          operation: "memory-list",
+          content_trust: "untrusted_history",
+          items: [
+            {
+              record_id: MEM_ID,
+              kind: "memory",
+              content: "第一条记忆：已有详情内容",
+              content_offset: 0,
+              next_content_offset: null,
+              layer: "l2_fact",
+              agent_id: "claude",
+              session_id: null,
+              source: null,
+              source_raw_ids: [RAW_ID],
+              memory_at: 1763431200,
+            },
+            {
+              record_id: SECOND_ID,
+              kind: "memory",
+              content: "第二条记忆：首次读取临时失败",
+              content_offset: 0,
+              next_content_offset: null,
+              layer: "l2_fact",
+              agent_id: "claude",
+              session_id: null,
+              source: null,
+              source_raw_ids: [RAW_ID],
+              memory_at: 1763431300,
+            },
+          ],
+          returned_count: 2,
+          next_offset: null,
+          candidate_limit_reached: false,
+        });
+      }
+      if (url.includes("/hub/v1/console/read/memory-get")) {
+        const body = JSON.parse(String(init?.body)) as { record_id: string };
+        if (body.record_id === SECOND_ID) {
+          secondAttempts += 1;
+          if (secondAttempts === 1) {
+            return jsonResponse({ detail: "read_unavailable" }, 503);
+          }
+          return jsonResponse({
+            schema_version: 1,
+            authority: "administrator",
+            instance_id: INSTANCE,
+            scope_id: SCOPE,
+            operation: "memory-get",
+            content_trust: "untrusted_history",
+            items: [
+              {
+                record_id: SECOND_ID,
+                kind: "memory",
+                content: "第二条记忆：重试后加载成功",
+                content_offset: 0,
+                next_content_offset: null,
+                layer: "l2_fact",
+                agent_id: "claude",
+                session_id: null,
+                source: null,
+                source_raw_ids: [RAW_ID],
+                memory_at: 1763431300,
+              },
+            ],
+            returned_count: 1,
+            next_offset: null,
+            candidate_limit_reached: false,
+          });
+        }
+        return jsonResponse({
+          schema_version: 1,
+          authority: "administrator",
+          instance_id: INSTANCE,
+          scope_id: SCOPE,
+          operation: "memory-get",
+          content_trust: "untrusted_history",
+          items: [
+            {
+              record_id: MEM_ID,
+              kind: "memory",
+              content: "第一条记忆：已有详情内容",
+              content_offset: 0,
+              next_content_offset: null,
+              layer: "l2_fact",
+              agent_id: "claude",
+              session_id: null,
+              source: null,
+              source_raw_ids: [RAW_ID],
+              memory_at: 1763431200,
+            },
+          ],
+          returned_count: 1,
+          next_offset: null,
+          candidate_limit_reached: false,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    // First memory detail renders
+    const detailPane = await screen.findByRole("region", { name: "记忆详情" });
+    await waitFor(() => {
+      expect(detailPane.textContent).toContain(MEM_ID);
+    });
+
+    // Switch to second card whose memory-get fails
+    await user.click(
+      screen.getByRole("button", { name: /第二条记忆：首次读取临时失败/ }),
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain(
+        "记忆服务暂时不可用，请稍后重试。",
+      );
+    });
+
+    // Stale first card content, ID, and mutation actions must NOT stay rendered
+    expect(detailPane.textContent).not.toContain(MEM_ID);
+    expect(detailPane.textContent).not.toContain("第一条记忆：已有详情内容");
+    expect(screen.queryByRole("button", { name: /纠正内容/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /忘记 \/ 删除/ })).toBeNull();
+
+    // Retry loads the second card cleanly
+    await user.click(screen.getByRole("button", { name: /重试/ }));
+    await waitFor(() => {
+      expect(detailPane.textContent).toContain(SECOND_ID);
+      expect(detailPane.textContent).toContain("第二条记忆：重试后加载成功");
+    });
+  });
 });
