@@ -19,7 +19,7 @@ Cloud Memory Hub 是可部署在 **NAS 或本机 Docker** 上的开源服务。�
 
 Cloud Memory Hub is an open-source, self-hosted service for sharing project memory across authorized devices and agents. Supported hosts can recall session context on the next turn. MCP tools also let agents save and load task handoffs explicitly.
 
-[产品主页](https://memoryhub.tsounas.cn) · [首次部署](#首次部署) · [MCP 配置](#mcp-setup) · [接入指南](docs/client-installation.md) · [问题反馈](https://github.com/Tsou92/Cloud-Memory-Hub/issues)
+[产品主页](https://memoryhub.tsounas.cn) · [交给 Agent 部署](AGENT_INSTALL.md) · [首次部署](#首次部署) · [MCP 配置](#mcp-setup) · [接入指南](docs/client-installation.md) · [问题反馈](https://github.com/Tsou92/Cloud-Memory-Hub/issues)
 
 ## 为什么用它
 
@@ -42,6 +42,8 @@ Cloud Memory Hub is an open-source, self-hosted service for sharing project memo
 > **实验版本。** 请保留独立记忆来源。完整历史自动导入目前按 `source_root` 显式支持 Claude Code／Codex／DSH 会话。附件解析目前限历史导入时可选的本地 PDF 文本层与纯文本抽取。断网时显式读取只可使用本机上次成功读到的缓存副本，跨端自动召回需要在线。外部模型的数据流向见[数据与隐私](docs/data-and-privacy.md)。
 
 ## 首次部署
+
+**交给 AI Agent 自动部署（推荐）。** 直接把本仓库链接或 [AGENT_INSTALL.md](AGENT_INSTALL.md) 发给你的 Claude Code / Codex / OpenCode / Antigravity / DeepSeek Harness / WorkBuddy / Hermes，Agent 会先只读探测本机系统、Docker 与 SSH NAS 别名，向你确认一次后调用官方锁定脚本完成部署、配对与仓库归属引导。
 
 **Apple Silicon Mac 安装向导。** 在含向导附件的发行版中下载 `cloud-memory-hub-setup-<tag>-macos-arm64.zip`。校验后解压并打开 `Cloud Memory Hub.command`，选择本机 Docker 或 NAS。向导自带 Python，先检查所选路径，再提示补齐环境。 [发行附件](https://github.com/Tsou92/Cloud-Memory-Hub/releases/latest) · [使用和本地构建](docs/nas-installation.md#从干净电脑启动安装向导)
 

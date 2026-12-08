@@ -367,6 +367,28 @@ export async function getAutomaticDevices(signal: AbortSignal): Promise<Automati
   });
 }
 
+export interface AutomaticRepository {
+  repository_key: string;
+  scope_id: string;
+}
+
+export async function getAutomaticRepositories(
+  signal: AbortSignal,
+): Promise<AutomaticRepository[]> {
+  const response = object(await request("automatic/projects", "GET", undefined, signal));
+  if (!Array.isArray(response.repositories)) invalid();
+  return response.repositories.map((value) => {
+    const row = object(value);
+    if (
+      typeof row.repository_key !== "string" ||
+      !/^[a-f0-9]{64}$/.test(row.repository_key) ||
+      !identity(row.scope_id)
+    )
+      invalid();
+    return { repository_key: row.repository_key, scope_id: row.scope_id };
+  });
+}
+
 export async function registerAutomaticRepository(scope: string, key: string) {
   const repository_key = key.trim().toLowerCase();
   if (!identity(scope) || !/^[a-f0-9]{64}$/.test(repository_key))

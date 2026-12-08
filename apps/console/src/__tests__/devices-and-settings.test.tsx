@@ -507,4 +507,92 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
       screen.getByText(new RegExp(`restore --writers-stopped --version ${BACKUP_B}`)),
     ).toBeTruthy();
   });
+
+  it("renders WorkBuddy/Antigravity status and prefills one-click repository_key links", async () => {
+    const repoKey = "a".repeat(64);
+    const existingKey = "b".repeat(64);
+    window.history.replaceState({}, "", `/?view=devices&repository_key=${repoKey}`);
+
+    let registered: Array<{ scope_id: string; repository_key: string }> = [
+      { scope_id: SCOPE, repository_key: existingKey },
+    ];
+    const expiry = "2026-12-08T08:30:00Z";
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/hub/v1/console/bootstrap")) {
+        return jsonResponse({
+          schema_version: 1,
+          mode: "hub",
+          product: "Cloud Memory Hub",
+          instance_id: INSTANCE,
+          version: "0.1.24",
+          build_revision: null,
+          features: ["scoped_console_reads"],
+          projects: [{ scope_id: SCOPE, display_name: "AI Coding" }],
+          next_offset: null,
+          global_scope: { scope_id: "global", display_name: "全局偏好" },
+        });
+      }
+      if (url === "/hub/v1/devices") return jsonResponse({ devices: [] });
+      if (url === "/hub/v1/sources") return jsonResponse({ sources: [] });
+      if (url === "/hub/v1/automatic/status") {
+        return jsonResponse({
+          devices: [
+            {
+              device_id: DEV_ID,
+              display_name: "MacBook",
+              agents: [
+                {
+                  adapter: "workbuddy",
+                  installed: true,
+                  queued: 0,
+                  reported_at: expiry,
+                  last_hook_at: expiry,
+                  last_receipt_at: expiry,
+                  last_recall: "retrieved",
+                },
+                {
+                  adapter: "antigravity",
+                  installed: true,
+                  queued: 0,
+                  reported_at: expiry,
+                  last_hook_at: expiry,
+                  last_receipt_at: expiry,
+                  last_recall: "retrieved",
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url === "/hub/v1/automatic/projects" && (!init?.method || init.method === "GET")) {
+        return jsonResponse({ repositories: registered });
+      }
+      if (url === "/hub/v1/automatic/projects" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as {
+          scope_id: string;
+          repository_key: string;
+        };
+        registered = [...registered, body];
+        return jsonResponse(body, 201);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByText("WorkBuddy")).toBeTruthy();
+    expect(screen.getByText("Antigravity")).toBeTruthy();
+    expect(await screen.findByText(existingKey)).toBeTruthy();
+
+    const input = screen.getByLabelText("Git 仓库指纹") as HTMLInputElement;
+    expect(input.value).toBe(repoKey);
+
+    await user.click(screen.getByRole("button", { name: "登记仓库" }));
+    expect(await screen.findByText(/已登记。拥有当前项目授权的设备/)).toBeTruthy();
+    expect(screen.getByText("当前项目已登记仓库（2）")).toBeTruthy();
+    expect(screen.getByText(repoKey)).toBeTruthy();
+    expect(window.location.search).not.toContain("repository_key=");
+  });
 });
