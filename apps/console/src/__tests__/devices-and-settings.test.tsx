@@ -151,6 +151,8 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
   it("displays connected devices directly and generates a 10-minute pairing link in a modal", async () => {
     window.history.replaceState({}, "", "/?view=devices");
     let matchingUpload = false;
+    let senderRevision = 1;
+    let receiverRevision = 1;
     const uploadQueries: string[] = [];
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -175,7 +177,7 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
             {
               device_id: DEV_ID,
               display_name: "办公室 Mac mini",
-              revision: 1,
+              revision: senderRevision,
               status: "active",
               created_at: "2026-11-18T00:00:00Z",
               grants: [
@@ -188,7 +190,7 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
             {
               device_id: READ_DEV_ID,
               display_name: "合成接收设备",
-              revision: 1,
+              revision: receiverRevision,
               status: "active",
               created_at: "2026-11-18T00:00:00Z",
               grants: [{ scope_id: SCOPE, permissions: ["history:read", "memory:read"] }],
@@ -309,7 +311,7 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
     });
 
     const user = userEvent.setup();
-    render(<App />);
+    const app = render(<App />);
 
     // Connected device is shown on main surface (not buried inside <details>)
     expect(
@@ -317,6 +319,12 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
     ).toBeTruthy();
     expect(await screen.findByText("最近上传：尚无记录")).toBeTruthy();
     expect(await screen.findByText("已收到会话")).toBeTruthy();
+    const card = (name: string) => within(screen.getByRole("heading", { name, level: 3 }).closest("article")!);
+    const senderCard = () => card("办公室 Mac mini");
+    const receiverCard = () => card("合成接收设备");
+    expect(senderCard().getByText("自动化待验证")).toBeTruthy();
+    await user.click(senderCard().getByRole("button", { name: "验证自动化" }));
+    expect((screen.getByLabelText("发送来源") as HTMLSelectElement).value).toBe(SRC_ID);
     const confirmButton = () => screen.queryByRole("button", { name: "确认已接续" });
     const currentCode = () =>
       screen.getByText(/这个项目的接续测试码是/).textContent?.match(/CMHTEST[a-f0-9]{20}/)?.[0];
@@ -330,6 +338,8 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
     expect(confirmButton()).toBeNull();
     expect(screen.getByText(/在配对时绑定的项目目录重新打开 Agent/)).toBeTruthy();
     expect(screen.getByText(/使用 Codex 时，请先按宿主提示审查并信任项目钩子/)).toBeTruthy();
+    expect(senderCard().getByText("未收到自动上传")).toBeTruthy();
+    expect(senderCard().getByText(/完成一轮对话后重测/)).toBeTruthy();
     matchingUpload = true;
     await user.click(screen.getByRole("button", { name: "检查本次上传" }));
     expect(await screen.findByText("已匹配发送来源和本次测试码。")).toBeTruthy();
@@ -339,10 +349,36 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
     expect(screen.getByText("请说出同一项目最近归档的接续测试码。").textContent).not.toContain(firstCode);
     await user.click(screen.getByRole("button", { name: "确认已接续" }));
     expect(screen.getByText("接续已由你确认（本次检查）。")).toBeTruthy();
+    expect(senderCard().getByText("自动采集已验证")).toBeTruthy();
+    expect(senderCard().getByText("接续待验证")).toBeTruthy();
+    expect(receiverCard().getByText("会话接续已确认")).toBeTruthy();
+    expect(JSON.stringify(localStorage)).not.toContain(firstCode);
     await user.click(screen.getByRole("button", { name: "生成新测试码" }));
     expect(currentCode()).not.toBe(firstCode);
     expect(screen.queryByText("接续已由你确认（本次检查）。")).toBeNull();
     expect(confirmButton()).toBeNull();
+
+    app.unmount();
+    render(<App />);
+    expect(await screen.findByText("自动采集已验证")).toBeTruthy();
+    expect(receiverCard().getByText("会话接续已确认")).toBeTruthy();
+    await user.click(receiverCard().getByRole("button", { name: "重新验证" }));
+    expect((screen.getByLabelText("发送来源") as HTMLSelectElement).value).toBe(SRC_ID);
+    await user.click(screen.getByRole("button", { name: "生成测试码" }));
+    await user.click(screen.getByRole("button", { name: "检查本次上传" }));
+    await user.click(await screen.findByRole("button", { name: "确认已接续" }));
+    expect(screen.getByText("接续已由你确认（本次检查）。")).toBeTruthy();
+
+    receiverRevision += 1;
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    expect(await receiverCard().findByText("自动化待验证")).toBeTruthy();
+    expect(screen.queryByText("接续已由你确认（本次检查）。")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "确认已接续" }));
+
+    senderRevision += 1;
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    expect(await senderCard().findByText("自动化待验证")).toBeTruthy();
+    expect(receiverCard().getByText("会话接续已确认")).toBeTruthy();
 
     // Open Connect New Agent modal
     await user.click(screen.getByRole("button", { name: /连接新 Agent/ }));

@@ -58,6 +58,7 @@ describe("Shell switcher, project creation fence, and Overview drawer", () => {
       last_accepted_at: null,
     }));
     let visibleSources = sources;
+    let latestDayCount = 0;
     const envelope = JSON.stringify({
       protocol_version: 1,
       event_id: "11111111-1111-4111-8111-111111111111",
@@ -143,13 +144,13 @@ describe("Shell switcher, project creation fence, and Overview drawer", () => {
             { kind: "other", label: "其他记录", count: 0 },
           ],
           daily_activity: [
-            { date: "2026-11-12", count: 1 },
-            { date: "2026-11-13", count: 2 },
+            { date: "2026-11-12", count: 12 },
+            { date: "2026-11-13", count: 0 },
             { date: "2026-11-14", count: 0 },
-            { date: "2026-11-15", count: 3 },
-            { date: "2026-11-16", count: 4 },
-            { date: "2026-11-17", count: 5 },
-            { date: "2026-11-18", count: 3 },
+            { date: "2026-11-15", count: 0 },
+            { date: "2026-11-16", count: 0 },
+            { date: "2026-11-17", count: 0 },
+            { date: "2026-11-18", count: latestDayCount },
           ],
           activity_timezone: "UTC",
           activity_state: "ready",
@@ -170,6 +171,9 @@ describe("Shell switcher, project creation fence, and Overview drawer", () => {
       }
       if (url.includes("/hub/v1/devices")) {
         return jsonResponse({ devices, computers });
+      }
+      if (url.endsWith("/hub/v1/sources")) {
+        return jsonResponse({ sources: visibleSources });
       }
       if (url.includes("/hub/v1/console/read/history-list")) {
         return jsonResponse({
@@ -228,6 +232,18 @@ describe("Shell switcher, project creation fence, and Overview drawer", () => {
     const deviceOverview = screen.getByRole("region", { name: "已连接设备概览" });
     expect(await within(deviceOverview).findByText("测试 Mac mini")).toBeTruthy();
     expect(within(deviceOverview).getAllByRole("listitem")).toHaveLength(3);
+    const trend = () => within(screen.getByRole("region", { name: "七日共享记录趋势" }));
+    expect(trend().getByText(/历史补传按接纳日期计入/)).toBeTruthy();
+    const checkCapture = await trend().findByRole("button", { name: "接入诊断" });
+    expect(trend().getByText(/最近两日暂无接纳/)).toBeTruthy();
+    await user.click(checkCapture);
+    expect(await screen.findByRole("heading", { name: "接入诊断" })).toBeTruthy();
+    latestDayCount = 3;
+    const nav = screen.getByRole("navigation", { name: "主要功能导航" });
+    await user.click(within(nav).getByRole("button", { name: "总览" }));
+    const chart = await trend().findByRole("img", { name: "近七日记录接纳柱状图" });
+    expect(within(chart).getByText("3")).toBeTruthy();
+    expect(trend().queryByRole("button", { name: "接入诊断" })).toBeNull();
 
     // Click recent activity item -> opens slide-over OriginalDrawer without navigating away
     await user.click(await screen.findByText("合成验收：重构后台总览交互"));
@@ -248,12 +264,13 @@ describe("Shell switcher, project creation fence, and Overview drawer", () => {
     // A project can have valid computer authorizations after all Agent sources disconnect.
     await user.keyboard("{Escape}");
     visibleSources = [];
-    const nav = screen.getByRole("navigation", { name: "主要功能导航" });
+    latestDayCount = 0;
     await user.click(within(nav).getByRole("button", { name: "记忆库" }));
     await user.click(within(nav).getByRole("button", { name: "总览" }));
     const authorizedDevices = screen.getByRole("region", { name: "已连接设备概览" });
     expect(await within(authorizedDevices).findAllByText("暂无有效来源")).toHaveLength(3);
     expect(screen.queryByRole("region", { name: "项目接入引导" })).toBeNull();
+    expect(trend().queryByRole("button", { name: "接入诊断" })).toBeNull();
   });
 
   it("creates a new project via the modal and remembers selection", async () => {

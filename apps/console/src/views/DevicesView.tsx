@@ -62,6 +62,16 @@ import {
   saveProgress,
   validLabel,
 } from "../api/hub-pairing";
+import {
+  agentCheckAccess,
+  agentCheckKey,
+  type AgentCheckEvidence,
+  type AgentCheckResult,
+  type AgentCheckTarget,
+  readAgentCheck,
+  saveAgentCheck,
+} from "../api/agent-diagnostics";
+import { AgentDiagnosticStatus } from "../components/AgentDiagnosticStatus";
 import { AutomaticMemoryPanel } from "../components/AutomaticMemoryPanel";
 import { ComputerAssignmentModal } from "../components/ComputerAssignmentModal";
 import { FirstConversationCheck } from "../components/FirstConversationCheck";
@@ -104,6 +114,9 @@ export function DevicesView({
     conversations: Set<string>;
   } | null>(null);
   const currentUploads = uploads?.key === uploadKey ? uploads : null;
+  const [evidence, setEvidence] = useState<Record<string, AgentCheckEvidence>>({});
+  const [checkTarget, setCheckTarget] = useState<(AgentCheckTarget & { scopeKey: string; attempt: number }) | null>(null);
+  const currentCheck = checkTarget?.scopeKey === uploadKey ? checkTarget : null;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -253,6 +266,28 @@ export function DevicesView({
       )
     : activeDevices;
 
+  function openAgentCheck(target: AgentCheckTarget) {
+    setCheckTarget((previous) => ({
+      ...target,
+      scopeKey: uploadKey,
+      attempt: (previous?.attempt ?? 0) + 1,
+    }));
+  }
+
+  function recordAgentCheck(source: PairSource, result: AgentCheckResult) {
+    const device = projectDevices.find((item) => item.device_id === source.device_id);
+    if (!device) return;
+    const access = agentCheckAccess(source, device, scope);
+    if ("upload" in result ? !access.upload : !access.receive) return;
+    const key = agentCheckKey(instance, scope, device, source);
+    const stored = readAgentCheck(key);
+    saveAgentCheck(key, result);
+    setEvidence((previous) => ({
+      ...previous,
+      [key]: { ...previous[key], ...stored, ...result },
+    }));
+  }
+
   const revokedDevices = devices.filter((d) => d.status === "revoked");
   return (
     <div className="cmh-page">
@@ -323,11 +358,13 @@ export function DevicesView({
 
       {hasValidProject && (projectDevices.length > 0 || (!loading && !error)) ? (
         <FirstConversationCheck
-          key={uploadKey}
+          key={`${uploadKey}:${currentCheck?.attempt ?? 0}`}
           instance={instance}
           scope={scope}
           devices={projectDevices}
           sources={sources}
+          initial={currentCheck ?? undefined}
+          onResult={recordAgentCheck}
           onConnect={() => setConnectModalOpen(true)}
         />
       ) : null}
@@ -442,27 +479,39 @@ export function DevicesView({
                   <div className="cmh-device-card__sources">
                     {activeDevSources.length > 0 ? (
                       <ul className="cmh-source-rows">
-                        {activeDevSources.map((src) => (
-                          <li key={src.source_id} className="cmh-source-row">
-                            <div className="cmh-source-row__main">
-                              <Bot size={15} />
-                              <strong>{src.display_name}</strong>
-                              <code className="cmh-mono">{src.adapter_id}</code>
-                              {currentUploads?.conversations.has(src.source_id) ? (
-                                <Badge tone="emerald">已收到会话</Badge>
-                              ) : null}
-                            </div>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() =>
-                                setRevokeTarget({ kind: "source", value: src })
-                              }
-                            >
-                              断开来源
-                            </Button>
-                          </li>
-                        ))}
+                        {activeDevSources.map((src) => {
+                          const key = agentCheckKey(instance, scope, dev, src);
+                          const check = hasValidProject ? evidence[key] ?? readAgentCheck(key) : {};
+                          return (
+                            <li key={src.source_id} className="cmh-source-row">
+                              <div className="cmh-source-row__details">
+                                <div className="cmh-source-row__main">
+                                  <Bot size={15} />
+                                  <strong>{src.display_name}</strong>
+                                  {!hasValidProject ? <code className="cmh-mono">{src.adapter_id}</code> : null}
+                                  {currentUploads?.conversations.has(src.source_id) && check.upload !== "verified" ? (
+                                    <Badge tone="emerald">已收到会话</Badge>
+                                  ) : null}
+                                </div>
+                                {hasValidProject ? (
+                                  <AgentDiagnosticStatus
+                                    sourceId={src.source_id}
+                                    access={agentCheckAccess(src, dev, scope)}
+                                    evidence={check}
+                                    onCheck={openAgentCheck}
+                                  />
+                                ) : null}
+                              </div>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => setRevokeTarget({ kind: "source", value: src })}
+                              >
+                                断开来源
+                              </Button>
+                            </li>
+                          );
+                        })}
                       </ul>
                     ) : (
                       <p className="cmh-muted">该授权在此项目下暂无活跃来源。</p>
