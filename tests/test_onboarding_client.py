@@ -142,6 +142,7 @@ class ClientTests(unittest.TestCase):
         with patch.object(client.subprocess, "run", side_effect=AssertionError("unexpected shell")):
             with self.assertRaisesRegex(client.ConnectError, "private_acl_unavailable"):
                 client.windows_acl(directory)
+            client.windows_acl(target, require_private=False)
             for path in (directory, target):
                 client.windows_acl(path, apply=True)
                 client.windows_acl(path)
@@ -456,6 +457,72 @@ while True:
         ):
             self.assertEqual(client.detect_device_agents(self.home, env), ["codex"])
         self.assertFalse((self.home / ".codex").exists())
+
+    def test_detects_antigravity_and_dsh_on_windows_without_path(self):
+        local = self.home / "AppData/Local"
+        agy = local / "agy/bin/agy.exe"
+        desktop = local / "Programs/DeepSeek Harness"
+        for path in (
+            agy,
+            desktop / "DeepSeek Harness.exe",
+            desktop / "resources/app.asar",
+            desktop / "resources/runtime/cli/bin/dsh.cmd",
+        ):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        with (
+            patch.object(client.sys, "platform", "win32"),
+            patch.object(client.shutil, "which", return_value=None),
+        ):
+            self.assertEqual(
+                client.detect_device_agents(self.home, {"LOCALAPPDATA": str(local)}),
+                ["antigravity", "dsh"],
+            )
+
+    def test_dsh_profile_registration_reuses_claim_and_reports_incomplete_host(self):
+        self.remote.transform = lambda stage, value: (
+            {**value, "automation_mode": "device"} if stage == "claim" else value
+        )
+        executable = self.home / "stable-setup"
+        completed = False
+        credentials = []
+
+        def setup(command, **options):
+            if command[-1] == "--help":
+                return client.subprocess.CompletedProcess(command, 0, stdout=b"")
+            self.assertEqual(
+                command[1:], ["automation", "--agent", "dsh", "--device", "--register-host"]
+            )
+            pairing = json.loads(options["input"])
+            credentials.append(pairing["credential"])
+            response = (
+                b'{"status":"configured","background_delivery":"waiting","mode":"device"}'
+                if completed
+                else b'{"status":"dsh_profile_action_required"}'
+            )
+            return client.subprocess.CompletedProcess(
+                command, 0 if completed else 3, stdout=response
+            )
+
+        with (
+            patch.object(client, "installed_automation_setup", return_value=executable),
+            patch.object(client.subprocess, "run", side_effect=setup),
+        ):
+            first = client.connect(
+                LINK + "&mode=device", "dsh", home=self.home, remote_factory=self.remote
+            )
+            with patch("builtins.print") as printed:
+                client.write_connection_status("dsh", first)
+            status = json.loads(printed.call_args.args[0])
+            self.assertEqual(status["mcp"], "not_configured")
+            self.assertEqual(status["error"], "dsh_profile_action_required")
+            completed = True
+            second = client.connect(
+                LINK + "&mode=device", "dsh", home=self.home, remote_factory=self.remote
+            )
+        self.assertEqual(second["automation"]["status"], "configured")
+        self.assertEqual(len(self.remote.claim_secrets), 1)
+        self.assertEqual(credentials, [credentials[0]] * 2)
 
     def test_opencode_automation_requires_a_supported_host_version(self):
         args = ("opencode", self.home, {}, BUNDLE, "synthetic-token", None, {})

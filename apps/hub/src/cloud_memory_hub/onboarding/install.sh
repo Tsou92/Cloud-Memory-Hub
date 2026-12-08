@@ -39,7 +39,7 @@ cmh_persist_python=0
 cmh_minimum_check='import sys; raise SystemExit(sys.version_info < (3, 11))'
 cmh_version_check=$cmh_minimum_check
 case "$cmh_platform:$cmh_agent:$cmh_has_workspace:$cmh_client_release" in
-  Darwin-arm64:claude:1:v[0-9]*|Darwin-arm64:codex:1:v[0-9]*|Darwin-arm64:antigravity:1:v[0-9]*|Darwin-arm64:t3-code:1:v[0-9]*|Darwin-arm64:installed:1:v[0-9]*|Darwin-arm64:opencode:1:v[0-9]*|Darwin-arm64:hermes:1:v[0-9]*|Darwin-arm64:workbuddy:1:v[0-9]*)
+  Darwin-arm64:claude:1:v[0-9]*|Darwin-arm64:codex:1:v[0-9]*|Darwin-arm64:antigravity:1:v[0-9]*|Darwin-arm64:t3-code:1:v[0-9]*|Darwin-arm64:installed:1:v[0-9]*|Darwin-arm64:opencode:1:v[0-9]*|Darwin-arm64:hermes:1:v[0-9]*|Darwin-arm64:workbuddy:1:v[0-9]*|Darwin-arm64:dsh:1:v[0-9]*)
     cmh_auto=1
     cmh_persist_python=1
     cmh_version_check='import sys; raise SystemExit(sys.version_info[:2] != (3, 12))'

@@ -18,7 +18,7 @@ DSH 自带插件事件 `agent/pre-step`（waterfall，可追加本步消息）�
 
 ## 兼容性
 
-不改协议、数据库或服务端授权；服务端 `adapter_id` 本就接受任意合法标识。旧 Hub 可直接接纳。未安装插件的 DSH 行为不变。插件需在 Profile 中显式添加（`dsh plugin --profile <name> add <包路径>`），安装器不自动修改日常 Profile。
+采集沿用既有协议、数据库和服务端授权，旧 Hub 可直接接纳项目事件。项目级手动接入可使用 `dsh plugin --profile <name> add <包路径>`。设备级接入在用户确认后由安装器通过宿主的 Profile 管理命令登记插件。见 [ADR-0082](0082-device-automatic-memory.md)。
 
 ## 未验证与限制
 

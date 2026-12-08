@@ -6,7 +6,7 @@ Cloud Memory Hub 主体运行在 NAS Docker。电脑通过连接组件为已有 
 
 在「设备与接入」点击「连接电脑」，选择「自动检测本机 Agent」，然后在目标电脑运行生成的命令。安装器检测支持的宿主、准备连接组件，并用同一设备身份配置检测到的 Agent。也可以只选择其中一个。安装后按宿主提示审查钩子或重新加载，再打开普通目录、仓库、工作树或空白会话。自动记忆会收集启用后的可见提问与最终回复。后台可查看最近钩子、待传数量、Hub 回执和召回状态。宿主实际能力见[验证记录](verification.md)。
 
-Apple Silicon Mac 和 Windows x64 提供 Claude Code、Codex、OpenCode 和 Hermes 的设备级接入。WorkBuddy 和独立 Antigravity 提供 Apple Silicon Mac 的用户级接入。其他平台或未提供用户级钩子的 Agent 可通过 MCP 按需读写。
+Apple Silicon Mac 和 Windows x64 提供 Claude Code、Codex、OpenCode、Hermes、DeepSeek Harness 和独立 Antigravity 的设备级接入。WorkBuddy 提供 Apple Silicon Mac 的用户级接入。其他平台或未提供用户级钩子的 Agent 可通过 MCP 按需读写。 [宿主验收范围](verification.md)
 
 默认写入个人记忆。要把已有共享项目关联到 Git 仓库，使用对应项目下的「让仓库自动归属当前项目」，登记 `cloud-memory-setup repository-key` 输出的指纹。同仓库的工作树遵循同一映射。已知仓库需要对应项目授权。
 
@@ -64,14 +64,18 @@ hermes plugins enable cloud-memory-hub
 
 DSH 通过 [DSH 插件](../packages/dsh-plugin)启用每轮自动采集和召回。通用 MCP 连接可按需读写。见 [ADR-0072](adr/0072-deepseek-harness-capture.md)。
 
+从「连接电脑」选择 DeepSeek Harness，或使用自动检测。首次使用桌面版时先打开一次并完全退出，再从系统终端执行连接命令。安装器把自动记忆和 MCP 插件装到该桌面 Profile 中。安装后重新打开桌面版即可开始普通会话。仅安装 DSH CLI 时使用 Web Profile。安装器提示 Profile 待处理时，完成上述步骤后重试原链接。
+
+以下步骤用于已有配对、自定义 CLI Profile 或手动安装。
+
 1. 先按上面的流程或本地连接组件取得本机 `agent.json`。
-2. 使用设备级配对时，启用用户级绑定。原有项目配对使用 `--workspace` 指定工作目录。绑定写入 `~/.cloud-memory-hub/dsh-capture.json`，凭证保留在原 `agent.json`。
+2. 使用设备级配对时，可传入 `--register-host` 让安装器登记插件。手动管理 Profile 时省略此选项，再执行第 3 步。原有项目配对使用 `--workspace` 指定工作目录。绑定写入 `~/.cloud-memory-hub/dsh-capture.json`，凭证保留在原 `agent.json`。
 
    ```sh
    cloud-memory-setup automation --device --agent dsh --config-file /path/to/private/agent.json
    ```
 
-3. 把插件加入正在使用的 DSH Profile，然后重启 DSH：
+3. 手动管理 Profile 时，把插件加入正在使用的 DSH Profile，然后重启 DSH：
 
    ```sh
    dsh plugin --profile desktop add /path/to/Memory-Hub/packages/dsh-plugin

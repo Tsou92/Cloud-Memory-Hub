@@ -215,6 +215,7 @@ _FILE_ALL_ACCESS = 0x1F01FF
 _OBJECT_AND_CONTAINER_INHERIT = 0x03
 _TOKEN_QUERY = 0x0008
 _TOKEN_USER = 1
+_TOKEN_OWNER = 4
 _SECURITY_DESCRIPTOR_REVISION = 1
 _GENERIC_WRITE = 0x40000000
 _CREATE_NEW = 1
@@ -348,18 +349,18 @@ def _windows_security_api():
     return api, kernel
 
 
-def _windows_token_user(api, kernel):
+def _windows_token_sid(api, kernel, information_class=_TOKEN_USER):
     token = wintypes.HANDLE()
     if not api.OpenProcessToken(kernel.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)):
         raise ValueError("client_acl_unavailable")
     try:
         length = wintypes.DWORD()
-        api.GetTokenInformation(token, _TOKEN_USER, None, 0, ctypes.byref(length))
+        api.GetTokenInformation(token, information_class, None, 0, ctypes.byref(length))
         if not ctypes.sizeof(wintypes.LPVOID) <= length.value <= 8192:
             raise ValueError("client_acl_unavailable")
         data = ctypes.create_string_buffer(length.value)
         if not api.GetTokenInformation(
-            token, _TOKEN_USER, data, length.value, ctypes.byref(length)
+            token, information_class, data, length.value, ctypes.byref(length)
         ):
             raise ValueError("client_acl_unavailable")
         return data
@@ -367,7 +368,7 @@ def _windows_token_user(api, kernel):
         kernel.CloseHandle(token)
 
 
-def _verify_windows_acl(path, api, kernel, sid):
+def _verify_windows_acl(path, api, kernel, sid, *, require_private=True):
     owner, acl, descriptor = (wintypes.LPVOID() for _ in range(3))
     result = api.GetNamedSecurityInfoW(
         str(path),
@@ -382,11 +383,21 @@ def _verify_windows_acl(path, api, kernel, sid):
     if result:
         raise ValueError("client_acl_unavailable")
     try:
+        if not owner:
+            raise ValueError("unsafe_client_acl")
+        if not api.EqualSid(owner, sid):
+            if require_private:
+                raise ValueError("unsafe_client_acl")
+            # An elevated Windows token can assign its default owner to new host files.
+            token_owner = _windows_token_sid(api, kernel, _TOKEN_OWNER)
+            default_sid = ctypes.cast(token_owner, ctypes.POINTER(wintypes.LPVOID)).contents
+            if not default_sid or not api.EqualSid(owner, default_sid):
+                raise ValueError("unsafe_client_acl")
+        if not require_private:
+            return
         control, revision = wintypes.WORD(), wintypes.DWORD()
         if (
-            not owner
-            or not acl
-            or not api.EqualSid(owner, sid)
+            not acl
             or not api.GetSecurityDescriptorControl(
                 descriptor, ctypes.byref(control), ctypes.byref(revision)
             )
@@ -447,7 +458,7 @@ def _windows_private_tempfile(directory):
     temporary = directory / (".cmh-" + secrets.token_hex(12))
     try:
         api, kernel = _windows_security_api()
-        token_user = _windows_token_user(api, kernel)
+        token_user = _windows_token_sid(api, kernel)
         sid = ctypes.cast(token_user, ctypes.POINTER(wintypes.LPVOID)).contents
         acl = _windows_owner_only_dacl(api, sid)
         descriptor = _SecurityDescriptor()
@@ -478,17 +489,17 @@ def _windows_private_tempfile(directory):
         fail("private_acl_unavailable")
 
 
-def windows_acl(path, *, apply=False):
+def windows_acl(path, *, apply=False, require_private=True):
     # The standalone bootstrap and the installed connector use the same native checks.
     # A Windows PowerShell subprocess on every file is too slow during a cold start.
     path = checked_path(path)
     try:
         api, kernel = _windows_security_api()
-        token_user = _windows_token_user(api, kernel)
+        token_user = _windows_token_sid(api, kernel)
         sid = ctypes.cast(token_user, ctypes.POINTER(wintypes.LPVOID)).contents
         if apply:
             _grant_windows_owner_only(path, api, sid)
-        _verify_windows_acl(path, api, kernel, sid)
+        _verify_windows_acl(path, api, kernel, sid, require_private=require_private or apply)
     except (OSError, ValueError, AttributeError):
         fail("private_acl_unavailable")
 
@@ -945,6 +956,7 @@ def agent_environment(home=None):
             CLAUDE_CONFIG_DIR=str(home / ".claude"),
             CODEX_HOME=str(home / ".codex"),
             HERMES_HOME=str(home / ".hermes"),
+            DSH_HOME=str(home / ".dsh"),
             WORKBUDDY_CONFIG_DIR=str(home / ".workbuddy"),
             XDG_CONFIG_HOME=str(home / ".config"),
             XDG_CACHE_HOME=str(home / ".cache"),
@@ -1030,6 +1042,102 @@ def codex_desktop_present(home, env):
             path.is_dir() for path in (local / "Packages").glob("OpenAI.Codex_*")
         )
     return False
+
+
+def antigravity_present(home, env):
+    if shutil.which("agy", path=env.get("PATH")):
+        return True
+    if sys.platform == "darwin":
+        return (home / ".local/bin/agy").is_file() or any(
+            (applications / "Antigravity.app/Contents/MacOS/Antigravity").is_file()
+            for applications in (Path("/Applications"), home / "Applications")
+        )
+    if sys.platform == "win32":
+        local = Path(env.get("LOCALAPPDATA") or home / "AppData/Local")
+        return (local / "agy/bin/agy.exe").is_file() or (
+            local / "Programs/Antigravity/Antigravity.exe"
+        ).is_file()
+    return False
+
+
+DSH_BUNDLE = "@cloud-memory-hub/dsh-capture"
+DSH_SERVER = "cloud_memory_hub"
+
+
+def dsh_runtime(home, env):
+    if sys.platform == "darwin":
+        for applications in (home / "Applications", Path("/Applications")):
+            cli = applications / "DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
+            if cli.is_file() and os.access(cli, os.X_OK):
+                return "desktop", [str(cli)], {}
+    elif sys.platform == "win32":
+        local = Path(env.get("LOCALAPPDATA") or home / "AppData/Local")
+        roots = [local / "Programs"]
+        if env.get("ProgramFiles"):
+            roots.append(Path(env["ProgramFiles"]))
+        for root in roots:
+            product = root / "DeepSeek Harness"
+            executable = product / "DeepSeek Harness.exe"
+            archive = product / "resources/app.asar"
+            desktop_cli = product / "resources/runtime/cli/bin/dsh.cmd"
+            if executable.is_file() and archive.is_file() and desktop_cli.is_file():
+                script = archive / "dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js"
+                return (
+                    "desktop",
+                    [str(executable), "--expose-internals", str(script)],
+                    {"ELECTRON_RUN_AS_NODE": "1"},
+                )
+    executable = shutil.which("dsh", path=env.get("PATH"))
+    if executable:
+        cli = Path(executable)
+        if sys.platform != "win32" or cli.suffix.lower() == ".exe":
+            return "web", [str(cli)], {}
+        # npm's Windows shim normally goes through cmd.exe. Invoke its package
+        # with Node directly so a package path is never parsed as a command.
+        node = shutil.which("node", path=env.get("PATH"))
+        script = cli.parent / "node_modules/@deepseek-ai/dsh/lib/bin.js"
+        if node and script.is_file():
+            return "web", [node, str(script)], {}
+    return None
+
+
+def _dsh_bundle_registered(profile, package):
+    manifest = json_config(read_file(profile))
+    dependencies = manifest.get("dependencies")
+    dsh = manifest.get("dsh")
+    if not isinstance(dependencies, dict) or not isinstance(dsh, dict):
+        return False
+    definition = dsh.get("profile")
+    bundles = definition.get("bundles") if isinstance(definition, dict) else None
+    source = dependencies.get(DSH_BUNDLE)
+    return (
+        isinstance(bundles, list)
+        and DSH_BUNDLE in bundles
+        and isinstance(source, str)
+        and source.startswith(("link:", "file:"))
+        and (profile.parent / source.split(":", 1)[1]).resolve() == package
+    )
+
+
+def register_dsh_plugin(package, home, env):
+    runtime = dsh_runtime(home, env)
+    if runtime is None:
+        fail("dsh_profile_action_required")
+    profile, command, extra_env = runtime
+    dsh_home = Path(env.get("DSH_HOME") or home / ".dsh").expanduser()
+    manifest = checked_path(dsh_home / "profiles" / profile / "package.json")
+    if _dsh_bundle_registered(manifest, package):
+        return
+    try:
+        run_host(
+            [*command, "plugin", "--profile", profile, "add", str(package)],
+            {**env, **extra_env},
+            home,
+        )
+    except ConnectError:
+        fail("dsh_profile_action_required")
+    if not _dsh_bundle_registered(manifest, package):
+        fail("dsh_profile_action_required")
 
 
 def run_host(arguments, env, cwd, *, missing_section=False):
@@ -1300,6 +1408,9 @@ def stable_python():
 
 
 def configure(installation, agent, home, env, bundle, token):
+    if agent == "dsh":
+        # The installed Cordis bundle declares its local MCP connection.
+        return DSH_SERVER
     name = "cloud_memory_hub_" + bundle["source_id"].replace("-", "")[:16]
     url = bundle["origin"] + "/hub/v1/mcp/" + bundle["source_id"]
     directory = installation.directory
@@ -1799,7 +1910,15 @@ def prepare_automation_setup(home, env, *, release_assets=None):
 
 
 AUTOMATION_AGENTS = {"claude", "codex", "antigravity", "opencode"}
-DEVICE_AUTOMATION_AGENTS = {"claude", "codex", "opencode", "hermes", "workbuddy", "antigravity"}
+DEVICE_AUTOMATION_AGENTS = {
+    "claude",
+    "codex",
+    "opencode",
+    "hermes",
+    "workbuddy",
+    "antigravity",
+    "dsh",
+}
 
 
 def configure_automation(
@@ -1818,7 +1937,7 @@ def configure_automation(
     supported = DEVICE_AUTOMATION_AGENTS if device_mode else AUTOMATION_AGENTS
     if agent not in supported:
         return {"status": "unsupported_agent"}
-    if device_mode and agent == "antigravity" and sys.platform != "darwin":
+    if device_mode and agent == "antigravity" and sys.platform not in {"darwin", "win32"}:
         return {"status": "unsupported_agent"}
     if agent == "workbuddy" and workbuddy_runtime(home) is None:
         return {"status": "unsupported_agent"}
@@ -1866,6 +1985,8 @@ def configure_automation(
         if probe.returncode:
             return {"status": "automation_runtime_unavailable"}
         option = ["--device"] if device_mode else ["--workspace", str(project)]
+        if agent == "dsh":
+            option.append("--register-host")
         result = subprocess.run(
             [str(command), "automation", "--agent", agent, *option],
             env=environment,
@@ -1878,16 +1999,25 @@ def configure_automation(
                 }
             ),
             capture_output=True,
-            timeout=180 if sys.platform == "win32" else 60,
+            timeout=240 if agent == "dsh" else 180 if sys.platform == "win32" else 60,
             check=False,
         )
         response = (
             parse_json(result.stdout)
-            if not result.returncode and len(result.stdout) <= 4096
+            if (not result.returncode or agent == "dsh" and result.returncode == 3)
+            and len(result.stdout) <= 4096
             else None
         )
         if (
+            agent == "dsh"
+            and result.returncode == 3
+            and isinstance(response, dict)
+            and response.get("status") == "dsh_profile_action_required"
+        ):
+            return {"status": "dsh_profile_action_required"}
+        if (
             type(response) is dict
+            and result.returncode == 0
             and response.get("status") == "configured"
             and response.get("background_delivery") in ("running", "waiting", "unavailable")
             and (not device_mode or response.get("mode") == "device")
@@ -2012,7 +2142,7 @@ def connect(
             state["bundle"] = bundle
             installation.save()
         bundle = validate_bundle(state["bundle"], origin)
-        if require_device and bundle.get("automation_mode") != "device":
+        if (require_device or agent == "dsh") and bundle.get("automation_mode") != "device":
             fail("device_invitation_required")
         if expected_scope_id is not None and bundle["scope_id"] != expected_scope_id:
             fail("pairing_scope_mismatch")
@@ -2058,14 +2188,10 @@ def detect_device_agents(home, env):
                 detected.append(agent)
         except (ConnectError, OSError):
             continue
-    if sys.platform == "darwin" and (
-        shutil.which("agy", path=env.get("PATH"))
-        or any(
-            (applications / "Antigravity.app/Contents/MacOS/Antigravity").is_file()
-            for applications in (Path("/Applications"), home / "Applications")
-        )
-    ):
+    if sys.platform in {"darwin", "win32"} and antigravity_present(home, env):
         detected.append("antigravity")
+    if dsh_runtime(home, env) is not None:
+        detected.append("dsh")
     try:
         if workbuddy_runtime(home):
             detected.append("workbuddy")
@@ -2098,12 +2224,16 @@ def connect_installed(link, *, home=None, network="auto", report_json=False):
             {
                 "agent": agent,
                 "status": (
-                    "pending_host_enable"
+                    "dsh_profile_action_required"
+                    if status == "dsh_profile_action_required"
+                    else "pending_host_enable"
                     if automation.get("enable_command")
                     else "pending_host_trust"
                     if status == "configured" and automation.get("host_review_required")
                     else "hooks_installed"
                     if status == "configured"
+                    else "connection_failed"
+                    if agent == "dsh"
                     else "mcp_configured"
                 ),
             }
@@ -2116,6 +2246,7 @@ def connect_installed(link, *, home=None, network="auto", report_json=False):
         labels = {
             "hooks_installed": "已安装用户级自动记忆，重新打开宿主后验证",
             "pending_host_enable": "请运行 hermes plugins enable cloud-memory-hub",
+            "dsh_profile_action_required": "请打开并完全退出 DeepSeek Harness 桌面版，再重试原链接",
             "pending_host_trust": "请按 Codex 提示审查并信任钩子",
             "mcp_configured": "已配置 MCP，自动记忆组件待完成",
             "connection_failed": "接入失败，可重试同一链接",
@@ -2272,6 +2403,12 @@ def write_connection_status(agent, result=None, *, error=None):
                 mcp="manual_import_required",
                 automation="unsupported",
             )
+        elif agent == "dsh" and automation.get("status") != "configured":
+            status["error"] = (
+                "dsh_profile_action_required"
+                if automation.get("status") == "dsh_profile_action_required"
+                else "automation_setup_failed"
+            )
         else:
             status.update(status="mcp_configured", mcp="configured")
             if automation.get("status") == "configured":
@@ -2415,6 +2552,7 @@ def main(argv=None):
             "opencode",
             "hermes",
             "workbuddy",
+            "dsh",
             "antigravity",
             "t3-code",
             "generic",
@@ -2497,6 +2635,8 @@ def main(argv=None):
         return 2
     if normalized_agent == "generic":
         print("远程 MCP 及身份验证通过，已生成通用配置；仍需将它添加到对应 Agent。")
+    elif normalized_agent == "dsh" and automation.get("status") != "configured":
+        print("已验证 Hub 和设备配对，DeepSeek Harness 插件待登记。")
     else:
         print(f"远程 MCP 及身份验证通过，已配置 {result['agent']} 的连接 {result['server']}。")
     if automation.get("status") == "configured":
@@ -2522,6 +2662,10 @@ def main(argv=None):
             "automation_release_checksum_mismatch": "发行客户端校验失败，请重新执行同一链接。",
             "automation_release_installation_failed": "安装失败，请检查网络和磁盘空间后重试。",
             "automation_release_installation_timeout": "依赖安装超时，进程已结束。请重试同一链接。",
+            "dsh_profile_action_required": (
+                "请先打开并完全退出 DeepSeek Harness 桌面版，再重试原链接。"
+                "CLI 用户请检查 Web Profile 的插件管理状态。"
+            ),
             "private_permissions_required": "专用目录须为当前用户私有，请检查权限后重试。",
             "unsafe_path": "专用目录路径不能包含符号链接，请检查后重试。",
         }

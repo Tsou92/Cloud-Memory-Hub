@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory=$true)][string]$Link,
-    [Parameter(Mandatory=$true)][ValidateSet('claude','codex','opencode','hermes','workbuddy','antigravity','t3-code','generic','installed')][string]$Agent
+    [Parameter(Mandatory=$true)][ValidateSet('claude','codex','opencode','hermes','workbuddy','dsh','antigravity','t3-code','generic','installed')][string]$Agent
 )
 $ErrorActionPreference = 'Stop'
 $cmhOrigin = __CMH_ORIGIN_POWERSHELL__
@@ -19,7 +19,7 @@ function Get-CmhOsArchitecture {
 }
 $cmhArch = Get-CmhOsArchitecture
 $cmhDevice = $cmhArch -eq 'X64' -and $Link.EndsWith('&mode=device') -and
-    $Agent -in @('installed', 'claude', 'codex', 'opencode', 'hermes')
+    $Agent -in @('installed', 'claude', 'codex', 'opencode', 'hermes', 'dsh', 'antigravity')
 __CMH_HUB_POWERSHELL_FETCH__
 function Get-CmhPrivatePythonDirectory([string]$base = [Environment]::GetFolderPath('LocalApplicationData')) {
     if (-not $base -or -not [IO.Path]::IsPathRooted($base)) { throw 'runtime_path_invalid' }
