@@ -109,6 +109,22 @@ def key_name(value: str) -> str:
     return name[1:] if name.startswith("xapikey") else name
 
 
+def _url_end(value: str) -> int:
+    """Stop before the first unmatched closing delimiter (e.g. Markdown ``[url](url)``)."""
+    closers = {")": "(", "]": "[", "}": "{"}
+    opens = {"(", "[", "{"}
+    stack: list[str] = []
+    for index, char in enumerate(value):
+        if char in opens:
+            stack.append(char)
+        elif char in closers:
+            if stack and stack[-1] == closers[char]:
+                stack.pop()
+            else:
+                return index
+    return len(value)
+
+
 def _unique_object(pairs):
     result = {}
     for key, value in pairs:
@@ -249,9 +265,15 @@ class CredentialFilter:
         urls = {}
         known_characters = set("".join(self.known_credentials))
         marker_index = 0
-
-        def reserve(match):
-            nonlocal marker_index
+        parts: list[str] = []
+        position = 0
+        while True:
+            match = _URL.search(text, position)
+            if match is None:
+                parts.append(text[position:])
+                break
+            start, stop = match.span()
+            parts.append(text[position:start])
             if len(urls) >= 2048:
                 raise PrivacyError("content_structure_limit")
             while chr(0xF0000 + marker_index) in known_characters:
@@ -260,20 +282,13 @@ class CredentialFilter:
             marker_index += 1
             # Incoming NUL is rejected above. Private-use marker characters
             # absent from known credentials cannot collide or get redacted.
-            value = match[0]
-            closers = {")": "(", "]": "[", "}": "{"}
-            counts = {char: value.count(char) for char in "()[]{}"}
-            end = len(value)
-            while end and value[end - 1] in closers:
-                close = value[end - 1]
-                if counts[close] <= counts[closers[close]]:
-                    break
-                counts[close] -= 1
-                end -= 1
-            urls[marker] = self._url(value[:end], depth=depth + 1, budget=budget)
-            return marker + value[end:]
+            raw = text[start:stop]
+            end = _url_end(raw)
+            urls[marker] = self._url(raw[:end], depth=depth + 1, budget=budget)
+            parts.append(marker)
+            position = start + end
 
-        text = self._plain_text(_URL.sub(reserve, text))
+        text = self._plain_text("".join(parts))
         return _URL_PLACEHOLDER.sub(lambda match: urls[match[0]], text)
 
     def _plain_text(self, text: str) -> str:

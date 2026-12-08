@@ -85,9 +85,8 @@ def test_real_forget_excludes_automatic_history_but_keeps_explicit_get(tmp_path,
                 tmp_path / "agent", connection, event, transport=ASGITransport(app)
             )
             next_conversation = str(uuid4())
-            assert original in context_ids(
-                await _recall(service, "Synthetic fact", next_conversation)
-            )
+            recall_query = "Synthetic fact 决定复用上游队列"
+            assert original in context_ids(await _recall(service, recall_query, next_conversation))
 
             # Another authorized project's original must be unaffected by this forget.
             _, other_headers, _, other_event = await provision(web, config)
@@ -120,7 +119,7 @@ def test_real_forget_excludes_automatic_history_but_keeps_explicit_get(tmp_path,
                 explicit = await read(web, headers, scope, "history", identity)
                 assert explicit.status_code == 200
                 assert explicit.json() == originals[identity]
-            recalled = context_ids(await _recall(service, "Synthetic fact", next_conversation))
+            recalled = context_ids(await _recall(service, recall_query, next_conversation))
             assert not recalled & selected
             assert recalled & unchanged
             assert await history_page(web, other_headers, other_event["scope_id"]) == other_before

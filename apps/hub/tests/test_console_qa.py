@@ -35,15 +35,17 @@ def forbid_external_network(monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", denied)
 
 
-def activate_model(app):
+def activate_model(app, *, provider_kind=ProviderKind.ANTHROPIC, structured_output=False):
     profiles, secrets = _model_profile_store(app.core), _secret_store(app.core)
     assert isinstance(secrets, EncryptedSecretStore)
     credential = "synthetic-" + uuid4().hex
     profile = profiles.create(
         ModelProfileInput(
             name="Synthetic console QA",
-            provider_kind=ProviderKind.ANTHROPIC,
-            base_url="https://synthetic.invalid",
+            provider_kind=provider_kind,
+            base_url="https://synthetic.invalid/v1"
+            if provider_kind is ProviderKind.OPENAI_COMPATIBLE
+            else "https://synthetic.invalid",
             model="synthetic-messages-model",
             api_key=SecretStr(credential),
             disable_thinking=True,
@@ -54,7 +56,10 @@ def activate_model(app):
         profile.profile_id,
         expected_revision=profile.revision,
         capabilities=ModelCapabilities(
-            endpoint_reachable=True, model_available=True, embedding_available=True
+            endpoint_reachable=True,
+            model_available=True,
+            structured_output=structured_output,
+            embedding_available=True,
         ),
         secrets=secrets,
     )
@@ -447,5 +452,62 @@ def test_stream_has_no_later_answer_chunks_after_a_completed_forget(tmp_path, mo
             assert not later, "a completed forget must not be followed by old answer chunks"
             after = await ask(web, admin, scope_id)
             assert after.status_code == 200 and after.json()["mode"] == "empty"
+
+    asyncio.run(scenario())
+
+
+def test_openai_compatible_without_json_schema_answers_and_handles_empty_greeting(
+    tmp_path, monkeypatch
+):
+    config = config_for(tmp_path)
+
+    async def scenario():
+        async with fixture(config) as (app, web):
+            _, _, results, _, event, _ = await produce(app, web, config, monkeypatch)
+            _, credential = activate_model(
+                app,
+                provider_kind=ProviderKind.OPENAI_COMPATIBLE,
+                structured_output=False,
+            )
+            admin = {"Authorization": "Bearer " + config.admin_token}
+            expected_id = results[0]["memory_ids"][0]
+
+            def handler(request):
+                assert request.url.path == "/v1/chat/completions"
+                assert request.headers["authorization"] == f"Bearer {credential}"
+                payload = json.loads(request.content)
+                assert "response_format" not in payload
+                system_prompt = payload["messages"][0]["content"]
+                assert "JSON" in system_prompt and "citations" in system_prompt
+                user_body = json.loads(payload["messages"][1]["content"])
+                if user_body["question"] == "你好":
+                    text = '```json\n{"answer":"现有记忆不足以回答这个问题。","citations":[]}\n```'
+                else:
+                    text = (
+                        "```json\n"
+                        + json.dumps(
+                            {
+                                "answer": "合成回答：来自 OpenAI 兼容模型。",
+                                "citations": [expected_id],
+                            },
+                            ensure_ascii=False,
+                        )
+                        + "\n```"
+                    )
+                return httpx.Response(200, json={"choices": [{"message": {"content": text}}]})
+
+            app.core.state.cmh_questions.transport = httpx.MockTransport(handler)
+            answered = await ask(web, admin, event["scope_id"], path=STREAM)
+            events = sse_events(answered)
+            assert [item["type"] for item in events] == ["recall", "delta", "final"]
+            assert events[-1]["mode"] == "generated"
+            assert "OpenAI 兼容模型" in events[-1]["answer"]
+            assert [m["memory_id"] for m in events[-1]["memories"]] == [expected_id]
+
+            greeting = await ask(web, admin, event["scope_id"], path=STREAM, question="你好")
+            greeting_events = sse_events(greeting)
+            assert greeting_events[-1]["type"] == "final"
+            assert greeting_events[-1]["mode"] == "empty"
+            assert greeting_events[-1]["memories"] == []
 
     asyncio.run(scenario())

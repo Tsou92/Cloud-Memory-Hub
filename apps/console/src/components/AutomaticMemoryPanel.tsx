@@ -1,11 +1,30 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   automaticAgentNames,
+  getAutomaticRepositories,
   pairingMessage,
   registerAutomaticRepository,
   type AutomaticDevice,
 } from "../api/hub-pairing";
 import { Badge, Button, formatFullTimestamp } from "./ui";
+
+const REPOSITORY_KEY_PATTERN = /^[a-fA-F0-9]{64}$/;
+
+function initialRepositoryKeyFromLocation(): string {
+  if (typeof window === "undefined") return "";
+  const candidate = new URLSearchParams(window.location.search).get("repository_key")?.trim() ?? "";
+  return REPOSITORY_KEY_PATTERN.test(candidate) ? candidate.toLowerCase() : "";
+}
+
+function clearRepositoryKeyFromLocation() {
+  if (typeof window === "undefined") return;
+  const params = new URLSearchParams(window.location.search);
+  if (!params.has("repository_key")) return;
+  params.delete("repository_key");
+  const query = params.toString();
+  const next = `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`;
+  window.history.replaceState(null, "", next);
+}
 
 const recallText: Record<string, string> = {
   retrieved: "已返回上下文",
@@ -72,10 +91,30 @@ export function AutomaticMemoryPanel({
 }
 
 function RepositoryMapping({ scope }: { scope: string }) {
-  const [key, setKey] = useState("");
+  const prefilled = initialRepositoryKeyFromLocation();
+  const [key, setKey] = useState(prefilled);
+  const [registeredKeys, setRegisteredKeys] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void getAutomaticRepositories(controller.signal)
+      .then((items) => {
+        if (!controller.signal.aborted) {
+          setRegisteredKeys(
+            items
+              .filter((item) => item.scope_id === scope)
+              .map((item) => item.repository_key),
+          );
+        }
+      })
+      .catch(() => {
+        // Older Hubs without GET /automatic/projects still allow manual registration.
+      });
+    return () => controller.abort();
+  }, [scope]);
 
   async function register(event: FormEvent) {
     event.preventDefault();
@@ -83,9 +122,14 @@ function RepositoryMapping({ scope }: { scope: string }) {
     setBusy(true);
     setError("");
     setMessage("");
+    const normalized = key.trim().toLowerCase();
     try {
-      await registerAutomaticRepository(scope, key);
+      await registerAutomaticRepository(scope, normalized);
       setKey("");
+      clearRepositoryKeyFromLocation();
+      setRegisteredKeys((prev) =>
+        prev.includes(normalized) ? prev : [...prev, normalized],
+      );
       setMessage("已登记。拥有当前项目授权的设备会自动识别该仓库及其工作树。");
     } catch (reason) {
       setError(pairingMessage(reason));
@@ -95,19 +139,31 @@ function RepositoryMapping({ scope }: { scope: string }) {
   }
 
   return (
-    <details className="cmh-advanced-box">
+    <details className="cmh-advanced-box" open={Boolean(prefilled) || undefined}>
       <summary>让仓库自动归属当前项目</summary>
       <form className="cmh-advanced-box__body cmh-stack" onSubmit={(event) => void register(event)}>
         <p className="cmh-muted">
-          在仓库内运行 <code>cloud-memory-setup repository-key</code>，粘贴输出的仓库指纹。
+          在仓库内运行 <code>cloud-memory-setup repository-key</code>，直接打开输出的一键登记链接或粘贴仓库指纹。
         </p>
+        {registeredKeys.length ? (
+          <div className="cmh-stack">
+            <span className="cmh-field__label">当前项目已登记仓库（{registeredKeys.length}）</span>
+            <ul className="cmh-source-rows">
+              {registeredKeys.map((item) => (
+                <li className="cmh-source-row" key={item}>
+                  <code>{item}</code>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
         <label className="cmh-field">
           <span className="cmh-field__label">Git 仓库指纹</span>
           <input className="cmh-input" value={key} onChange={(event) => setKey(event.target.value)}
             spellCheck={false} autoComplete="off" maxLength={64} />
         </label>
         <div>
-          <Button type="submit" variant="secondary" loading={busy} disabled={!/^[a-fA-F0-9]{64}$/.test(key)}>
+          <Button type="submit" variant="secondary" loading={busy} disabled={!REPOSITORY_KEY_PATTERN.test(key.trim())}>
             登记仓库
           </Button>
         </div>

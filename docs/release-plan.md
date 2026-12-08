@@ -2,7 +2,9 @@
 
 状态：2026-11-10 用户已要求按上线发布标准逐一完善，最终让其他人通过 GitHub 自行部署 NAS 并在网页配置；既有产品主页 `Memory-Hub-Website` 一并完善并重新发布 Vercel。初始基线为 `1279f1b`；下表按实际证据更新状态，未执行项不计通过。初始问题见[发布准备度审计](reviews/2026-11-10-release-readiness.md)。
 
-当前公开版为 [v0.1.13](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.13)，固定源码 `30e54ab8b2d5da573fe89aafceb19369fc4900e3`，公开时间 2026-11-19，七个附件；包含 DeepSeek Harness 历史导入（ADR-0077）、备份导出加密（ADR-0076）与本地附件文本抽取（ADR-0075）。`main` 与 v0.1.13 同步；NAS 生产运行官方 `cloud-memory-hub:v0.1.13`（healthy，实例身份不变）；产品主页与指南已更新到 v0.1.13。
+当前公开版为 [v0.1.24](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.24)，固定源码 `2436c92d0b48379743fe9b5db419500885a4b483`，发布日期 2026-12-08；`main` 当前为 `77c64d9`（已合入 PR #59 客户端诊断状态）。v0.1.14～v0.1.24 陆续交付了干净首装与自包含客户端向导（[ADR-0080](adr/0080-clean-first-run.md)）、受管更新检查（[ADR-0081](adr/0081-managed-release-updates.md)）与设备级自动记忆（[ADR-0082](adr/0082-device-automatic-memory.md)），同时发布 Apple Silicon Mac（arm64）与 Windows（amd64）安装包，覆盖 Claude Code、Codex、OpenCode、Antigravity、DeepSeek Harness、WorkBuddy 与 Hermes 七类入口。v0.1.24 之后的收敛修复（Markdown URL 过滤边界、`session_briefs` 语义＋词法混合相关性阈值过滤、OpenAI 兼容「问记忆」JSON 提示与 SSE 错误透传、[AGENT_INSTALL.md](../AGENT_INSTALL.md) 与一键 `repository_key` 登记链接）计划随下一发行版本上线并部署到 NAS。
+
+此前公开版为 [v0.1.13](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.13)，固定源码 `30e54ab8b2d5da573fe89aafceb19369fc4900e3`，公开时间 2026-11-19，七个附件；包含 DeepSeek Harness 历史导入（ADR-0077）、备份导出加密（ADR-0076）与本地附件文本抽取（ADR-0075）。该时点 NAS 生产运行官方 `cloud-memory-hub:v0.1.13`（healthy，实例身份不变）；产品主页与指南同步更新到 v0.1.13。
 
 此前公开版为 [v0.1.12](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.12)，固定源码 `a400017491063e2ca0b86218c895f8a9f067a238`，公开时间 2026-11-18（UTC；本地 11-19），七个附件；包含管理后台侧栏布局修复、0.1.10／0.1.11 发行记录与文档状态，以及 5 个 GitHub Actions 更新。
 
@@ -114,11 +116,11 @@
 
 | 后续项 | 当前边界与后续验收 |
 | --- | --- |
-| 六种入口完整覆盖与新增 Agent | 首版提供通用双向接口并明确实际验证入口；其他四种入口及 Codex 原生自动能力按宿主分别验证历史导入、增量、自动写入、按需读取和已有对话下一轮读取。 |
+| 七类已支持入口的实机 GUI 验收与新增宿主 | 当前已接入 Claude Code、Codex、OpenCode、Antigravity、DeepSeek Harness、WorkBuddy 与 Hermes（见 [ADR-0082](adr/0082-device-automatic-memory.md)），仍按宿主分别区分自动采集、历史导入与按需 MCP 证据；DSH Desktop、Antigravity.app、WorkBuddy.app 与 Windows Codex 桌面已登录 GUI 端到端验证仍待补齐。按已确认范围：放弃 Cherry Studio，Cursor／Windsurf 明确延期。 |
 | 离线读取缓存与跨端规则广播 | 基础离线读取已实现：显式读取在本机缓存上次成功回复，30 天过期，权限与删除类错误不被掩盖（ADR-0073）。仍未实现忘记／删除规则向离线客户端的广播，缓存副本保留到过期或手动删除。 |
 | 完整历史导入与附件；费用统计 | 历史导入已支持按 `source_root` 显式导入 Claude Code／Codex（v0.1.11）与 DSH（v0.1.13）；本地 PDF 文本层与纯文本附件抽取已随 v0.1.13 发布（默认关闭，原件不进入 Hub）。仍缺其他入口的历史导入、图片／扫描件 OCR 与外部视觉解析，以及初次导入与日常运行的用量分列。基础用量与费用估算已在 0.1.8／0.1.10 发布。 |
 | 复杂治理及全域灾难恢复 | 保留既有来源证明、未知写入、历史日志与备份副本治理要求，另开明确验收范围；首版只声明已验证的记录类型和受控恢复路径。 |
-| 更多架构、网络入口和运维自动化 | ARM NAS、其他系统客户端、额外远程访问方式、告警与自动升级另行验证；首版文档以实际支持平台和已验证私有网络为准。 |
+| 平台聚焦与分发流水线 | 客户端明确聚焦 **Apple Silicon Mac（arm64）与 Windows（amd64）**；Intel Mac、Linux 客户端与商业化云 SaaS 延期。NAS 服务端当前验证 `linux/amd64` 发行镜像；GHCR 直接拉取与 `linux/arm64` NAS 多架构构建及实机烟测仍为待验证发行项，完成前不宣称支持。 |
 
 ## 执行纪律
 

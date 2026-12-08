@@ -198,4 +198,52 @@ describe("Streaming Ask workbench and History search / import modal", () => {
     expect(dialog.textContent).toContain("codex");
     expect(dialog.textContent).toContain("t3-code");
   });
+
+  it("maps SSE ask-stream error codes to specific Chinese diagnostics", async () => {
+    window.history.replaceState({}, "", "/?view=ask");
+
+    const sseBody = `data: ${JSON.stringify({ type: "error", code: "memory_answer_invalid_model_output" })}\n\n`;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/hub/v1/console/bootstrap")) {
+        return jsonResponse({
+          schema_version: 1,
+          mode: "hub",
+          product: "Cloud Memory Hub",
+          instance_id: INSTANCE,
+          version: "0.1.24",
+          build_revision: null,
+          features: ["scoped_console_reads", "scoped_console_ask"],
+          projects: [{ scope_id: SCOPE, display_name: "AI Coding" }],
+          next_offset: null,
+          global_scope: { scope_id: "global", display_name: "全局偏好" },
+        });
+      }
+      if (url.includes("/hub/v1/console/ask-stream")) {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(sseBody));
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    const box = await screen.findByLabelText("你的问题");
+    await user.type(box, "你好");
+    await user.click(screen.getByRole("button", { name: "提问" }));
+
+    expect(
+      await screen.findByText(/问答模型返回格式不符合要求/),
+    ).toBeTruthy();
+  });
 });

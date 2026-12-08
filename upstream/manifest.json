@@ -324,6 +324,11 @@
       "path": "patches/0064-claim-source-before-queue-writer.patch",
       "scope": "check_current_source_authority_before_the_queue_writer_to_avoid_a_lock_cycle_with_device_ingest",
       "digest": "sha256:fbb47cb92fc63c627200d8ad569b58aecf2343129bad5fd6fab0490883d62705"
+    },
+    {
+      "path": "patches/0065-sdk-qa-prompted-json.patch",
+      "scope": "request_prompted_json_and_unfence_streamed_answers_when_openai_compatible_gateways_omit_json_schema",
+      "digest": "sha256:13cb564e945d0648849185ed3f889b2de14a1cfe9c8ee4cd7ad3021569a80db7"
     }
   ]
 }

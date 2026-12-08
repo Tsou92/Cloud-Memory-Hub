@@ -704,6 +704,38 @@ def test_cli_mcp_configuration_contains_paths_without_credentials(
     assert raw["credential"] not in output.out + output.err
 
 
+def test_cli_repository_key_emits_register_url_without_credentials(tmp_path, monkeypatch, capsys):
+    import cloud_memory_hub.setup_cli as cli
+
+    _, raw, config = install(tmp_path)
+    expected_key = "a" * 64
+    monkeypatch.setattr(cli, "workspace_fingerprint", lambda _workspace: expected_key)
+    monkeypatch.setattr(
+        cli.sys,
+        "argv",
+        [
+            "cloud-memory-setup",
+            "repository-key",
+            "--workspace",
+            str(tmp_path),
+            "--config-file",
+            str(config),
+        ],
+    )
+    previous_umask = os.umask(0o077)
+    try:
+        assert cli.main() == 0
+    finally:
+        os.umask(previous_umask)
+    output = capsys.readouterr()
+    parsed = json.loads(output.out)
+    assert parsed["repository_key"] == expected_key
+    assert parsed["register_url"] == (
+        f"{raw['origin'].rstrip('/')}/hub?view=devices&repository_key={expected_key}"
+    )
+    assert raw["credential"] not in output.out + output.err
+
+
 def test_live_pairing_accepts_granted_project_and_observes_revocation(live_hub, tmp_path):
     config, _, _ = live_hub
 

@@ -131,6 +131,27 @@ def test_ordinary_text_markdown_and_url_parameters_survive_repeated_filtering():
         .value["text"]
         .endswith(ending)
     )
+    markdown_url_label = "[https://example.invalid](https://example.invalid)"
+    assert privacy.protect({"text": markdown_url_label}).value == {"text": markdown_url_label}
+    ipv6_markdown = (
+        "[https://[::1]:8080/doc?filter[a]=1](https://[::1]:8080/doc?token=synth-val-99&page=2)"
+    )
+    protected_ipv6 = privacy.protect({"text": ipv6_markdown}).value["text"]
+    assert "synth-val-99" not in protected_ipv6
+    assert "https://[::1]:8080/doc?filter%5Ba%5D=1" in protected_ipv6 or (
+        "https://[::1]:8080/doc?filter[a]=1" in protected_ipv6
+    )
+    assert "page=2" in protected_ipv6
+    assert privacy.protect({"text": protected_ipv6}).value["text"] == protected_ipv6
+    paired_secret_links = (
+        "[https://a.invalid/?password=first-val-11](https://b.invalid/?api_key=second-val-22&ok=1)"
+    )
+    protected_links = privacy.protect({"text": paired_secret_links}).value["text"]
+    assert "first-val-11" not in protected_links and "second-val-22" not in protected_links
+    assert "ok=1" in protected_links
+    assert privacy.protect({"text": protected_links}).value["text"] == protected_links
+    with pytest.raises(PrivacyError, match="invalid_url"):
+        privacy.protect({"text": "https://[::1/malformed"})
 
 
 def test_encoded_json_fields_and_cookie_objects_are_filtered():

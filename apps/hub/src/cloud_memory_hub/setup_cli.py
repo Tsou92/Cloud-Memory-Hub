@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from cloud_memory_hub.agent_cli import failure
-from cloud_memory_hub.agent_config import AgentConfigurationError
+from cloud_memory_hub.agent_config import AgentConfigurationError, AgentSettings
 from cloud_memory_hub.client_service import (
     ClientServiceError,
     service_install,
@@ -21,6 +21,7 @@ from cloud_memory_hub.client_setup import (
     ClientSetupError,
     PairingBundle,
     client_status,
+    default_client_root,
     disable_device_automation,
     import_bundle,
     import_pairing,
@@ -31,7 +32,26 @@ from cloud_memory_hub.client_setup import (
 from cloud_memory_hub.local_outbox import OutboxError
 from cloud_memory_hub.privacy import PrivacyError, parse_json
 from cloud_memory_hub.repository_identity import workspace_fingerprint
-from cloud_memory_hub.transport import TransportError
+from cloud_memory_hub.transport import RemoteConnection, TransportError
+
+
+def _repository_register_url(key: str, config_file: Path | None) -> str | None:
+    target = config_file
+    if target is None:
+        root = default_client_root()
+        if not root.is_dir():
+            return None
+        candidates = sorted(root.glob("*/agent.json"))
+        if len(candidates) != 1:
+            return None
+        target = candidates[0]
+    try:
+        settings = AgentSettings.from_file(target)
+        connection = RemoteConnection.from_file(settings.connection_file)
+    except (AgentConfigurationError, TransportError, OSError, ValueError):
+        return None
+    origin = connection.origin.rstrip("/")
+    return f"{origin}/hub?view=devices&repository_key={key}"
 
 
 def main():
@@ -76,6 +96,9 @@ def main():
     disable.add_argument("--config-file", type=Path, required=True)
     repository = commands.add_parser("repository-key", help="输出当前仓库的自动归属指纹")
     repository.add_argument("--workspace", type=Path, default=Path.cwd())
+    repository.add_argument(
+        "--config-file", type=Path, help="可选：结合已配对设备配置输出管理页一键登记链接"
+    )
     status = commands.add_parser("status", help="查看队列，可选检查实际远程授权")
     status.add_argument("--config-file", type=Path, required=True)
     status.add_argument("--check-remote", action="store_true")
@@ -131,6 +154,9 @@ def main():
             if key is None:
                 raise ClientSetupError("repository_identity_unavailable")
             result = {"repository_key": key}
+            register_url = _repository_register_url(key, args.config_file)
+            if register_url is not None:
+                result["register_url"] = register_url
         elif args.command == "status":
             result = asyncio.run(client_status(args.config_file, check_remote=args.check_remote))
         elif args.command == "mcp-config":
