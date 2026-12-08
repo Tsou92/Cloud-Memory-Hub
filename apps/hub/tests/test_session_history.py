@@ -92,10 +92,12 @@ def test_briefs_rank_recent_sources_and_keep_project_boundaries(archive):
 
     async def scenario():
         selected = await briefs(history, scope, query="合成队列")
-        assert [item["session_ref"] for item in selected] == [first, second]
+        assert [item["session_ref"] for item in selected] == [first]
         assert "请完成合成队列验收" in selected[0]["summary"]
         assert "合成队列验收通过" in selected[0]["summary"]
-        assert "合成队列" not in selected[1]["summary"]
+        recent = await briefs(history, scope)
+        assert [item["session_ref"] for item in recent] == [second, first]
+        assert "合成队列" not in recent[0]["summary"]
         assert await briefs(history, scope, exclude=conversation) == []
         page = await markdown(history, scope, second)
         assert "另一个来源的工作" in page["markdown"]

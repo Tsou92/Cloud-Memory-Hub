@@ -1,7 +1,9 @@
 """History view of the complete, filtered events retained at acceptance."""
 
+import math
 import re
 import sqlite3
+import threading
 import unicodedata
 from datetime import datetime
 from time import monotonic
@@ -50,18 +52,231 @@ def _session_key(row):
     return row["source_id"], row["conversation_id"]
 
 
+_SEMANTIC_MIN_SCORE = 0.52
+_SEMANTIC_HYBRID_FLOOR = 0.48
+_LEXICAL_MIN_SCORE = 0.45
+_LEXICAL_HYBRID_FLOOR = 0.25
+_TOP1_STRONG_SCORE = 0.62
+_TOP1_MAX_DROP = 0.12
+_ASCII_TOKEN = re.compile(r"[a-z0-9][a-z0-9_.-]{1,63}")
+_STRONG_IDENTIFIER = re.compile(r"(?:[_.-]|[0-9])")
+_CJK_RUN = re.compile(r"[\u4e00-\u9fff]{2,}")
+_ASCII_STOPWORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "with",
+        "this",
+        "that",
+        "from",
+        "have",
+        "been",
+        "will",
+        "are",
+        "was",
+        "not",
+        "you",
+        "can",
+        "all",
+        "one",
+        "our",
+        "out",
+        "but",
+        "what",
+        "how",
+        "why",
+        "when",
+        "where",
+        "which",
+        "about",
+        "please",
+        "just",
+        "into",
+        "also",
+    }
+)
+_CJK_STOP_BIGRAMS = frozenset(
+    {
+        "什么",
+        "怎么",
+        "这个",
+        "那个",
+        "可以",
+        "没有",
+        "已经",
+        "一下",
+        "我们",
+        "你们",
+        "他们",
+        "就是",
+        "还是",
+        "或者",
+        "因为",
+        "所以",
+        "如果",
+        "然后",
+        "但是",
+        "不过",
+        "进行",
+        "需要",
+        "问题",
+        "一个",
+        "不是",
+        "好的",
+        "谢谢",
+        "你好",
+        "请问",
+        "帮忙",
+        "帮我",
+        "看看",
+        "现在",
+        "最近",
+        "应该",
+        "以及",
+        "关于",
+        "这里",
+        "那里",
+        "这样",
+        "那样",
+        "是否",
+        "能否",
+    }
+)
+_CONTINUATION_PATTERNS = (
+    re.compile(
+        r"^(?:continue|resume|pick\s+up|next\s+step|what\s+changed|status|catch\s+up)"
+        r"(?:\s+(?:this|the|my|our|last|previous|peer|other|device|work|task|session|design|chat|progress|update)){0,4}[?.!！。？]*$"
+    ),
+    re.compile(
+        r"^(?:请|帮我)?(?:继续|接着|接续|恢复|看看)(?:刚才|上次|之前|前面|另一台设备|另一个设备|这个|当前)?"
+        r"(?:的)?(?:工作|任务|进度|对话|会话|改动|修改|开发)?[?.!！。？]*$"
+    ),
+    re.compile(
+        r"^(?:刚才|上次|另一台设备|另一个设备)(?:做了什么|改了什么|进展如何|到哪了|聊到哪了)[?.!！。？]*$"
+    ),
+)
+
+_EMBEDDER_LOCK = threading.Lock()
+_EMBEDDER_INSTANCE = None
+_EMBEDDER_UNAVAILABLE = False
+
+
+def _default_embedder():
+    """Reuse the built-in bge-small-zh-v1.5 ONNX embedder when assets are present."""
+    global _EMBEDDER_INSTANCE, _EMBEDDER_UNAVAILABLE
+    if _EMBEDDER_UNAVAILABLE:
+        return None
+    if _EMBEDDER_INSTANCE is not None:
+        return _EMBEDDER_INSTANCE
+    with _EMBEDDER_LOCK:
+        if _EMBEDDER_UNAVAILABLE:
+            return None
+        if _EMBEDDER_INSTANCE is not None:
+            return _EMBEDDER_INSTANCE
+        try:
+            from one_memory.embedding_assets import assets_present, resolve_asset_dir
+            from one_memory.local_embedding import LocalEmbedder
+
+            if not assets_present(resolve_asset_dir()):
+                _EMBEDDER_UNAVAILABLE = True
+                return None
+            _EMBEDDER_INSTANCE = LocalEmbedder()
+            return _EMBEDDER_INSTANCE
+        except Exception:
+            _EMBEDDER_UNAVAILABLE = True
+            return None
+
+
 def _normalize(text):
     return unicodedata.normalize("NFKC", text).casefold()
 
 
-def _relevance(summary, query, terms):
+def _extract_terms(query):
+    """Extract ASCII/code identifiers and non-stopword Chinese bigrams."""
+    identifiers = []
+    words = []
+    for token in _ASCII_TOKEN.findall(query):
+        cleaned = token.strip(".-_")
+        if len(cleaned) < 2 or cleaned in _ASCII_STOPWORDS:
+            continue
+        if _STRONG_IDENTIFIER.search(cleaned) or len(cleaned) >= 5:
+            identifiers.append(cleaned)
+        else:
+            words.append(cleaned)
+    bigrams = []
+    for run in _CJK_RUN.findall(query):
+        for index in range(len(run) - 1):
+            pair = run[index : index + 2]
+            if pair not in _CJK_STOP_BIGRAMS:
+                bigrams.append(pair)
+    return (
+        tuple(dict.fromkeys(identifiers))[:16],
+        tuple(dict.fromkeys(words))[:16],
+        tuple(dict.fromkeys(bigrams))[:24],
+    )
+
+
+def _is_continuation_query(query):
+    compact = " ".join(query.split())
+    if not compact or len(compact) > 64:
+        return False
+    return any(pattern.fullmatch(compact) for pattern in _CONTINUATION_PATTERNS)
+
+
+def _lexical_relevance(summary, query, identifiers, words, bigrams):
     normalized = _normalize(summary)
-    return bool(query and query in normalized), sum(term in normalized for term in terms)
+    compact_query = " ".join(query.split())
+    exact = bool(len(compact_query) >= 2 and compact_query in normalized)
+    if exact:
+        return True, 1.0
+    id_hits = sum(token in normalized for token in identifiers)
+    word_hits = sum(token in normalized for token in words)
+    bigram_hits = sum(pair in normalized for pair in bigrams)
+    if id_hits:
+        # Exact match on a code identifier or synthetic marker is a strong signal.
+        ratio = id_hits / min(len(identifiers), 3)
+        return False, min(1.0, 0.65 + 0.35 * min(1.0, ratio))
+    general_total = len(words) + len(bigrams)
+    general_hits = word_hits + bigram_hits
+    if general_total == 0 or general_hits == 0:
+        return False, 0.0
+    if general_hits == 1 and general_total > 1:
+        # A single incidental bigram or short word in a longer prompt is weak on its own.
+        return False, 0.25
+    return False, min(1.0, general_hits / min(general_total, 5))
+
+
+def _cosine_similarity(left, right):
+    dot = sum(float(a) * float(b) for a, b in zip(left, right, strict=True))
+    if not math.isfinite(dot):
+        return None
+    return max(-1.0, min(1.0, dot))
+
+
+def _semantic_scores(embedder, query, summaries):
+    if embedder is None or not summaries:
+        return None
+    try:
+        vectors = embedder.encode([query, *summaries])
+    except Exception:
+        return None
+    if len(vectors) != len(summaries) + 1:
+        return None
+    query_vec = vectors[0]
+    scores = []
+    for summary_vec in vectors[1:]:
+        sim = _cosine_similarity(query_vec, summary_vec)
+        if sim is None:
+            return None
+        scores.append(sim)
+    return scores
 
 
 class SourceHistory:
-    def __init__(self, ingest):
+    def __init__(self, ingest, *, embedder="default"):
         self.ingest = ingest
+        self._embedder = embedder
 
     def _accepted_times(self, rows):
         """Hub acceptance time per receipt, the same source the dashboard trend uses."""
@@ -284,7 +499,6 @@ class SourceHistory:
         except PrivacyError:
             raise AccessError("query_requires_refiltering", 422) from None
         query = query.casefold()
-        terms = tuple(dict.fromkeys(re.findall(r"\w+", query)))[:24]
         hidden = self.ingest.suppressed(scope_id)
         sessions = {}
         # Exclude this conversation in SQL: a long running session would
@@ -321,7 +535,7 @@ class SourceHistory:
                             excerpts[role] = (text + ("…" if text != compact else ""), row)
                 if loaded >= _BRIEF_EVENTS:
                     break
-        ranked = []
+        prepared = []
         for anchor, excerpts in sessions.values():
             if not excerpts:
                 continue
@@ -331,17 +545,63 @@ class SourceHistory:
                 if role in excerpts
             )
             summary = privacy.protect(summary).value
-            ranked.append((_relevance(summary, query, terms), summary, anchor, excerpts))
-        ranked.sort(key=lambda item: (item[0], item[2]["position"]), reverse=True)
-        selected = ranked[:limit]
+            prepared.append((summary, anchor, excerpts))
+        if not query:
+            prepared.sort(key=lambda item: item[1]["position"], reverse=True)
+            selected = prepared[:limit]
+        else:
+            identifiers, words, bigrams = _extract_terms(query)
+            embedder = _default_embedder() if self._embedder == "default" else self._embedder
+            semantics = _semantic_scores(embedder, query, [item[0] for item in prepared])
+            scored = []
+            for index, (summary, anchor, excerpts) in enumerate(prepared):
+                exact, lexical = _lexical_relevance(summary, query, identifiers, words, bigrams)
+                semantic = None if semantics is None else semantics[index]
+                if semantic is not None:
+                    combined = max(semantic, 0.72 * semantic + 0.28 * lexical)
+                    if exact or lexical >= _LEXICAL_MIN_SCORE:
+                        combined = max(combined, 0.75 * lexical)
+                    passes = (
+                        exact
+                        or lexical >= _LEXICAL_MIN_SCORE
+                        or semantic >= _SEMANTIC_MIN_SCORE
+                        or (semantic >= _SEMANTIC_HYBRID_FLOOR and lexical >= _LEXICAL_HYBRID_FLOOR)
+                    )
+                else:
+                    combined = lexical
+                    passes = exact or lexical >= _LEXICAL_MIN_SCORE
+                if passes:
+                    scored.append((combined, exact, lexical, summary, anchor, excerpts))
+            scored.sort(
+                key=lambda item: (item[0], item[1], item[2], item[4]["position"]), reverse=True
+            )
+            if scored:
+                top_score = scored[0][0]
+                filtered = [scored[0]]
+                for item in scored[1:]:
+                    combined, exact, lexical = item[0], item[1], item[2]
+                    if (
+                        top_score >= _TOP1_STRONG_SCORE
+                        and not exact
+                        and lexical < _LEXICAL_MIN_SCORE
+                        and top_score - combined > _TOP1_MAX_DROP
+                    ):
+                        continue
+                    filtered.append(item)
+                selected = [(item[3], item[4], item[5]) for item in filtered[:limit]]
+            elif _is_continuation_query(query) and prepared:
+                prepared.sort(key=lambda item: item[1]["position"], reverse=True)
+                selected = prepared[:1]
+            else:
+                selected = []
         evidence = {}
-        for _, _, anchor, excerpts in selected:
+        for _, anchor, excerpts in selected:
             evidence[anchor["position"]] = anchor
             evidence.update((row["position"], row) for _, row in excerpts.values())
         self._confirm_session_rows(scope_id, evidence)
         return [
             {"session_ref": PREFIX + anchor["receipt_id"], "summary": summary}
-            for _, summary, anchor, _ in selected
+            for summary, anchor, _ in selected
         ]
 
     def _session_markdown(self, scope_id, *, session_ref, cursor, privacy):
