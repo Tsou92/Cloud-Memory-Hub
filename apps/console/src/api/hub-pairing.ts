@@ -37,6 +37,8 @@ export const automaticAgentNames = {
   codex: "Codex",
   opencode: "OpenCode",
   hermes: "Hermes",
+  workbuddy: "WorkBuddy",
+  antigravity: "Antigravity",
   "deepseek-harness": "DeepSeek Harness",
 };
 

@@ -1,0 +1,122 @@
+diff --git a/memhub/apps/core/src/one_memory/memory_qa.py b/memhub/apps/core/src/one_memory/memory_qa.py
+index 333a8e4..582f153 100644
+--- a/memhub/apps/core/src/one_memory/memory_qa.py
++++ b/memhub/apps/core/src/one_memory/memory_qa.py
+@@ -778,7 +778,7 @@ class _StreamingAnswerReader:
+ 
+     def finish(self) -> _ModelAnswer:
+         try:
+-            return _ModelAnswer.model_validate(json.loads(self._buffer))
++            return _ModelAnswer.model_validate(json.loads(_unfence(self._buffer)))
+         except ValueError as error:
+             raise MemoryAnswerError("memory_answer_invalid_model_output") from error
+ 
+diff --git a/memhub/apps/core/src/one_memory/sdk_memory_qa.py b/memhub/apps/core/src/one_memory/sdk_memory_qa.py
+index 62d5bf3..f82f1e4 100644
+--- a/memhub/apps/core/src/one_memory/sdk_memory_qa.py
++++ b/memhub/apps/core/src/one_memory/sdk_memory_qa.py
+@@ -485,6 +485,11 @@ def _sdk_answer_request(
+                 "schema": schema,
+             },
+         }
++    else:
++        messages[0]["content"] += (
++            " 仅返回 JSON 对象，字段为 answer（字符串）和 citations（memory_id 字符串数组），"
++            "不要输出 JSON 以外的内容。"
++        )
+     attach_disable_thinking(profile, payload)
+     return (
+         "POST",
+diff --git a/memhub/apps/core/tests/test_sdk_memory_qa.py b/memhub/apps/core/tests/test_sdk_memory_qa.py
+index fa92fbe..2125659 100644
+--- a/memhub/apps/core/tests/test_sdk_memory_qa.py
++++ b/memhub/apps/core/tests/test_sdk_memory_qa.py
+@@ -294,3 +294,88 @@ def test_anthropic_sdk_answer_preserves_safe_errors_and_context_checks(failure):
+         asyncio.run(
+             anthropic_answerer(handler, bridge=bridge, authorize=authorize).answer("偏好是什么？")
+         )
++
++
++@pytest.mark.parametrize("stream", [False, True])
++def test_openai_compatible_without_structured_output_requests_prompted_json(stream):
++    from datetime import UTC, datetime
++    import json
++
++    import httpx
++
++    from one_memory.model_profiles import ModelCapabilities, ModelProfile, ProviderKind
++
++    fenced = '```json\n{"citations":["memory-1"],"answer":"你偏好本地优先。"}\n```'
++
++    def handler(request):
++        assert request.url.path == "/v1/chat/completions"
++        payload = json.loads(request.content)
++        assert "response_format" not in payload
++        system_prompt = payload["messages"][0]["content"]
++        assert "JSON" in system_prompt
++        assert "answer" in system_prompt and "citations" in system_prompt
++        if stream:
++            body = (
++                f"data: {json.dumps({'choices': [{'delta': {'content': fenced}}]})}\n\n"
++                "data: [DONE]\n\n"
++            )
++            return httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
++        return httpx.Response(
++            200,
++            json={"choices": [{"message": {"content": fenced}}]},
++        )
++
++    profile = ModelProfile(
++        profile_id="profile-compat",
++        name="Synthetic OpenAI-compatible",
++        provider_kind=ProviderKind.OPENAI_COMPATIBLE,
++        base_url="https://api.deepseek.com/v1",
++        model="deepseek-chat",
++        has_api_key=True,
++        has_configured_api_key=True,
++        credential_state="available",
++        timeout_seconds=30,
++        max_concurrency=2,
++        context_window=None,
++        disable_thinking=True,
++        capabilities=ModelCapabilities(
++            endpoint_reachable=True,
++            model_available=True,
++            structured_output=False,
++            embedding_available=True,
++        ),
++        revision=1,
++        is_active=True,
++        created_at=datetime.now(UTC),
++        updated_at=datetime.now(UTC),
++    )
++
++    class CompatProfiles:
++        def active(self, _secrets):
++            return profile
++
++        def resolve_snapshot_secret(self, profile_id, revision, _secrets):
++            assert (profile_id, revision) == ("profile-compat", 1)
++            return "synthetic-credential"
++
++    answerer = SdkMemoryAnswerer(
++        bridge=Bridge(),
++        profiles=CompatProfiles(),
++        secrets=object(),
++        transport=httpx.MockTransport(handler),
++    )
++
++    async def scenario():
++        if stream:
++            events = [event async for event in answerer.answer_stream("偏好是什么？")]
++            final = events[-1]
++            assert final["type"] == "final" and final["mode"] == "generated"
++            assert final["answer"] == "你偏好本地优先。"
++            assert final["memories"][0].memory_id == "memory-1"
++        else:
++            result = await answerer.answer("偏好是什么？")
++            assert result.mode == "generated"
++            assert result.answer == "你偏好本地优先。"
++            assert result.memories[0].memory_id == "memory-1"
++
++    asyncio.run(scenario())

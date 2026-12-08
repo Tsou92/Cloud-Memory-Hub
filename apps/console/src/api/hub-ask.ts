@@ -1,4 +1,4 @@
-import { HubError } from "./hub-api";
+import { HubError, hubErrorCodeMessage } from "./hub-api";
 
 export interface AskCitation {
   memory_id: string;
@@ -86,7 +86,10 @@ export async function askHubStream(
         const event = JSON.parse(data) as Record<string, unknown>;
         if (event.type === "error") {
           throw new HubError(
-            "问答未完成，请检查模型设置或稍后重试。已有记忆仍可在记忆库查看。",
+            hubErrorCodeMessage(
+              event.code,
+              "问答未完成，请检查模型设置或稍后重试。已有记忆仍可在记忆库查看。",
+            ),
           );
         }
         if (event.type === "recall") {

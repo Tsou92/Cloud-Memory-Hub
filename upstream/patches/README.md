@@ -97,3 +97,9 @@
 - GitHub 运行时测试比较进程内活动数据库的聚合计数。其他测试的池在两次采样间退出时，聚合值可以下降。
 - 比较同一个测试数据库实测的读写增量，并校验采样包含这些计数。保留原有并发线程、运行时限、队列断言和采样实现。
 - 在其他数据库池退出的场景下复现旧断言失败，修正后通过。关闭读取线程时，修正后的断言仍会失败。
+
+## 0065-sdk-qa-prompted-json.patch
+
+- 触发：`model_probe.py` 允许拒绝 `response_format: json_schema` 的 OpenAI 兼容端点（如 DeepSeek、部分国产及中转模型）通过提示词 JSON 探测并将 `capabilities.structured_output` 记为 `False`、`model_available` 记为 `True`。但 `sdk_memory_qa.py` 在 `structured_output=False` 时省略了 `response_format`，却只在 `ANTHROPIC` 分支追加了 JSON 输出格式指令，漏掉了 `OPENAI_COMPATIBLE` 分支，导致模型返回纯文本并在 `_parse_model_answer` 稳定报 `memory_answer_invalid_model_output`。
+- 修复：在 `sdk_memory_qa.py` 中对 `structured_output=False` 的 OpenAI 兼容请求显式补充 JSON 对象输出约束（要求 `answer` 和 `citations` 字段且不输出 JSON 以外内容），并在 `memory_qa.py` 的 `_StreamingAnswerReader.finish()` 中复用 `_unfence` 兼容带 Markdown 代码围栏的 JSON 输出；不放松任何 schema、引用归属或权限复核。
+- 验证：新增上游回归 `test_openai_compatible_without_structured_output_requests_prompted_json` 与 Hub 端 `test_console_qa.py` OpenAI 兼容无 `structured_output` 问答回归。

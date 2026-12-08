@@ -119,10 +119,27 @@ const errors: Record<string, string> = {
   memory_answer_provider_unsupported:
     "当前模型尚不支持网页问答，请检查模型配置。",
   memory_answer_model_unavailable: "无法连接问答模型，请检查模型设置后重试。",
-  memory_answer_model_failed: "问答模型未能完成请求，请检查模型设置后重试。",
+  memory_answer_model_failed: "问答模型未能完成请求，请检查模型设置或额度后重试。",
+  memory_answer_model_secret_unavailable:
+    "无法读取当前模型的 API 密钥，请在「系统设置」重新保存模型配置后重试。",
+  memory_answer_invalid_model_output:
+    "问答模型返回格式不符合要求，请检查模型配置或更换支持 JSON 输出的模型后重试。",
+  memory_answer_invalid_citation:
+    "模型引用的记忆编号与当前项目不一致，未展示该回答，请重试。",
+  memory_answer_context_changed: "当前项目的记忆刚刚发生变化，请重新提问。",
+  memory_answer_generation_not_authorized:
+    "模型配置或权限刚刚发生变化，请刷新后重试。",
+  memory_answer_failed:
+    "问答未完成，请检查模型设置或稍后重试。已有记忆仍可在记忆库查看。",
   memory_not_editable: "这条记录属于只读投影或原始记录，不支持直接编辑。",
   invalid_request: "提交的内容不符合格式或长度要求，请检查后重试。",
 };
+
+export function hubErrorCodeMessage(code: unknown, fallback: string): string {
+  return typeof code === "string" && Object.hasOwn(errors, code)
+    ? errors[code]
+    : fallback;
+}
 
 export function hubErrorMessage(error: unknown): string {
   return error instanceof HubError
