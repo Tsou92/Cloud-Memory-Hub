@@ -6,7 +6,6 @@ import {
   HardDrive,
   Laptop,
   MessageSquareText,
-  MessagesSquare,
   Monitor,
   Plus,
   Smartphone,
@@ -269,7 +268,7 @@ export function OverviewView({
         </p>
       ) : null}
 
-      {showHandoff ? (
+      {showHandoff && (handoff.data || handoff.error) ? (
         <LatestHandoffCard {...handoff} onOpen={(id) => setDrawer({ id })} />
       ) : null}
 
@@ -324,21 +323,6 @@ export function OverviewView({
             {stats ? stats.shared_records.toLocaleString("zh-CN") : "—"}
           </strong>
           <small>当前范围已接纳且可见的原文</small>
-        </button>
-
-        <button
-          type="button"
-          className="cmh-kpi-card"
-          onClick={() => onNavigate("history")}
-        >
-          <div className="cmh-kpi-card__top">
-            <span>任务交接</span>
-            <MessagesSquare size={17} />
-          </div>
-          <strong className="cmh-kpi-card__value">
-            {stats ? stats.handoffs.toLocaleString("zh-CN") : "—"}
-          </strong>
-          <small>跨设备接续提交的交接单</small>
         </button>
       </section>
 
@@ -426,7 +410,7 @@ export function OverviewView({
             <div className="cmh-panel__header">
               <div>
                 <h2>近 7 日接纳趋势（UTC）</h2>
-                <p>统计当前空间收到的会话、手动记忆和交接等记录，历史补传按接纳日期计入。</p>
+                <p>统计当前空间按日接纳的共享记录，历史补传按接纳日期计入。</p>
               </div>
             </div>
             {dashboard.loading ? (
@@ -534,26 +518,6 @@ export function OverviewView({
             )}
           </section>
 
-          {/* Record Composition */}
-          <section className="cmh-panel" aria-label="记录组成">
-            <div className="cmh-panel__header">
-              <div>
-                <h2>记录组成</h2>
-                <p>当前范围已接纳事件的分类占比</p>
-              </div>
-            </div>
-            {dashboard.data ? (
-              <RecordComposition
-                total={dashboard.data.statistics.shared_records}
-                types={dashboard.data.record_types}
-              />
-            ) : (
-              <p className="cmh-muted">
-                {dashboard.loading ? "读取中…" : "暂无组成统计"}
-              </p>
-            )}
-          </section>
-
           {/* Service & Model Health Snapshot */}
           <section className="cmh-panel" aria-label="运行配置状态">
             <div className="cmh-panel__header">
@@ -576,7 +540,7 @@ export function OverviewView({
                       ? "正在读取配置…"
                       : activeModel
                         ? `${activeModel.name} (${activeModel.model})`
-                        : "尚未启用模型（仅保留原文与交接）"}
+                        : "尚未启用模型（仅保留共享原文）"}
                   </span>
                 </div>
                 <Badge tone={activeModel ? "emerald" : "amber"}>
@@ -654,51 +618,6 @@ function ActivityBarChart({
           </div>
         );
       })}
-    </div>
-  );
-}
-
-function RecordComposition({
-  total,
-  types,
-}: {
-  total: number;
-  types: HubDashboardData["record_types"];
-}) {
-  const toneClass: Record<string, string> = {
-    conversation: "is-indigo",
-    remember: "is-emerald",
-    handoff: "is-blue",
-    other: "is-neutral",
-  };
-  return (
-    <div className="cmh-composition">
-      <div className="cmh-composition__bar" aria-hidden="true">
-        {total > 0 ? (
-          types
-            .filter((t) => t.count > 0)
-            .map((t) => (
-              <span
-                key={t.kind}
-                className={`cmh-composition__seg ${toneClass[t.kind] ?? "is-neutral"}`}
-                style={{ width: `${Math.max(4, (t.count / total) * 100)}%` }}
-              />
-            ))
-        ) : (
-          <span className="cmh-composition__seg is-empty" style={{ width: "100%" }} />
-        )}
-      </div>
-      <ul className="cmh-composition__legend">
-        {types.map((t) => (
-          <li key={t.kind}>
-            <span className="cmh-composition__name">
-              <i className={`cmh-composition__dot ${toneClass[t.kind] ?? "is-neutral"}`} />
-              {t.label}
-            </span>
-            <strong className="cmh-mono">{t.count.toLocaleString("zh-CN")}</strong>
-          </li>
-        ))}
-      </ul>
     </div>
   );
 }

@@ -227,8 +227,12 @@ describe("Shell switcher, project creation fence, and Overview drawer", () => {
       ).toBeTruthy();
     });
     expect(await screen.findByText("18")).toBeTruthy();
+    const kpiRegion = screen.getByRole("region", { name: "项目统计指标" });
+    expect(within(kpiRegion).getAllByRole("button")).toHaveLength(3);
     expect(within(screen.getByRole("button", { name: /^已授权设备/ })).getByText("3")).toBeTruthy();
     expect(within(screen.getByRole("button", { name: /^Agent 来源/ })).getByText("6")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^任务交接/ })).toBeNull();
+    expect(screen.queryByRole("region", { name: "记录组成" })).toBeNull();
     const deviceOverview = screen.getByRole("region", { name: "已连接设备概览" });
     expect(await within(deviceOverview).findByText("测试 Mac mini")).toBeTruthy();
     expect(within(deviceOverview).getAllByRole("listitem")).toHaveLength(3);
@@ -271,6 +275,109 @@ describe("Shell switcher, project creation fence, and Overview drawer", () => {
     expect(await within(authorizedDevices).findAllByText("暂无有效来源")).toHaveLength(3);
     expect(screen.queryByRole("region", { name: "项目接入引导" })).toBeNull();
     expect(trend().queryByRole("button", { name: "接入诊断" })).toBeNull();
+  });
+
+  it("hides latest handoff card on overview when project has no explicit handoff", async () => {
+    let handoffRequested = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/hub/v1/console/bootstrap")) {
+        return jsonResponse({
+          schema_version: 1,
+          mode: "hub",
+          product: "Cloud Memory Hub",
+          instance_id: INSTANCE,
+          version: "0.1.28",
+          build_revision: null,
+          features: ["scoped_console_reads", "scoped_console_ask", "latest_project_handoff"],
+          projects: [{ scope_id: PROJECT_A, display_name: "合成项目 Alpha" }],
+          next_offset: null,
+          global_scope: { scope_id: "global", display_name: "全局偏好" },
+        });
+      }
+      if (url.includes("/hub/v1/console/latest-handoff")) {
+        handoffRequested = true;
+        return jsonResponse({
+          schema_version: 1,
+          instance_id: INSTANCE,
+          scope_id: PROJECT_A,
+          content_trust: "untrusted_history",
+          handoff: null,
+        });
+      }
+      if (url.includes("/hub/v1/console/dashboard")) {
+        return jsonResponse({
+          schema_version: 1,
+          instance_id: INSTANCE,
+          scope_id: PROJECT_A,
+          generated_at: "2026-11-18T02:00:00Z",
+          statistics: {
+            device_connections: 1,
+            agent_connections: 1,
+            shared_records: 5,
+            handoffs: 0,
+          },
+          record_types: [
+            { kind: "conversation", label: "会话记录", count: 5 },
+            { kind: "remember", label: "保存的记忆", count: 0 },
+            { kind: "handoff", label: "任务交接", count: 0 },
+            { kind: "other", label: "其他记录", count: 0 },
+          ],
+          daily_activity: [],
+          activity_timezone: "UTC",
+          activity_state: "unavailable",
+          missing_timestamps: 1,
+        });
+      }
+      if (url.includes("/hub/v1/console/summary")) {
+        return jsonResponse({
+          schema_version: 1,
+          instance_id: INSTANCE,
+          scope: { scope_id: PROJECT_A, display_name: "合成项目 Alpha" },
+          sources: [],
+          sources_total: 0,
+          next_offset: null,
+          visible_memory_total: null,
+          visible_history_total: null,
+        });
+      }
+      if (url.includes("/hub/v1/devices")) return jsonResponse({ devices: [] });
+      if (url.includes("/hub/v1/console/read/history-list")) {
+        return jsonResponse({
+          schema_version: 1,
+          authority: "administrator",
+          instance_id: INSTANCE,
+          scope_id: PROJECT_A,
+          operation: "history-list",
+          content_trust: "untrusted_history",
+          items: [],
+          returned_count: 0,
+          next_offset: null,
+          candidate_limit_reached: false,
+        });
+      }
+      if (url.includes("/hub/v1/backups/status")) {
+        return jsonResponse({
+          schedule: { schema_version: 1, enabled: false },
+          execution: { schema_version: 1, state: "not_run" },
+          next_due_at: null,
+          pending_request: null,
+          supervisor_running: "not_checked",
+        });
+      }
+      if (url.includes("/api/v1/model-profiles")) return jsonResponse([]);
+      return jsonResponse({}, 404);
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(handoffRequested).toBe(true);
+      expect(screen.getByText("5")).toBeTruthy();
+    });
+    expect(screen.queryByRole("heading", { name: "继续上次任务" })).toBeNull();
+    expect(screen.queryByText("当前项目还没有任务交接。")).toBeNull();
+    expect(screen.queryByRole("region", { name: "记录组成" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^任务交接/ })).toBeNull();
   });
 
   it("creates a new project via the modal and remembers selection", async () => {
