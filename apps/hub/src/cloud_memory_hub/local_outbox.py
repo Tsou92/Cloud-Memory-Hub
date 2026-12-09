@@ -21,6 +21,7 @@ from cloud_memory_hub.events import (
 )
 from cloud_memory_hub.onboarding.connect import ConnectError, ensure_dir, secure
 from cloud_memory_hub.privacy import CredentialFilter, PrivacyError, parse_json
+from cloud_memory_hub.sqlite_connection import TrackedSQLiteConnection
 
 OUTBOX_VERSION = 2
 TERMINAL_REJECTION_CODE = "governance_content_suppressed"
@@ -251,7 +252,12 @@ class LocalOutbox:
         try:
             _private(self.path.parent, directory=True)
             _private(self.path)
-            db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=10)
+            db = sqlite3.connect(
+                self.path.as_uri() + "?mode=rw",
+                uri=True,
+                timeout=10,
+                factory=TrackedSQLiteConnection,
+            )
             db.row_factory = sqlite3.Row
             try:
                 db.execute("PRAGMA synchronous=FULL")
@@ -269,8 +275,10 @@ class LocalOutbox:
                         raise OutboxError("outbox_binding_mismatch")
                     self._check_rejections(db)
                     yield db
+                    db.close_cursors()
                     db.commit()
                 except BaseException:
+                    db.close_cursors()
                     db.rollback()
                     raise
             finally:

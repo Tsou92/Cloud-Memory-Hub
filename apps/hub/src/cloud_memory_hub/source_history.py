@@ -5,6 +5,7 @@ import re
 import sqlite3
 import threading
 import unicodedata
+from contextlib import closing
 from datetime import datetime
 from time import monotonic
 
@@ -367,31 +368,35 @@ class SourceHistory:
         deadline = monotonic() + 3
         with self.ingest._database() as db:
             db.set_progress_handler(lambda: monotonic() >= deadline, 1000)
-            candidates = db.execute(
-                """
-                SELECT rowid FROM cmh_event_receipts
-                WHERE scope_id=? AND CASE WHEN json_valid(payload_json) THEN
-                    json_extract(payload_json, '$.kind')='operation'
-                    AND json_extract(payload_json, '$.content.metadata.agent_access_kind')='handoff'
-                END
-                ORDER BY rowid DESC
-                """,
-                (scope_id,),
-            )
-            for (position,) in candidates:
-                if monotonic() >= deadline:
-                    raise AccessError("console_handoff_busy", 503)
-                row = self._current(db, scope_id, position, hidden)
-                if row is None:
-                    continue
-                event = validate_original(row, instance)
-                try:
-                    document = decode_handoff(event)
-                except (AgentAccessError, PrivacyError):
-                    continue
-                break
-            else:
-                return None
+            with closing(
+                db.execute(
+                    """
+                    SELECT rowid FROM cmh_event_receipts
+                    WHERE scope_id=? AND CASE WHEN json_valid(payload_json) THEN
+                        json_extract(payload_json, '$.kind')='operation'
+                        AND json_extract(
+                            payload_json, '$.content.metadata.agent_access_kind'
+                        )='handoff'
+                    END
+                    ORDER BY rowid DESC
+                    """,
+                    (scope_id,),
+                )
+            ) as candidates:
+                for (position,) in candidates:
+                    if monotonic() >= deadline:
+                        raise AccessError("console_handoff_busy", 503)
+                    row = self._current(db, scope_id, position, hidden)
+                    if row is None:
+                        continue
+                    event = validate_original(row, instance)
+                    try:
+                        document = decode_handoff(event)
+                    except (AgentAccessError, PrivacyError):
+                        continue
+                    break
+                else:
+                    return None
 
         record_id = canonical_uuid(row["receipt_id"])
         times = self._accepted_times([row])
@@ -513,7 +518,7 @@ class SourceHistory:
                 "FROM cmh_event_receipts INDEXED BY cmh_original_scope "
                 f"WHERE {clause} ORDER BY rowid DESC LIMIT ?",
                 (*args, _RECENT_ROWS),
-            )
+            ).fetchall()
             loaded = 0
             for candidate in candidates:
                 if PREFIX + candidate["receipt_id"] in hidden:
@@ -663,22 +668,24 @@ class SourceHistory:
             if row is None or _session_key(row) != _session_key(anchor):
                 raise AccessError("session_changed", 409)
             return row, position
-        candidates = db.execute(
-            "SELECT rowid AS position, receipt_id, source_id, conversation_id "
-            "FROM cmh_event_receipts INDEXED BY cmh_original_scope "
-            "WHERE scope_id=? AND rowid>? AND rowid<=? ORDER BY rowid LIMIT ?",
-            (scope_id, position, anchor["position"], _SESSION_SCAN_ROWS),
-        )
-        for candidate in candidates:
-            position = candidate["position"]
-            if (
-                _session_key(candidate) != _session_key(anchor)
-                or PREFIX + candidate["receipt_id"] in hidden
-            ):
-                continue
-            row = self._current(db, scope_id, position, hidden)
-            if row is not None:
-                return row, position
+        with closing(
+            db.execute(
+                "SELECT rowid AS position, receipt_id, source_id, conversation_id "
+                "FROM cmh_event_receipts INDEXED BY cmh_original_scope "
+                "WHERE scope_id=? AND rowid>? AND rowid<=? ORDER BY rowid LIMIT ?",
+                (scope_id, position, anchor["position"], _SESSION_SCAN_ROWS),
+            )
+        ) as candidates:
+            for candidate in candidates:
+                position = candidate["position"]
+                if (
+                    _session_key(candidate) != _session_key(anchor)
+                    or PREFIX + candidate["receipt_id"] in hidden
+                ):
+                    continue
+                row = self._current(db, scope_id, position, hidden)
+                if row is not None:
+                    return row, position
         return None, position
 
     async def session_briefs(self, scope_id, *, limit, query, exclude_conversation_id, privacy):

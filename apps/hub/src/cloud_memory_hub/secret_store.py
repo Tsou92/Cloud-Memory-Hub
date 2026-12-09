@@ -14,6 +14,8 @@ from pathlib import Path
 from cryptography.fernet import Fernet, InvalidToken
 from one_memory.secrets import SecretStoreUnavailableError
 
+from cloud_memory_hub.sqlite_connection import TrackedSQLiteConnection
+
 
 class EncryptedSecretStore:
     def __init__(self, path: Path, key: bytes) -> None:
@@ -35,10 +37,15 @@ class EncryptedSecretStore:
     @contextmanager
     def _connection(self):
         try:
-            connection = sqlite3.connect(self.path, timeout=10)
+            connection = sqlite3.connect(self.path, timeout=10, factory=TrackedSQLiteConnection)
             try:
-                with connection:
-                    yield connection
+                yield connection
+                connection.close_cursors()
+                connection.commit()
+            except BaseException:
+                connection.close_cursors()
+                connection.rollback()
+                raise
             finally:
                 connection.close()
         except sqlite3.Error:

@@ -8,6 +8,7 @@ from chromadb.ingest.impl.utils import create_topic_name
 from hy_memory.data.vector_store_chroma import ChromaVectorStore, _run_in_vdb_pool
 
 from cloud_memory_hub.governance_journal import GovernanceError
+from cloud_memory_hub.sqlite_connection import TrackedSQLiteConnection
 
 BATCH_SIZE = 500
 MAX_SEGMENTS = 10_000
@@ -84,11 +85,21 @@ def _require_sequence(db):
 def _connection(path, *, writing=False):
     try:
         mode = "rw" if writing else "ro"
-        db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=" + mode, uri=True, timeout=30)
+        db = sqlite3.connect(
+            Path(path).resolve().as_uri() + "?mode=" + mode,
+            uri=True,
+            timeout=30,
+            factory=TrackedSQLiteConnection,
+        )
         try:
-            with db:
-                db.execute("BEGIN IMMEDIATE" if writing else "BEGIN")
-                yield db
+            db.execute("BEGIN IMMEDIATE" if writing else "BEGIN")
+            yield db
+            db.close_cursors()
+            db.commit()
+        except BaseException:
+            db.close_cursors()
+            db.rollback()
+            raise
         finally:
             db.close()
     except GovernanceError:
