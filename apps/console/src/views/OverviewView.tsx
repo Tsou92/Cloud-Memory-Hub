@@ -154,6 +154,36 @@ export function OverviewView({
       : computerStats.authorized
     : stats?.device_connections;
   const activeModel = models.data?.find((m) => m.is_active) ?? null;
+  const memoriesStat = dashboard.data?.memories;
+  const distillation = dashboard.data?.distillation;
+  const distillationPending = distillation?.pending ?? 0;
+  const distillationRunning = distillation?.running ?? 0;
+  const distillationFailed = distillation?.failed ?? 0;
+  const distillationQueued = distillationPending + distillationRunning;
+  const memorySubtext =
+    distillation?.state === "ready" && distillationQueued > 0
+      ? distillationRunning > 0
+        ? `进行中 ${distillationRunning.toLocaleString("zh-CN")} · 待提炼 ${distillationPending.toLocaleString("zh-CN")}`
+        : `${distillationQueued.toLocaleString("zh-CN")} 条待提炼`
+      : distillation?.state === "ready" && distillationFailed > 0
+        ? `${distillationFailed.toLocaleString("zh-CN")} 条提炼失败`
+        : !models.loading && !models.error && !activeModel
+          ? "尚未启用整理模型"
+          : "当前范围已提炼的长期记忆";
+  const distillationBadge =
+    distillation?.state !== "ready"
+      ? null
+      : distillationQueued > 0
+        ? {
+            tone: "blue" as const,
+            text:
+              distillationRunning > 0
+                ? "提炼中"
+                : `待提炼 ${distillationQueued.toLocaleString("zh-CN")}`,
+          }
+        : distillationFailed > 0
+          ? { tone: "amber" as const, text: "有失败" }
+          : { tone: "emerald" as const, text: "已同步" };
   const sourceRows = sources.data?.rows ?? [];
   const inventory = sources.data?.inventory;
   const computersById = new Map(inventory?.computers?.map((item) => [item.computer_id, item]));
@@ -323,6 +353,23 @@ export function OverviewView({
             {stats ? stats.shared_records.toLocaleString("zh-CN") : "—"}
           </strong>
           <small>当前范围已接纳且可见的原文</small>
+        </button>
+
+        <button
+          type="button"
+          className="cmh-kpi-card"
+          onClick={() => onNavigate("memories")}
+        >
+          <div className="cmh-kpi-card__top">
+            <span>长期记忆</span>
+            <Database size={17} />
+          </div>
+          <strong className="cmh-kpi-card__value">
+            {memoriesStat?.state === "ready" && memoriesStat.visible_total !== null
+              ? memoriesStat.visible_total.toLocaleString("zh-CN")
+              : "—"}
+          </strong>
+          <small>{memorySubtext}</small>
         </button>
       </section>
 
@@ -558,6 +605,9 @@ export function OverviewView({
                   <strong>长期记忆库</strong>
                   <span>查看已提炼的事实、摘要与画像并支持纠正</span>
                 </div>
+                {distillationBadge ? (
+                  <Badge tone={distillationBadge.tone}>{distillationBadge.text}</Badge>
+                ) : null}
                 <ArrowRight size={14} className="cmh-muted" />
               </button>
 

@@ -50,6 +50,20 @@ export interface LatestHandoff {
   document: HandoffDocument;
 }
 
+export interface HubDashboardMemories {
+  state: "ready" | "unavailable";
+  visible_total: number | null;
+}
+
+export interface HubDashboardDistillation {
+  state: "ready" | "unavailable";
+  pending: number;
+  running: number;
+  completed: number;
+  failed: number;
+  unknown: number;
+}
+
 export interface HubDashboardData {
   schema_version: 1;
   instance_id: string;
@@ -74,6 +88,8 @@ export interface HubDashboardData {
   activity_timezone: "UTC";
   activity_state: "ready" | "unavailable";
   missing_timestamps: number;
+  memories?: HubDashboardMemories;
+  distillation?: HubDashboardDistillation;
 }
 
 export interface HubItem {
@@ -351,6 +367,28 @@ export async function getHubDashboard(
   if (value.computers !== undefined) {
     const computers = object(value.computers);
     if (!count(computers.authorized) || !count(computers.unassigned_connections))
+      invalid();
+  }
+  if (value.memories !== undefined) {
+    const memories = object(value.memories);
+    if (
+      memories.state === "ready"
+        ? !count(memories.visible_total)
+        : memories.state === "unavailable"
+          ? memories.visible_total !== null
+          : true
+    )
+      invalid();
+  }
+  if (value.distillation !== undefined) {
+    const distillation = object(value.distillation);
+    const states = ["pending", "running", "completed", "failed", "unknown"];
+    if (
+      (distillation.state !== "ready" && distillation.state !== "unavailable") ||
+      !states.every((key) => count(distillation[key])) ||
+      (distillation.state === "unavailable" &&
+        states.some((key) => distillation[key] !== 0))
+    )
       invalid();
   }
   for (const entry of value.record_types) {

@@ -1370,7 +1370,7 @@ a:hover {
 /* Overview Grid & KPIs */
 .cmh-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
 }
 
@@ -1890,7 +1890,7 @@ a:hover {
   font-size: 13px;
 }
 
-.cmh-health-row span {
+.cmh-health-row > div > span {
   font-size: 11.5px;
   color: var(--cmh-text-muted);
   overflow: hidden;
@@ -3236,6 +3236,10 @@ a:hover {
 
 /* Responsive Breakpoints */
 @media (max-width: 1080px) {
+  .cmh-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .cmh-overview-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -3252,10 +3256,6 @@ a:hover {
 }
 
 @media (max-width: 820px) {
-  .cmh-kpi-grid {
-    grid-template-columns: 1fr;
-  }
-
   .cmh-shell,
   .cmh-shell.is-sidebar-collapsed {
     grid-template-columns: minmax(0, 1fr);
@@ -3307,6 +3307,12 @@ a:hover {
 
   .cmh-hide-sm {
     display: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .cmh-kpi-grid {
+    grid-template-columns: 1fr;
   }
 }
 
