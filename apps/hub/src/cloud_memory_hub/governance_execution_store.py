@@ -38,6 +38,7 @@ from cloud_memory_hub.governance_diagnostic_profiles import (
 )
 from cloud_memory_hub.governance_journal import GovernanceError, Intent
 from cloud_memory_hub.remote_access import DeviceAccessStore
+from cloud_memory_hub.sqlite_connection import TrackedSQLiteConnection
 
 SCHEMA = 2
 MAX_REVISION = 2**53 - 1
@@ -475,7 +476,12 @@ class ExecutionStore:
             DeviceAccessStore._check_private(self.path.parent, directory=True)
             DeviceAccessStore._check_private(self.path)
             mode = "rw" if writing else "ro"
-            db = sqlite3.connect(self.path.as_uri() + "?mode=" + mode, uri=True, timeout=10)
+            db = sqlite3.connect(
+                self.path.as_uri() + "?mode=" + mode,
+                uri=True,
+                timeout=10,
+                factory=TrackedSQLiteConnection,
+            )
             db.row_factory = sqlite3.Row
             try:
                 if writing:
@@ -487,8 +493,10 @@ class ExecutionStore:
                 if db.execute("PRAGMA user_version").fetchone()[0] != version:
                     raise GovernanceError("governance_execution_version_unsupported")
                 yield db
+                db.close_cursors()
                 db.commit()
             except BaseException:
+                db.close_cursors()
                 db.rollback()
                 raise
             finally:
