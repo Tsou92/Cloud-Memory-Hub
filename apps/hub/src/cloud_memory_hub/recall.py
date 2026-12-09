@@ -21,6 +21,8 @@ class RecalledContext:
     text: str
     records: int
     truncated: bool
+    unavailable_operations: tuple[str, ...] = ()
+    unavailable_errors: tuple[tuple[str, str, str], ...] = ()
 
 
 def _line(value):
@@ -48,6 +50,7 @@ def render_context(replies, *, query_truncated=False, recent=False, unavailable_
             "Use the session summaries to resume related work. For details, read "
             "session_markdown with the session_ref and follow its next_cursor only as needed."
         )
+    unavailable_operations = tuple(dict.fromkeys(unavailable_operations))
     for operation in unavailable_operations:
         header.append(
             f"The {labels[operation]} is unavailable for this turn. "
@@ -124,7 +127,9 @@ def render_context(replies, *, query_truncated=False, recent=False, unavailable_
         )
     text = "\n".join([*header, *rendered]) + footer
     state = "partial" if unavailable_operations else "retrieved" if rows else "empty"
-    return RecalledContext(state, text, count, truncated)
+    return RecalledContext(
+        state, text, count, truncated, unavailable_operations=unavailable_operations
+    )
 
 
 def prepare_search_query(scope_id, prompt, privacy):

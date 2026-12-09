@@ -4,19 +4,20 @@ import asyncio
 import hashlib
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 from uuid import UUID
 
 from cloud_memory_hub.agent_access import AgentAccessError
 from cloud_memory_hub.agent_config import AgentSettings
-from cloud_memory_hub.claude_hook import failure, output_context
+from cloud_memory_hub.claude_hook import error_category, failure, output_context
 from cloud_memory_hub.privacy import parse_json
 from cloud_memory_hub.recall import prepare_search_query, render_context
 from cloud_memory_hub.transport import TransportError
 
 MAX_HOOK_BYTES = 64 * 1024
 HOOK_NETWORK_DEADLINE = 8.0
-DEVICE_HOOK_NETWORK_DEADLINE = 3.0
+DEVICE_HOOK_NETWORK_DEADLINE = 6.0
 EVENTS = {"UserPromptSubmit": ("prompt", "user"), "Stop": ("last_assistant_message", "assistant")}
 # DeepSeek Harness has no shell hooks; packages/dsh-plugin forwards the same events.
 TURN_FIELDS = {
@@ -104,7 +105,43 @@ def visible_message(raw, workspace, *, adapter="claude-code", automatic=False):
     return event, role, rows[0][2], session, prompt
 
 
-async def _recall(service, text, conversation_id, *, include_global=False):
+async def _run_bounded_reads(requests, read, *, deadline_at):
+    """Run sub-reads concurrently and return per-task results or timeout errors."""
+    if deadline_at is not None and deadline_at <= asyncio.get_running_loop().time():
+        return [
+            AgentAccessError("hook_network_deadline_exceeded", retryable=True) for _ in requests
+        ]
+    tasks = [asyncio.create_task(read(*request)) for request in requests]
+    try:
+        timeout = (
+            None
+            if deadline_at is None
+            else max(0.0, deadline_at - asyncio.get_running_loop().time())
+        )
+        _, pending = await asyncio.wait(tasks, timeout=timeout)
+        if pending:
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+    except BaseException:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+    results = []
+    for task in tasks:
+        if task in pending:
+            results.append(AgentAccessError("hook_network_deadline_exceeded", retryable=True))
+            continue
+        try:
+            results.append(task.result())
+        except BaseException as error:
+            results.append(error)
+    return results
+
+
+async def _recall(service, text, conversation_id, *, include_global=False, deadline_at=None):
     try:
         query, truncated = prepare_search_query(service.scope_id, text, service.privacy)
     except TransportError as error:
@@ -125,22 +162,14 @@ async def _recall(service, text, conversation_id, *, include_global=False):
             return await service._read(operation, body)
         return await service._read_in_scope(scope_id, operation, body)
 
-    results = await asyncio.gather(
-        *(read(*request) for request in requests),
-        return_exceptions=True,
-    )
+    results = await _run_bounded_reads(requests, read, deadline_at=deadline_at)
     if (
         isinstance(results[0], AgentAccessError)
         and results[0].code == "remote_endpoint_unavailable"
     ):
         # Older Hubs can still recall their original scoped history.
         requests = ((service.scope_id, "history-list", {"limit": 5, "offset": 0}), *requests[1:])
-        results[0] = (
-            await asyncio.gather(
-                read(*requests[0]),
-                return_exceptions=True,
-            )
-        )[0]
+        results[0] = (await _run_bounded_reads((requests[0],), read, deadline_at=deadline_at))[0]
     errors = [result for result in results if isinstance(result, BaseException)]
     for error in errors:
         if isinstance(error, AgentAccessError) and (not error.retryable or error.code in DENIED):
@@ -149,10 +178,11 @@ async def _recall(service, text, conversation_id, *, include_global=False):
         raise AgentAccessError("recall_unavailable", retryable=True)
     if len(errors) == len(results):
         raise errors[0]
-    replies, unavailable = [], []
+    replies, unavailable, unavailable_errors = [], [], []
     for (scope_id, operation, _), result in zip(requests, results, strict=True):
         if isinstance(result, AgentAccessError):
             unavailable.append(operation)
+            unavailable_errors.append((scope_id, operation, result.code))
             continue
         if (result.instance_id, result.device_id, result.scope_id) != (
             service.connection.instance_id,
@@ -165,9 +195,11 @@ async def _recall(service, text, conversation_id, *, include_global=False):
         replies.append(result)
     if len({reply.device_revision for reply in replies}) != 1:
         raise AgentAccessError("recall_authority_changed")
-    return render_context(
-        replies, query_truncated=truncated, recent=True, unavailable_operations=unavailable
+    unavailable_ops = tuple(dict.fromkeys(unavailable))
+    context = render_context(
+        replies, query_truncated=truncated, recent=True, unavailable_operations=unavailable_ops
     )
+    return replace(context, unavailable_errors=tuple(unavailable_errors))
 
 
 async def process_message(
@@ -206,33 +238,71 @@ async def process_message(
     output = silent_output
     try:
         deadline = DEVICE_HOOK_NETWORK_DEADLINE if automatic else HOOK_NETWORK_DEADLINE
-        async with asyncio.timeout(deadline):
+        loop = asyncio.get_running_loop()
+        outer_deadline_at = loop.time() + deadline
+        async with asyncio.timeout_at(outer_deadline_at):
             if not (automatic and event == recall_event):
                 delivery_error = await service._deliver()
                 if delivery_error is not None:
                     status["capture_error"] = delivery_error.code
             if event == recall_event:
+                remaining = max(0.0, outer_deadline_at - loop.time())
+                recall_deadline_at = loop.time() + max(0.0, remaining - min(0.25, remaining * 0.25))
                 try:
                     context = await _recall(
-                        service, text, arguments["session_id"], include_global=include_global
+                        service,
+                        text,
+                        arguments["session_id"],
+                        include_global=include_global,
+                        deadline_at=recall_deadline_at,
                     )
                     output = context_output(context.text)
                     status.update(
                         recall=context.state, records=context.records, truncated=context.truncated
                     )
+                    if context.unavailable_errors:
+                        status["unavailable_operations"] = list(context.unavailable_operations)
+                        status["partial_errors"] = [
+                            {
+                                "operation": operation,
+                                "scope": "global" if scope_id == "global" else "project",
+                                "error": code,
+                                "error_category": error_category(code),
+                            }
+                            for scope_id, operation, code in context.unavailable_errors
+                        ]
                 except AgentAccessError as error:
-                    output, recall_status = failure_output(error.code, denied=error.code in DENIED)
-                    status.update(recall=recall_status["state"], recall_error=error.code)
+                    denied = error.code in DENIED
+                    output, recall_status = failure_output(error.code, denied=denied)
+                    status.update(
+                        recall=recall_status["state"],
+                        recall_error=error.code,
+                        error_category=recall_status.get(
+                            "error_category", error_category(error.code, denied=denied)
+                        ),
+                    )
     except TimeoutError:
         status["delivery_error"] = "hook_network_deadline_exceeded"
         if event == recall_event:
-            output, _ = failure_output("hook_network_deadline_exceeded")
-            status.update(recall="unavailable", recall_error="hook_network_deadline_exceeded")
+            output, recall_status = failure_output("hook_network_deadline_exceeded")
+            status.update(
+                recall="unavailable",
+                recall_error="hook_network_deadline_exceeded",
+                error_category=recall_status.get(
+                    "error_category", error_category("hook_network_deadline_exceeded")
+                ),
+            )
     except Exception:
         status["delivery_error"] = "hook_network_unavailable"
         if event == recall_event:
-            output, _ = failure_output("hook_network_unavailable")
-            status.update(recall="unavailable", recall_error="hook_network_unavailable")
+            output, recall_status = failure_output("hook_network_unavailable")
+            status.update(
+                recall="unavailable",
+                recall_error="hook_network_unavailable",
+                error_category=recall_status.get(
+                    "error_category", error_category("hook_network_unavailable")
+                ),
+            )
     # Local receipt lookup also runs after cancellation; a queued write stays visible.
     saved = await service.capture_message(**arguments)
     status["capture"] = saved["status"]
@@ -323,11 +393,17 @@ def run_hook_process(config_file, workspace, *, adapter="claude-code", automatic
             if isinstance(error, AgentAccessError)
             else "hook_configuration_or_input_invalid"
         )
-        output = failure(code, denied=code in DENIED)[0] if event != "Stop" else SILENT
+        denied = code in DENIED
+        output, failure_status = failure(code, denied=denied) if event != "Stop" else (SILENT, None)
         status = {
             "capture": "unavailable",
-            "recall": "unavailable" if event != "Stop" else "not_requested",
+            "recall": failure_status["state"] if failure_status else "not_requested",
             "error": code,
+            "error_category": (
+                failure_status["error_category"]
+                if failure_status
+                else error_category(code, denied=denied)
+            ),
         }
     if adapter != "workbuddy" or output != SILENT:
         print(json.dumps(output, ensure_ascii=False))

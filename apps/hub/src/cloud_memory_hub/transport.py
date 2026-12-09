@@ -194,6 +194,10 @@ async def _request(client, connection, path, *, payload=None, expected=200, repo
                         and await _known_error_detail(response, "event_not_found")
                     ):
                         raise TransportError("event_not_found")
+                    if response.status_code == 503 and await _known_error_detail(
+                        response, "read_busy"
+                    ):
+                        raise TransportError("remote_read_busy", retryable=True)
                     raise _http_failure(response.status_code)
                 if (
                     response.headers.get("content-type", "").split(";")[0].lower()
@@ -210,6 +214,8 @@ async def _request(client, connection, path, *, payload=None, expected=200, repo
                 if not isinstance(value, dict):
                     raise TransportError("remote_protocol_invalid")
                 return value
+    except httpx.TimeoutException:
+        raise TransportError("transport_timeout", retryable=True) from None
     except (httpx.HTTPError, OSError, TimeoutError):
         raise TransportError("transport_unavailable", retryable=True) from None
     except (PrivacyError, ValueError):

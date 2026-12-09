@@ -347,31 +347,38 @@ def test_console_and_device_share_bounded_read_slots(tmp_path):
         async with fixture(config) as (app, web):
             admin, device, _, event = await provision(web, config)
             await grant_reads(web, admin, event)
+            reads = app.core.state.cmh_reads
+            slot_limit = reads._slot_limit
+            reads._slot_wait_timeout = 0.05
             entered, release = asyncio.Event(), asyncio.Event()
             calls = 0
 
             async def listing(**kwargs):
                 nonlocal calls
                 calls += 1
-                if calls == 2:
+                if calls == slot_limit:
                     entered.set()
                 await release.wait()
                 return SimpleNamespace(memories=(), total=0)
 
-            app.core.state.cmh_reads.bridge = lambda: SimpleNamespace(list_sdk_memories=listing)
-            first = asyncio.create_task(read(web, admin, event["scope_id"]))
-            second = asyncio.create_task(
-                web.post(
-                    "/hub/v1/memories/list", headers=device, json={"scope_id": event["scope_id"]}
+            reads.bridge = lambda: SimpleNamespace(list_sdk_memories=listing)
+            tasks = [asyncio.create_task(read(web, admin, event["scope_id"]))] + [
+                asyncio.create_task(
+                    web.post(
+                        "/hub/v1/memories/list",
+                        headers=device,
+                        json={"scope_id": event["scope_id"]},
+                    )
                 )
-            )
+                for _ in range(slot_limit - 1)
+            ]
             try:
                 await asyncio.wait_for(entered.wait(), timeout=5)
                 busy = await read(web, admin, event["scope_id"])
                 assert busy.status_code == 503 and busy.json() == {"detail": "read_busy"}
             finally:
                 release.set()
-                replies = await asyncio.gather(first, second)
+                replies = await asyncio.gather(*tasks)
             assert all(reply.status_code == 200 for reply in replies)
             assert (await read(web, admin, event["scope_id"])).status_code == 200
 

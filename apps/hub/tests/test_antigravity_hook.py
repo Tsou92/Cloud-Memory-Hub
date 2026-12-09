@@ -764,7 +764,76 @@ def test_antigravity_credential_filtering_and_real_http_two_device_session_hando
             out_a4, status_a4 = await process_antigravity_message(service_a, msg_a4)
             assert status_a4["recall"] == "denied"
             assert status_a4["recall_error"] == "scope_permission_required"
+            assert status_a4["error_category"] == "denied"
             assert "AGY_PEER_UPDATE" not in json.dumps(out_a4)
             assert "denied" in out_a4["injectSteps"][0]["systemMessage"]["systemMessage"].lower()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "code,retryable,expected_state,expected_category",
+    [
+        ("hook_network_deadline_exceeded", True, "unavailable", "timeout"),
+        ("remote_read_busy", True, "unavailable", "hub_busy"),
+        ("transport_unavailable", True, "unavailable", "network_unreachable"),
+        ("scope_permission_required", False, "denied", "denied"),
+        ("hook_input_invalid", False, "unavailable", "invalid"),
+        ("remote_temporarily_unavailable", True, "unavailable", "unavailable"),
+    ],
+)
+def test_antigravity_error_classification_and_partial_timeout_safety(
+    tmp_path, monkeypatch, code, retryable, expected_state, expected_category
+):
+    from cloud_memory_hub.antigravity_hook import antigravity_failure
+
+    secret = uuid4().hex
+    service = service_for(tmp_path, privacy=CredentialFilter((secret,)))
+    out_fail, status_fail = antigravity_failure(code, denied=(expected_state == "denied"))
+    assert status_fail["error"] == code
+    assert status_fail["error_category"] == expected_category
+    msg = out_fail["injectSteps"][0]["systemMessage"]["systemMessage"]
+    if expected_state == "denied":
+        assert msg.startswith("Cloud Memory Hub access to the configured scopes was denied.")
+    else:
+        assert msg.startswith(
+            f"Cloud Memory Hub recall is unavailable for this turn ({expected_category})."
+        )
+
+    async def failing_read(operation, request):
+        raise AgentAccessError(code, retryable=retryable)
+
+    monkeypatch.setattr(service, "_deliver", no_delivery)
+    monkeypatch.setattr(service, "_read", failing_read)
+    prompt = f"sensitive prompt {secret} https://nas.example.test"
+    message = ("PreInvocation", "user", prompt, "agy-conv-err", "step:0:tag")
+    output, status = asyncio.run(process_antigravity_message(service, message, automatic=True))
+    assert status["recall"] == expected_state
+    assert status["recall_error"] == code
+    assert status["error_category"] == expected_category
+    serialized = json.dumps([output, status])
+    assert secret not in serialized
+    assert service.connection.credential.get_secret_value() not in serialized
+    assert "nas.example.test" not in serialized
+    assert "sensitive prompt" not in serialized
+
+    # Verify partial timeout on PreInvocation preserves finished context.
+    monkeypatch.setattr("cloud_memory_hub.agent_hook.DEVICE_HOOK_NETWORK_DEADLINE", 0.05)
+
+    async def partial_read(operation, request):
+        if operation == "session-briefs":
+            return read_reply(service, operation, ("ANTIGRAVITY_PARTIAL_KEEP",))
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(service, "_read", partial_read)
+    message2 = ("PreInvocation", "user", "continue", "agy-conv-partial", "step:1:tag")
+    partial_out, partial_status = asyncio.run(
+        process_antigravity_message(service, message2, automatic=True)
+    )
+    assert partial_status["recall"] == "partial"
+    assert partial_status["unavailable_operations"] == ["memory-search"]
+    assert partial_status["partial_errors"][0]["error_category"] == "timeout"
+    assert (
+        "ANTIGRAVITY_PARTIAL_KEEP"
+        in partial_out["injectSteps"][0]["systemMessage"]["systemMessage"]
+    )

@@ -10,12 +10,14 @@ from pathlib import Path
 
 from cloud_memory_hub.agent_access import MAX_CAPTURE_BYTES, AgentAccessError
 from cloud_memory_hub.agent_hook import (
+    DENIED,
     MAX_HOOK_BYTES,
     _identifier,
     _identity,
     _run_message,
     process_message,
 )
+from cloud_memory_hub.claude_hook import error_category
 from cloud_memory_hub.claude_hook import failure as claude_failure
 from cloud_memory_hub.client_routing import reported_directory
 from cloud_memory_hub.local_outbox import OutboxError
@@ -446,11 +448,19 @@ def run_antigravity_hook_process(config_file, workspace, *, automatic=False):
             if isinstance(error, AgentAccessError)
             else "hook_configuration_or_input_invalid"
         )
-        output = antigravity_failure(code)[0] if event == "PreInvocation" else SILENT
+        denied = code in DENIED
+        output, failure_status = (
+            antigravity_failure(code, denied=denied) if event == "PreInvocation" else (SILENT, None)
+        )
         status = {
             "capture": "unavailable",
-            "recall": "unavailable" if event == "PreInvocation" else "not_requested",
+            "recall": failure_status["state"] if failure_status else "not_requested",
             "error": code,
+            "error_category": (
+                failure_status["error_category"]
+                if failure_status
+                else error_category(code, denied=denied)
+            ),
         }
     print(json.dumps(output, ensure_ascii=False))
     if status is not None:
