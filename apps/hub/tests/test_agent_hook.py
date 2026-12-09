@@ -11,7 +11,13 @@ import pytest
 import test_agent_access
 import test_transport
 from cloud_memory_hub.agent_access import AgentAccessError
-from cloud_memory_hub.agent_hook import MAX_HOOK_BYTES, SILENT, process_message, visible_message
+from cloud_memory_hub.agent_hook import (
+    DEVICE_HOOK_NETWORK_DEADLINE,
+    MAX_HOOK_BYTES,
+    SILENT,
+    process_message,
+    visible_message,
+)
 from cloud_memory_hub.privacy import CredentialFilter
 from cloud_memory_hub.read_contract import SESSION_MARKDOWN_CHARS, ReadItem, ReadReply
 from cloud_memory_hub.transport import RemoteConnection, TransportError
@@ -510,14 +516,68 @@ def test_search_query_filters_full_prompt_before_cutting_and_never_logs_it(tmp_p
     assert "x" * 100 not in json.dumps([output, status])
 
 
-def test_read_deadline_discards_finished_context_and_cancels_other_read(tmp_path, monkeypatch):
+def test_partial_read_deadline_preserves_finished_context_and_cancels_slow_read(
+    tmp_path, monkeypatch
+):
+    assert DEVICE_HOOK_NETWORK_DEADLINE == 6.0
     service = service_for(tmp_path)
     cancelled = []
-    monkeypatch.setattr("cloud_memory_hub.agent_hook.HOOK_NETWORK_DEADLINE", 0.02)
+    monkeypatch.setattr("cloud_memory_hub.agent_hook.DEVICE_HOOK_NETWORK_DEADLINE", 0.05)
 
     async def reader(operation, request):
         if operation == "session-briefs":
             return read_reply(service, operation)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.append((request["scope_id"], operation))
+
+    async def read_in_scope(scope_id, operation, request):
+        return await reader(operation, {**request, "scope_id": scope_id})
+
+    monkeypatch.setattr(service, "_deliver", no_delivery)
+    monkeypatch.setattr(
+        service, "_read", lambda op, req: reader(op, {**req, "scope_id": service.scope_id})
+    )
+    monkeypatch.setattr(service, "_read_in_scope", read_in_scope)
+    output, status = asyncio.run(
+        process_message(
+            service,
+            ("UserPromptSubmit", "user", "visible", "session", "turn"),
+            automatic=True,
+            include_global=True,
+        )
+    )
+    assert set(cancelled) == {(service.scope_id, "memory-search"), ("global", "memory-search")}
+    assert status["recall"] == "partial"
+    assert status["records"] == 1
+    assert "delivery_error" not in status
+    assert status["unavailable_operations"] == ["memory-search"]
+    assert status["partial_errors"] == [
+        {
+            "operation": "memory-search",
+            "scope": "project",
+            "error": "hook_network_deadline_exceeded",
+            "error_category": "timeout",
+        },
+        {
+            "operation": "memory-search",
+            "scope": "global",
+            "error": "hook_network_deadline_exceeded",
+            "error_category": "timeout",
+        },
+    ]
+    assert "SYNTHETIC_REFERENCE" in output["hookSpecificOutput"]["additionalContext"]
+    assert "context is incomplete" in output["hookSpecificOutput"]["additionalContext"]
+    assert status["capture"] == "queued"
+
+
+def test_all_reads_deadline_exceeded_cancels_all_and_reports_timeout(tmp_path, monkeypatch):
+    service = service_for(tmp_path)
+    cancelled = []
+    monkeypatch.setattr("cloud_memory_hub.agent_hook.HOOK_NETWORK_DEADLINE", 0.04)
+
+    async def reader(operation, request):
         try:
             await asyncio.Event().wait()
         finally:
@@ -528,11 +588,58 @@ def test_read_deadline_discards_finished_context_and_cancels_other_read(tmp_path
     output, status = asyncio.run(
         process_message(service, ("UserPromptSubmit", "user", "visible", "session", "turn"))
     )
-    assert cancelled == ["memory-search"]
+    assert set(cancelled) == {"session-briefs", "memory-search"}
     assert status["recall"] == "unavailable"
     assert status["recall_error"] == "hook_network_deadline_exceeded"
-    assert "SYNTHETIC_REFERENCE" not in json.dumps(output)
+    assert status["error_category"] == "timeout"
+    assert output["hookSpecificOutput"]["additionalContext"].startswith(
+        "Cloud Memory Hub recall is unavailable for this turn (timeout)."
+    )
     assert status["capture"] == "queued"
+
+
+@pytest.mark.parametrize(
+    "code,retryable,expected_state,expected_category",
+    [
+        ("hook_network_deadline_exceeded", True, "unavailable", "timeout"),
+        ("transport_timeout", True, "unavailable", "timeout"),
+        ("remote_read_busy", True, "unavailable", "hub_busy"),
+        ("transport_unavailable", True, "unavailable", "network_unreachable"),
+        ("scope_permission_required", False, "denied", "denied"),
+        ("recall_response_invalid", False, "unavailable", "invalid"),
+        ("remote_temporarily_unavailable", True, "unavailable", "unavailable"),
+    ],
+)
+def test_recall_error_classification_is_clear_and_privacy_safe(
+    tmp_path, monkeypatch, code, retryable, expected_state, expected_category
+):
+    secret = uuid4().hex
+    service = service_for(tmp_path, privacy=CredentialFilter((secret,)))
+
+    async def failing_read(operation, request):
+        raise AgentAccessError(code, retryable=retryable)
+
+    monkeypatch.setattr(service, "_deliver", no_delivery)
+    monkeypatch.setattr(service, "_read", failing_read)
+    prompt = f"secret prompt {secret} for https://nas.example.test"
+    output, status = asyncio.run(
+        process_message(service, ("UserPromptSubmit", "user", prompt, "session", "turn"))
+    )
+    assert status["recall"] == expected_state
+    assert status["recall_error"] == code
+    assert status["error_category"] == expected_category
+    text = output["hookSpecificOutput"]["additionalContext"]
+    if expected_state == "denied":
+        assert text.startswith("Cloud Memory Hub access to the configured scopes was denied.")
+    else:
+        assert text.startswith(
+            f"Cloud Memory Hub recall is unavailable for this turn ({expected_category})."
+        )
+    serialized = json.dumps([output, status])
+    assert secret not in serialized
+    assert service.connection.credential.get_secret_value() not in serialized
+    assert "nas.example.test" not in serialized
+    assert "secret prompt" not in serialized
 
 
 def test_real_http_visible_turn_replay_recent_update_and_revocation(live_hub, tmp_path):

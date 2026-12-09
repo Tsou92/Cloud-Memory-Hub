@@ -66,6 +66,7 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
 ARG CMH_REVISION=development
 ENV CMH_REVISION=$CMH_REVISION
 LABEL org.opencontainers.image.title="Cloud Memory Hub" \
+    org.opencontainers.image.source="https://github.com/Tsou92/Cloud-Memory-Hub" \
     org.opencontainers.image.revision=$CMH_REVISION \
     io.cloud-memory-hub.update-protocol="1"
 USER 1000:1000

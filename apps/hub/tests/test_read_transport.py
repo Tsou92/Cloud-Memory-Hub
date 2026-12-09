@@ -198,3 +198,66 @@ def test_read_reply_identity_is_verified(fault):
             )
         )
     assert len(bodies) == 1 and secret.encode() not in bodies[0]
+
+
+@pytest.mark.parametrize(
+    "exc_factory",
+    [
+        lambda: httpx.ReadTimeout("synthetic read timeout"),
+        lambda: httpx.ConnectTimeout("synthetic connect timeout"),
+    ],
+)
+def test_read_remote_classifies_httpx_timeouts_separately(exc_factory):
+    connection = RemoteConnection.model_validate(connection_data())
+    scope = str(uuid4())
+
+    def handler(request):
+        raise exc_factory()
+
+    with pytest.raises(TransportError, match="transport_timeout") as caught:
+        asyncio.run(
+            read_remote(
+                connection,
+                "memory-search",
+                {"scope_id": scope, "query": "继续"},
+                transport=httpx.MockTransport(handler),
+            )
+        )
+    assert caught.value.retryable is True
+
+
+def test_read_remote_classifies_503_read_busy_distinctly():
+    connection = RemoteConnection.model_validate(connection_data())
+    scope = str(uuid4())
+
+    def handler(request):
+        if request.url.path == "/hub/v1/session":
+            return json_response(
+                {
+                    "protocol_version": 1,
+                    "instance_id": connection.instance_id,
+                    "features": ["scoped_reads"],
+                    "device": {
+                        "device_id": connection.device_id,
+                        "revision": 3,
+                        "status": "active",
+                        "grants": [{"scope_id": scope, "permissions": ["memory:read"]}],
+                    },
+                }
+            )
+        return httpx.Response(
+            503,
+            headers={"content-type": "application/json"},
+            stream=BytesBody(json.dumps({"detail": "read_busy"}).encode()),
+        )
+
+    with pytest.raises(TransportError, match="remote_read_busy") as caught:
+        asyncio.run(
+            read_remote(
+                connection,
+                "memory-search",
+                {"scope_id": scope, "query": "继续"},
+                transport=httpx.MockTransport(handler),
+            )
+        )
+    assert caught.value.retryable is True

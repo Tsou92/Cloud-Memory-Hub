@@ -48,14 +48,22 @@ class RemoteRead:
         *,
         originals=None,
         known_credentials_source=None,
+        slots: int = 6,
+        slot_wait_timeout: float = 1.5,
     ):
+        if slots < 1:
+            raise ValueError("slots must be >= 1")
+        if slot_wait_timeout <= 0:
+            raise ValueError("slot_wait_timeout must be > 0")
         self.access = access
         self.bridge = bridge
         # Hub forget table (ADR-0032), independent of SDK status which may change.
         self.suppressed = suppressed or (lambda scope: {})
         self.originals = originals
         self.known_credentials_source = known_credentials_source
-        self._slots = asyncio.Semaphore(2)
+        self._slot_limit = slots
+        self._slot_wait_timeout = slot_wait_timeout
+        self._slots = asyncio.Semaphore(slots)
 
     async def read(self, credential: str, operation: str, request) -> dict:
         permission = "history:read" if is_history_read(operation) else "memory:read"
@@ -133,7 +141,7 @@ class RemoteRead:
     async def _bounded_read(self, read):
         # Keep the slot until upstream's joined worker has actually exited on cancellation.
         try:
-            await asyncio.wait_for(self._slots.acquire(), timeout=0.1)
+            await asyncio.wait_for(self._slots.acquire(), timeout=self._slot_wait_timeout)
         except TimeoutError:
             raise AccessError("read_busy", 503) from None
         try:

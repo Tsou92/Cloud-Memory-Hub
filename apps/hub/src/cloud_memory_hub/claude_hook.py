@@ -33,15 +33,79 @@ def output_context(text):
     }
 
 
+_ERROR_CATEGORIES = {
+    "hook_network_deadline_exceeded": "timeout",
+    "recall_deadline_exceeded": "timeout",
+    "transport_timeout": "timeout",
+    "remote_read_busy": "hub_busy",
+    "read_busy": "hub_busy",
+    "transport_unavailable": "network_unreachable",
+    "hook_network_unavailable": "network_unreachable",
+    "device_authentication_required": "denied",
+    "source_permission_required": "denied",
+    "scope_permission_required": "denied",
+    "recall_authority_changed": "denied",
+    "automatic_repository_route_changed": "denied",
+    "read_authorization_changed": "denied",
+    "hook_input_invalid": "invalid",
+    "hook_input_too_large": "invalid",
+    "hook_identity_missing_or_invalid": "invalid",
+    "hook_visible_text_missing": "invalid",
+    "hook_visible_text_invalid": "invalid",
+    "hook_workspace_required": "invalid",
+    "hook_workspace_mismatch": "invalid",
+    "hook_configuration_or_input_invalid": "invalid",
+    "connection_configuration_required": "invalid",
+    "connection_configuration_invalid": "invalid",
+    "connection_binding_mismatch": "invalid",
+    "agent_binding_invalid": "invalid",
+    "recall_query_invalid": "invalid",
+    "read_request_invalid": "invalid",
+    "read_operation_invalid": "invalid",
+    "remote_protocol_invalid": "invalid",
+    "remote_instance_mismatch": "invalid",
+    "remote_session_invalid": "invalid",
+    "remote_read_invalid": "invalid",
+    "remote_read_mismatch": "invalid",
+    "remote_response_too_large": "invalid",
+    "remote_payload_too_large": "invalid",
+    "remote_payload_rejected": "invalid",
+    "remote_identity_conflict": "invalid",
+    "request_identity_conflict": "invalid",
+    "recall_response_invalid": "invalid",
+    "automatic_routes_invalid": "invalid",
+    "privacy_rejected": "invalid",
+    "agent_event_invalid": "invalid",
+    "invalid_json": "invalid",
+    "duplicate_json_key": "invalid",
+    "content_too_large": "invalid",
+    "invalid_content": "invalid",
+    "source_configuration_required": "invalid",
+    "source_configuration_invalid": "invalid",
+}
+
+
+def error_category(code: str, *, denied: bool = False) -> str:
+    """Map fixed failure codes to a concise, privacy-safe category."""
+    if denied:
+        return "denied"
+    return _ERROR_CATEGORIES.get(code, "unavailable")
+
+
 def failure(code, *, denied=False):
+    category = error_category(code, denied=denied)
     text = (
         "Cloud Memory Hub access to the configured scopes was denied. "
         "Do not retry with other credentials or broaden access."
         if denied
-        else "Cloud Memory Hub recall is unavailable for this turn. "
+        else f"Cloud Memory Hub recall is unavailable for this turn ({category}). "
         "Continue without assuming that remembered facts were retrieved."
     )
-    return output_context(text), {"state": "denied" if denied else "unavailable", "error": code}
+    return output_context(text), {
+        "state": "denied" if denied else "unavailable",
+        "error": code,
+        "error_category": category,
+    }
 
 
 def run_hook_process(args, configuration_loader):

@@ -321,4 +321,38 @@ def test_real_http_hook_refreshes_scopes_and_stops_on_revocation(live_hub, tmp_p
     app.core.state.transport_test_offline = True
     unavailable, status = invoke()
     assert status["state"] == "unavailable" and "version-two" not in json.dumps(unavailable)
+    assert status["error_category"] == "unavailable"
     assert not (workspace / "outbox.sqlite3").exists()
+
+
+@pytest.mark.parametrize(
+    "code,denied,expected_category",
+    [
+        ("recall_deadline_exceeded", False, "timeout"),
+        ("transport_timeout", False, "timeout"),
+        ("remote_read_busy", False, "hub_busy"),
+        ("transport_unavailable", False, "network_unreachable"),
+        ("scope_permission_required", True, "denied"),
+        ("hook_workspace_mismatch", False, "invalid"),
+        ("remote_temporarily_unavailable", False, "unavailable"),
+    ],
+)
+def test_claude_hook_failure_classification_preserves_prefix_and_privacy(
+    code, denied, expected_category
+):
+    from cloud_memory_hub.claude_hook import error_category, failure
+
+    assert error_category(code, denied=denied) == expected_category
+    output, status = failure(code, denied=denied)
+    assert status == {
+        "state": "denied" if denied else "unavailable",
+        "error": code,
+        "error_category": expected_category,
+    }
+    text = output["hookSpecificOutput"]["additionalContext"]
+    if denied:
+        assert text.startswith("Cloud Memory Hub access to the configured scopes was denied.")
+    else:
+        assert text.startswith(
+            f"Cloud Memory Hub recall is unavailable for this turn ({expected_category})."
+        )

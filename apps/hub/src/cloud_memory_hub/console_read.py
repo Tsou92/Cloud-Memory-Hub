@@ -4,12 +4,18 @@ import json
 import os
 import re
 from importlib.metadata import PackageNotFoundError, version
+from time import monotonic
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
-from cloud_memory_hub.console_dashboard import accepted_uploads, dashboard
+from cloud_memory_hub.console_dashboard import (
+    _READ_SECONDS,
+    accepted_uploads,
+    count_visible_memories,
+    dashboard,
+)
 from cloud_memory_hub.privacy import CredentialFilter, PrivacyError
 from cloud_memory_hub.read_contract import (
     READ_RESPONSE_BYTES,
@@ -178,12 +184,19 @@ class ConsoleRead:
         )
 
     async def dashboard(self, request, *, session_credential=""):
-        return await run_in_threadpool(
+        privacy = self.request_privacy(session_credential)
+        deadline = monotonic() + _READ_SECONDS
+        projection = await run_in_threadpool(
             dashboard,
             self,
             request.scope_id,
-            self.request_privacy(session_credential),
+            privacy,
+            deadline=deadline,
         )
+        projection["memories"] = await count_visible_memories(
+            self, request.scope_id, deadline=deadline
+        )
+        return self._metadata(projection, privacy)
 
     async def latest_handoff(self, request, *, session_credential=""):
         scope_id = request.scope_id

@@ -10,13 +10,30 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _default_platform() -> str:
+    if platform := os.environ.get("DOCKER_DEFAULT_PLATFORM"):
+        return platform
+    image = os.environ.get("CMH_IMAGE", "cloud-memory-hub:development")
+    probe = subprocess.run(
+        ["docker", "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    detected = probe.stdout.strip()
+    if probe.returncode == 0 and detected in {"linux/amd64", "linux/arm64"}:
+        return detected
+    return "linux/amd64"
+
+
 def smoke() -> None:
     project = "cmh-smoke-" + uuid.uuid4().hex[:12]
     environment = {
         **os.environ,
         "CMH_PORT": "0",
         "CMH_PUBLIC_ORIGIN": "http://localhost:8800",
-        "DOCKER_DEFAULT_PLATFORM": "linux/amd64",
+        "DOCKER_DEFAULT_PLATFORM": _default_platform(),
     }
     compose = ["docker", "compose", "-f", str(ROOT / "compose.yaml"), "-p", project]
 

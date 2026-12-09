@@ -6,11 +6,13 @@ import secrets
 import sqlite3
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from cloud_memory_hub.console_dashboard import dashboard
 from cloud_memory_hub.remote_access import AccessError
+from one_memory.hy_memory_bridge import HySdkMemoryRecord
 from test_original_archive import config_for
 from test_output_lineage import accepted, fixture
 from test_remote_ingest import provision
@@ -424,5 +426,278 @@ def test_final_queue_read_cannot_publish_after_deadline(tmp_path, monkeypatch):
             console = app.core.state.cmh_console
             with pytest.raises(AccessError, match="console_dashboard_busy"):
                 dashboard(console, event["scope_id"], console.privacy)
+
+    asyncio.run(scenario())
+
+
+def test_dashboard_surfaces_scoped_memories_respecting_is_latest_and_suppression(
+    tmp_path, monkeypatch
+):
+    config = config_for(tmp_path)
+    monkeypatch.setattr("cloud_memory_hub.console_dashboard._MEMORY_PAGE_SIZE", 2)
+
+    async def scenario():
+        async with fixture(config) as (app, web):
+            admin, _, _, event = await provision(web, config)
+            scope = event["scope_id"]
+            namespace = f"cmh:{event['instance_id']}:{scope}"
+            other_scope = str(uuid4())
+
+            def record(memory_id, *, user_id=namespace, status="active", is_latest=True):
+                return HySdkMemoryRecord(
+                    memory_id=memory_id,
+                    content=f"Synthetic memory {memory_id}",
+                    layer="l2_fact",
+                    status=status,
+                    is_latest=is_latest,
+                    user_id=user_id,
+                    agent_id="agent-a",
+                )
+
+            m_active_1 = str(uuid4())
+            m_active_2 = str(uuid4())
+            m_suppressed = str(uuid4())
+            m_stale_at_hydration = str(uuid4())
+            m_productivity = "cmhp:w:f:fact-1"
+            m_foreign = str(uuid4())
+
+            listed_rows = (
+                record(m_active_1),
+                record(m_suppressed),
+                record(m_stale_at_hydration, is_latest=True),
+                record(m_active_2),
+                record(m_productivity),
+                record(m_foreign, user_id=f"cmh:{event['instance_id']}:{other_scope}"),
+            )
+            hydrated_rows = {
+                m_active_1: record(m_active_1, is_latest=True),
+                m_suppressed: record(m_suppressed, is_latest=True),
+                m_stale_at_hydration: record(m_stale_at_hydration, is_latest=False),
+                m_active_2: record(m_active_2, is_latest=True),
+                m_foreign: record(m_foreign, user_id=f"cmh:{event['instance_id']}:{other_scope}"),
+            }
+
+            async def listing(*, user_id, statuses, limit, offset):
+                assert user_id == namespace
+                assert statuses == ("active",)
+                return SimpleNamespace(
+                    memories=listed_rows[offset : offset + limit],
+                    total=len(listed_rows),
+                )
+
+            async def get(memory_id):
+                return hydrated_rows[memory_id]
+
+            console = app.core.state.cmh_console
+            monkeypatch.setattr(
+                console.reads,
+                "bridge",
+                lambda: SimpleNamespace(list_sdk_memories=listing, get_sdk_memory=get),
+            )
+            monkeypatch.setattr(
+                console.reads,
+                "suppressed",
+                lambda s: {m_suppressed: "purged"} if s == scope else {},
+            )
+
+            response = await fetch(web, admin, scope)
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert body["memories"] == {"state": "ready", "visible_total": 3}
+            assert body["distillation"] == {
+                "state": "ready",
+                "pending": 0,
+                "running": 0,
+                "completed": 0,
+                "failed": 0,
+                "unknown": 0,
+            }
+
+    asyncio.run(scenario())
+
+
+def test_dashboard_surfaces_scoped_distillation_progress_and_missing_rows(tmp_path, monkeypatch):
+    config = config_for(tmp_path)
+    monkeypatch.setattr("cloud_memory_hub.console_dashboard._BATCH_SIZE", 2)
+
+    async def scenario():
+        async with fixture(config) as (app, web):
+            admin, device, _, base = await provision(web, config)
+            scope = base["scope_id"]
+            states = [
+                "pending",
+                "running",
+                "completed",
+                "failed",
+                "unknown",
+                "waiting_for_model",
+                "missing",
+                "suppressed",
+            ]
+            jobs = []
+            for _ in states:
+                event = deepcopy(base)
+                event.update(event_id=str(uuid4()), record_id=str(uuid4()))
+                jobs.append(await accepted(web, device, event))
+
+            _, other_device, _, unrelated = await provision(web, config)
+            unrelated_job = await accepted(web, other_device, unrelated)
+
+            with sqlite3.connect(config.data_dir / "one-memory.sqlite3") as db:
+                for state, job in zip(states, jobs, strict=True):
+                    if state == "missing":
+                        db.execute("DELETE FROM memory_write_jobs WHERE job_id=?", (job,))
+                    elif state == "suppressed":
+                        db.execute(
+                            "UPDATE memory_write_jobs SET state='pending' WHERE job_id=?",
+                            (job,),
+                        )
+                    else:
+                        db.execute(
+                            "UPDATE memory_write_jobs SET state=? WHERE job_id=?",
+                            (state, job),
+                        )
+                db.execute(
+                    "UPDATE memory_write_jobs SET state='failed' WHERE job_id=?",
+                    (unrelated_job,),
+                )
+
+            console = app.core.state.cmh_console
+            suppressed_receipt = "cmhe:" + jobs[-1]
+            monkeypatch.setattr(
+                console.reads,
+                "suppressed",
+                lambda s: {suppressed_receipt: "memory"} if s == scope else {},
+            )
+            monkeypatch.setattr(
+                console.reads,
+                "bridge",
+                lambda: SimpleNamespace(
+                    list_sdk_memories=lambda **kw: asyncio.sleep(
+                        0, result=SimpleNamespace(memories=(), total=0)
+                    )
+                ),
+            )
+
+            response = await fetch(web, admin, scope)
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert body["statistics"]["shared_records"] == 7
+            assert body["memories"] == {"state": "ready", "visible_total": 0}
+            assert body["distillation"] == {
+                "state": "ready",
+                "pending": 1,
+                "running": 1,
+                "completed": 1,
+                "failed": 1,
+                "unknown": 3,
+            }
+
+    asyncio.run(scenario())
+
+
+def test_dashboard_degrades_honestly_without_faking_zero_when_stores_unavailable(
+    tmp_path, monkeypatch
+):
+    config = config_for(tmp_path)
+
+    async def scenario():
+        async with fixture(config) as (app, web):
+            admin, device, _, event = await provision(web, config)
+            await accepted(web, device, event)
+            scope = event["scope_id"]
+            console = app.core.state.cmh_console
+
+            async def failing_list(**kwargs):
+                raise RuntimeError("synthetic bridge failure")
+
+            monkeypatch.setattr(
+                console.reads,
+                "bridge",
+                lambda: SimpleNamespace(list_sdk_memories=failing_list),
+            )
+            res = await fetch(web, admin, scope)
+            assert res.status_code == 200, res.text
+            body = res.json()
+            assert body["memories"] == {"state": "unavailable", "visible_total": None}
+            assert body["distillation"] == {
+                "state": "ready",
+                "pending": 1,
+                "running": 0,
+                "completed": 0,
+                "failed": 0,
+                "unknown": 0,
+            }
+
+            def broken_queue(queue, rows, deadline):
+                raise sqlite3.OperationalError("synthetic queue unavailable")
+
+            monkeypatch.setattr("cloud_memory_hub.console_dashboard._queue_times", broken_queue)
+            res_queue_down = await fetch(web, admin, scope)
+            assert res_queue_down.status_code == 200, res_queue_down.text
+            body_queue_down = res_queue_down.json()
+            assert body_queue_down["activity_state"] == "unavailable"
+            assert body_queue_down["distillation"] == {
+                "state": "unavailable",
+                "pending": 0,
+                "running": 0,
+                "completed": 0,
+                "failed": 0,
+                "unknown": 0,
+            }
+
+    asyncio.run(scenario())
+
+
+def test_dashboard_large_memory_scope_avoids_n_plus_one_hydration(tmp_path, monkeypatch):
+    config = config_for(tmp_path)
+    monkeypatch.setattr("cloud_memory_hub.console_dashboard._MEMORY_HYDRATE_LIMIT", 2)
+
+    async def scenario():
+        async with fixture(config) as (app, web):
+            admin, _, _, event = await provision(web, config)
+            scope = event["scope_id"]
+            namespace = f"cmh:{event['instance_id']}:{scope}"
+            ids = [str(uuid4()) for _ in range(4)]
+            rows = tuple(
+                HySdkMemoryRecord(
+                    memory_id=memory_id,
+                    content=f"Synthetic large-scope memory {memory_id}",
+                    layer="l2_fact",
+                    status="active",
+                    is_latest=True,
+                    user_id=namespace,
+                    agent_id="agent-a",
+                )
+                for memory_id in ids
+            )
+            hydrated_calls = 0
+
+            async def listing(*, user_id, statuses, limit, offset):
+                assert user_id == namespace
+                assert statuses == ("active",)
+                return SimpleNamespace(memories=rows[offset : offset + limit], total=len(rows))
+
+            async def get(memory_id):
+                nonlocal hydrated_calls
+                hydrated_calls += 1
+                raise AssertionError("large scope must not trigger N+1 get_sdk_memory hydration")
+
+            console = app.core.state.cmh_console
+            monkeypatch.setattr(
+                console.reads,
+                "bridge",
+                lambda: SimpleNamespace(list_sdk_memories=listing, get_sdk_memory=get),
+            )
+            monkeypatch.setattr(
+                console.reads,
+                "suppressed",
+                lambda s: {ids[0]: "memory"} if s == scope else {},
+            )
+
+            response = await fetch(web, admin, scope)
+            assert response.status_code == 200, response.text
+            assert response.json()["memories"] == {"state": "ready", "visible_total": 3}
+            assert hydrated_calls == 0
 
     asyncio.run(scenario())

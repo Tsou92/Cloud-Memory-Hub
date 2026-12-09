@@ -6,7 +6,6 @@ import {
   HardDrive,
   Laptop,
   MessageSquareText,
-  MessagesSquare,
   Monitor,
   Plus,
   Smartphone,
@@ -155,6 +154,36 @@ export function OverviewView({
       : computerStats.authorized
     : stats?.device_connections;
   const activeModel = models.data?.find((m) => m.is_active) ?? null;
+  const memoriesStat = dashboard.data?.memories;
+  const distillation = dashboard.data?.distillation;
+  const distillationPending = distillation?.pending ?? 0;
+  const distillationRunning = distillation?.running ?? 0;
+  const distillationFailed = distillation?.failed ?? 0;
+  const distillationQueued = distillationPending + distillationRunning;
+  const memorySubtext =
+    distillation?.state === "ready" && distillationQueued > 0
+      ? distillationRunning > 0
+        ? `进行中 ${distillationRunning.toLocaleString("zh-CN")} · 待提炼 ${distillationPending.toLocaleString("zh-CN")}`
+        : `${distillationQueued.toLocaleString("zh-CN")} 条待提炼`
+      : distillation?.state === "ready" && distillationFailed > 0
+        ? `${distillationFailed.toLocaleString("zh-CN")} 条提炼失败`
+        : !models.loading && !models.error && !activeModel
+          ? "尚未启用整理模型"
+          : "当前范围已提炼的长期记忆";
+  const distillationBadge =
+    distillation?.state !== "ready"
+      ? null
+      : distillationQueued > 0
+        ? {
+            tone: "blue" as const,
+            text:
+              distillationRunning > 0
+                ? "提炼中"
+                : `待提炼 ${distillationQueued.toLocaleString("zh-CN")}`,
+          }
+        : distillationFailed > 0
+          ? { tone: "amber" as const, text: "有失败" }
+          : { tone: "emerald" as const, text: "已同步" };
   const sourceRows = sources.data?.rows ?? [];
   const inventory = sources.data?.inventory;
   const computersById = new Map(inventory?.computers?.map((item) => [item.computer_id, item]));
@@ -269,7 +298,7 @@ export function OverviewView({
         </p>
       ) : null}
 
-      {showHandoff ? (
+      {showHandoff && (handoff.data || handoff.error) ? (
         <LatestHandoffCard {...handoff} onOpen={(id) => setDrawer({ id })} />
       ) : null}
 
@@ -329,16 +358,18 @@ export function OverviewView({
         <button
           type="button"
           className="cmh-kpi-card"
-          onClick={() => onNavigate("history")}
+          onClick={() => onNavigate("memories")}
         >
           <div className="cmh-kpi-card__top">
-            <span>任务交接</span>
-            <MessagesSquare size={17} />
+            <span>长期记忆</span>
+            <Database size={17} />
           </div>
           <strong className="cmh-kpi-card__value">
-            {stats ? stats.handoffs.toLocaleString("zh-CN") : "—"}
+            {memoriesStat?.state === "ready" && memoriesStat.visible_total !== null
+              ? memoriesStat.visible_total.toLocaleString("zh-CN")
+              : "—"}
           </strong>
-          <small>跨设备接续提交的交接单</small>
+          <small>{memorySubtext}</small>
         </button>
       </section>
 
@@ -426,7 +457,7 @@ export function OverviewView({
             <div className="cmh-panel__header">
               <div>
                 <h2>近 7 日接纳趋势（UTC）</h2>
-                <p>统计当前空间收到的会话、手动记忆和交接等记录，历史补传按接纳日期计入。</p>
+                <p>统计当前空间按日接纳的共享记录，历史补传按接纳日期计入。</p>
               </div>
             </div>
             {dashboard.loading ? (
@@ -534,26 +565,6 @@ export function OverviewView({
             )}
           </section>
 
-          {/* Record Composition */}
-          <section className="cmh-panel" aria-label="记录组成">
-            <div className="cmh-panel__header">
-              <div>
-                <h2>记录组成</h2>
-                <p>当前范围已接纳事件的分类占比</p>
-              </div>
-            </div>
-            {dashboard.data ? (
-              <RecordComposition
-                total={dashboard.data.statistics.shared_records}
-                types={dashboard.data.record_types}
-              />
-            ) : (
-              <p className="cmh-muted">
-                {dashboard.loading ? "读取中…" : "暂无组成统计"}
-              </p>
-            )}
-          </section>
-
           {/* Service & Model Health Snapshot */}
           <section className="cmh-panel" aria-label="运行配置状态">
             <div className="cmh-panel__header">
@@ -576,7 +587,7 @@ export function OverviewView({
                       ? "正在读取配置…"
                       : activeModel
                         ? `${activeModel.name} (${activeModel.model})`
-                        : "尚未启用模型（仅保留原文与交接）"}
+                        : "尚未启用模型（仅保留共享原文）"}
                   </span>
                 </div>
                 <Badge tone={activeModel ? "emerald" : "amber"}>
@@ -594,6 +605,9 @@ export function OverviewView({
                   <strong>长期记忆库</strong>
                   <span>查看已提炼的事实、摘要与画像并支持纠正</span>
                 </div>
+                {distillationBadge ? (
+                  <Badge tone={distillationBadge.tone}>{distillationBadge.text}</Badge>
+                ) : null}
                 <ArrowRight size={14} className="cmh-muted" />
               </button>
 
@@ -654,51 +668,6 @@ function ActivityBarChart({
           </div>
         );
       })}
-    </div>
-  );
-}
-
-function RecordComposition({
-  total,
-  types,
-}: {
-  total: number;
-  types: HubDashboardData["record_types"];
-}) {
-  const toneClass: Record<string, string> = {
-    conversation: "is-indigo",
-    remember: "is-emerald",
-    handoff: "is-blue",
-    other: "is-neutral",
-  };
-  return (
-    <div className="cmh-composition">
-      <div className="cmh-composition__bar" aria-hidden="true">
-        {total > 0 ? (
-          types
-            .filter((t) => t.count > 0)
-            .map((t) => (
-              <span
-                key={t.kind}
-                className={`cmh-composition__seg ${toneClass[t.kind] ?? "is-neutral"}`}
-                style={{ width: `${Math.max(4, (t.count / total) * 100)}%` }}
-              />
-            ))
-        ) : (
-          <span className="cmh-composition__seg is-empty" style={{ width: "100%" }} />
-        )}
-      </div>
-      <ul className="cmh-composition__legend">
-        {types.map((t) => (
-          <li key={t.kind}>
-            <span className="cmh-composition__name">
-              <i className={`cmh-composition__dot ${toneClass[t.kind] ?? "is-neutral"}`} />
-              {t.label}
-            </span>
-            <strong className="cmh-mono">{t.count.toLocaleString("zh-CN")}</strong>
-          </li>
-        ))}
-      </ul>
     </div>
   );
 }

@@ -1,5 +1,6 @@
 """Content-free, project-scoped dashboard over existing receipts and queue metadata."""
 
+import asyncio
 import json
 import sqlite3
 from collections import deque
@@ -7,9 +8,11 @@ from datetime import UTC, datetime, timedelta
 from time import monotonic
 
 from one_memory.database_access import main_database
+from starlette.concurrency import run_in_threadpool
 
 from cloud_memory_hub.events import canonical_uuid, split_request_identity
 from cloud_memory_hub.remote_access import AccessError, ScopeGrant
+from cloud_memory_hub.remote_read import RemoteRead
 
 RECORD_LABELS = {
     "conversation": "会话记录",
@@ -18,7 +21,11 @@ RECORD_LABELS = {
     "other": "其他记录",
 }
 _BATCH_SIZE = 200
+_MEMORY_PAGE_SIZE = 500
+_MEMORY_HYDRATE_LIMIT = 64
 _READ_SECONDS = 3.0
+_UNAVAILABLE_MEMORIES = {"state": "unavailable", "visible_total": None}
+_DISTILLATION_STATES = ("pending", "running", "completed", "failed", "unknown")
 
 
 def _connections(db, scope_id):
@@ -99,11 +106,93 @@ def _queue_times(queue, rows, deadline):
         row_factory=sqlite3.Row, busy_timeout_ms=remaining_ms
     ) as db:
         records = db.execute(
-            "SELECT job_id,idempotency_key,created_at FROM memory_write_jobs "
+            "SELECT job_id,idempotency_key,created_at,state FROM memory_write_jobs "
             f"WHERE idempotency_key IN ({placeholders})",
             [row["request_id"] for row in rows],
         ).fetchall()
-    return {row["idempotency_key"]: (row["job_id"], row["created_at"]) for row in records}
+    return {
+        row["idempotency_key"]: (row["job_id"], row["created_at"], row["state"]) for row in records
+    }
+
+
+async def count_visible_memories(console, scope_id, *, deadline=None):
+    """Count visible active latest long-term memories for scope_id within _READ_SECONDS."""
+    deadline = deadline if deadline is not None else monotonic() + _READ_SECONDS
+    namespace = f"cmh:{console.access.instance_id}:{scope_id}"
+
+    async def _count():
+        bridge = console.reads.bridge()
+        hidden = await run_in_threadpool(console.reads.suppressed, scope_id)
+        seen_ids = set()
+        visible_total = 0
+        offset = 0
+        get_memory = getattr(bridge, "get_sdk_memory", None)
+        while True:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return dict(_UNAVAILABLE_MEMORIES)
+            page = await asyncio.wait_for(
+                bridge.list_sdk_memories(
+                    user_id=namespace,
+                    statuses=("active",),
+                    limit=_MEMORY_PAGE_SIZE,
+                    offset=offset,
+                ),
+                timeout=remaining,
+            )
+            batch = getattr(page, "memories", None)
+            total = getattr(page, "total", None)
+            if batch is None or not isinstance(total, int) or total < 0:
+                return dict(_UNAVAILABLE_MEMORIES)
+            if not batch:
+                break
+            new_in_batch = False
+            for listed in batch:
+                memory_id = getattr(listed, "memory_id", None)
+                if not memory_id or memory_id in seen_ids:
+                    continue
+                seen_ids.add(memory_id)
+                new_in_batch = True
+                if memory_id in hidden:
+                    continue
+                record = listed
+                # Upstream hy_memory writes status='active' and is_latest=True in pairs,
+                # so avoid an N+1 exclusive-lock get_sdk_memory() storm on large scopes
+                # while keeping per-record hydration for small scopes and tests.
+                if (
+                    get_memory is not None
+                    and total <= _MEMORY_HYDRATE_LIMIT
+                    and not str(memory_id).startswith("cmhp:")
+                ):
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        return dict(_UNAVAILABLE_MEMORIES)
+                    try:
+                        record = await asyncio.wait_for(
+                            get_memory(memory_id),
+                            timeout=remaining,
+                        )
+                    except TimeoutError:
+                        return dict(_UNAVAILABLE_MEMORIES)
+                    except Exception:
+                        record = listed
+                if RemoteRead._visible(record, namespace, history=False):
+                    visible_total += 1
+            offset += _MEMORY_PAGE_SIZE
+            if not new_in_batch or offset >= total:
+                break
+        if hidden != await run_in_threadpool(console.reads.suppressed, scope_id):
+            raise AccessError("read_authorization_changed", 409)
+        return {"state": "ready", "visible_total": visible_total}
+
+    try:
+        return await console.reads._bounded_read(_count)
+    except AccessError as error:
+        if error.code == "read_authorization_changed":
+            raise
+        return dict(_UNAVAILABLE_MEMORIES)
+    except (TimeoutError, Exception):
+        return dict(_UNAVAILABLE_MEMORIES)
 
 
 def accepted_uploads(console, scope_id, *, deadline=None):
@@ -153,13 +242,15 @@ def accepted_uploads(console, scope_id, *, deadline=None):
     return latest, conversations
 
 
-def dashboard(console, scope_id, privacy, *, now=None):
+def dashboard(console, scope_id, privacy, *, now=None, deadline=None, memories=None):
     now = now or datetime.now(UTC)
     days = {str((now - timedelta(days=offset)).date()): 0 for offset in range(6, -1, -1)}
     counts = dict.fromkeys(RECORD_LABELS, 0)
+    distillation_counts = dict.fromkeys(_DISTILLATION_STATES, 0)
+    distillation_unavailable = False
     hidden = console.reads.suppressed(scope_id)
     missing = 0
-    deadline = monotonic() + _READ_SECONDS
+    deadline = deadline if deadline is not None else monotonic() + _READ_SECONDS
     with console.ingest._database() as db:
         console._project(db, scope_id)
         statistics, computers = _connections(db, scope_id)
@@ -192,8 +283,19 @@ def dashboard(console, scope_id, privacy, *, now=None):
             except (sqlite3.Error, OSError, AttributeError, AccessError):
                 # Counts remain valid, but unavailable timestamps are never drawn as zero.
                 times = {}
+                distillation_unavailable = True
             for row in visible:
                 matched = times.get(row["request_id"])
+                if matched is None or matched[0] != row["receipt_id"]:
+                    distillation_counts["unknown"] += 1
+                else:
+                    job_state = matched[2]
+                    bucket = (
+                        job_state
+                        if job_state in ("pending", "running", "completed", "failed")
+                        else "unknown"
+                    )
+                    distillation_counts[bucket] += 1
                 try:
                     if matched is None or matched[0] != row["receipt_id"]:
                         raise ValueError("timestamp_unavailable")
@@ -212,6 +314,11 @@ def dashboard(console, scope_id, privacy, *, now=None):
         raise AccessError("read_authorization_changed", 409)
     console._require_scope(scope_id)
     statistics.update(shared_records=sum(counts.values()), handoffs=counts["handoff"])
+    distillation = (
+        {"state": "unavailable", **dict.fromkeys(_DISTILLATION_STATES, 0)}
+        if distillation_unavailable
+        else {"state": "ready", **distillation_counts}
+    )
     return console._metadata(
         {
             "schema_version": 1,
@@ -230,6 +337,8 @@ def dashboard(console, scope_id, privacy, *, now=None):
             "activity_timezone": "UTC",
             "activity_state": "unavailable" if missing else "ready",
             "missing_timestamps": missing,
+            "memories": dict(memories) if memories is not None else dict(_UNAVAILABLE_MEMORIES),
+            "distillation": distillation,
         },
         privacy,
     )

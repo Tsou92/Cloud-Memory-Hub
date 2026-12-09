@@ -396,29 +396,33 @@ def test_concurrent_sdk_reads_have_a_bounded_admission_queue(tmp_path):
             ) as web:
                 admin, headers, token, raw = await provision(web, config)
                 await grant_reads(web, admin, raw)
+                reads = app.core.state.cmh_reads
+                slot_limit = reads._slot_limit
+                assert slot_limit >= 6
+                reads._slot_wait_timeout = 0.05
                 entered, release = asyncio.Event(), asyncio.Event()
                 count = 0
 
                 async def listing(**kwargs):
                     nonlocal count
                     count += 1
-                    if count == 2:
+                    if count == slot_limit:
                         entered.set()
                     await release.wait()
                     return SimpleNamespace(memories=(), total=0)
 
-                app.core.state.cmh_reads.bridge = lambda: SimpleNamespace(list_sdk_memories=listing)
+                reads.bridge = lambda: SimpleNamespace(list_sdk_memories=listing)
 
                 async def call():
                     return await web.post(
                         "/hub/v1/memories/list", headers=headers, json={"scope_id": raw["scope_id"]}
                     )
 
-                requests = [asyncio.create_task(call()) for _ in range(2)]
+                requests = [asyncio.create_task(call()) for _ in range(slot_limit)]
                 await asyncio.wait_for(entered.wait(), 3)
                 busy = await call()
                 assert busy.status_code == 503 and busy.json() == {"detail": "read_busy"}
-                assert count == 2
+                assert count == slot_limit
                 release.set()
                 assert all(result.status_code == 200 for result in await asyncio.gather(*requests))
                 assert (await call()).status_code == 200

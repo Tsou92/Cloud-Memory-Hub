@@ -1,3 +1,5 @@
+# Set CMH_IMAGE=ghcr.io/tsou92/cloud-memory-hub:vX.Y.Z in .env to pull
+# multi-arch (linux/amd64, linux/arm64) release images from GHCR.
 name: cloud-memory-hub
 services:
   verify-model:
