@@ -647,3 +647,57 @@ def test_dashboard_degrades_honestly_without_faking_zero_when_stores_unavailable
             }
 
     asyncio.run(scenario())
+
+
+def test_dashboard_large_memory_scope_avoids_n_plus_one_hydration(tmp_path, monkeypatch):
+    config = config_for(tmp_path)
+    monkeypatch.setattr("cloud_memory_hub.console_dashboard._MEMORY_HYDRATE_LIMIT", 2)
+
+    async def scenario():
+        async with fixture(config) as (app, web):
+            admin, _, _, event = await provision(web, config)
+            scope = event["scope_id"]
+            namespace = f"cmh:{event['instance_id']}:{scope}"
+            ids = [str(uuid4()) for _ in range(4)]
+            rows = tuple(
+                HySdkMemoryRecord(
+                    memory_id=memory_id,
+                    content=f"Synthetic large-scope memory {memory_id}",
+                    layer="l2_fact",
+                    status="active",
+                    is_latest=True,
+                    user_id=namespace,
+                    agent_id="agent-a",
+                )
+                for memory_id in ids
+            )
+            hydrated_calls = 0
+
+            async def listing(*, user_id, statuses, limit, offset):
+                assert user_id == namespace
+                assert statuses == ("active",)
+                return SimpleNamespace(memories=rows[offset : offset + limit], total=len(rows))
+
+            async def get(memory_id):
+                nonlocal hydrated_calls
+                hydrated_calls += 1
+                raise AssertionError("large scope must not trigger N+1 get_sdk_memory hydration")
+
+            console = app.core.state.cmh_console
+            monkeypatch.setattr(
+                console.reads,
+                "bridge",
+                lambda: SimpleNamespace(list_sdk_memories=listing, get_sdk_memory=get),
+            )
+            monkeypatch.setattr(
+                console.reads,
+                "suppressed",
+                lambda s: {ids[0]: "memory"} if s == scope else {},
+            )
+
+            response = await fetch(web, admin, scope)
+            assert response.status_code == 200, response.text
+            assert response.json()["memories"] == {"state": "ready", "visible_total": 3}
+            assert hydrated_calls == 0
+
+    asyncio.run(scenario())

@@ -21,7 +21,8 @@ RECORD_LABELS = {
     "other": "其他记录",
 }
 _BATCH_SIZE = 200
-_MEMORY_PAGE_SIZE = 100
+_MEMORY_PAGE_SIZE = 500
+_MEMORY_HYDRATE_LIMIT = 64
 _READ_SECONDS = 3.0
 _UNAVAILABLE_MEMORIES = {"state": "unavailable", "visible_total": None}
 _DISTILLATION_STATES = ("pending", "running", "completed", "failed", "unknown")
@@ -155,7 +156,14 @@ async def count_visible_memories(console, scope_id, *, deadline=None):
                 if memory_id in hidden:
                     continue
                 record = listed
-                if get_memory is not None and not str(memory_id).startswith("cmhp:"):
+                # Upstream hy_memory writes status='active' and is_latest=True in pairs,
+                # so avoid an N+1 exclusive-lock get_sdk_memory() storm on large scopes
+                # while keeping per-record hydration for small scopes and tests.
+                if (
+                    get_memory is not None
+                    and total <= _MEMORY_HYDRATE_LIMIT
+                    and not str(memory_id).startswith("cmhp:")
+                ):
                     remaining = deadline - monotonic()
                     if remaining <= 0:
                         return dict(_UNAVAILABLE_MEMORIES)
