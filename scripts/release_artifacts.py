@@ -37,6 +37,10 @@ IMAGE_INDEX = "application/vnd.oci.image.index.v1+json"
 IMAGE_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 IMAGE_CONFIG = "application/vnd.oci.image.config.v1+json"
 MAX_IMAGE_METADATA_BYTES = 2 * 1024**2
+IMAGE_PLATFORMS = {
+    "linux/amd64": ("linux", "amd64"),
+    "linux/arm64": ("linux", "arm64"),
+}
 
 
 class ReleaseError(ValueError):
@@ -94,6 +98,19 @@ def names(identity):
 
 def windows_client_name(identity):
     return f"cloud-memory-hub-client-{identity['tag']}-windows-amd64.tar.gz"
+
+
+def image_arm64_name(identity):
+    return f"cloud-memory-hub-{identity['tag']}-linux-arm64.tar.gz"
+
+
+def ghcr_image_ref(tag, repository=None):
+    owner = (
+        (repository or os.environ.get("GITHUB_REPOSITORY") or "tsou92/cloud-memory-hub")
+        .split("/", 1)[0]
+        .lower()
+    )
+    return f"ghcr.io/{owner}/cloud-memory-hub:{tag}"
 
 
 def file_record(path):
@@ -183,7 +200,9 @@ def image_document(archive, descriptor):
     return value
 
 
-def bind_image_descriptor(archive, image_id, value, config_bytes):
+def bind_image_descriptor(archive, image_id, value, config_bytes, *, platform="linux/amd64"):
+    require(platform in IMAGE_PLATFORMS, "release_image_platform_mismatch")
+    expected_os, expected_arch = IMAGE_PLATFORMS[platform]
     descriptor = image_descriptor(value, {IMAGE_INDEX, IMAGE_MANIFEST})
     require(descriptor["digest"] == image_id, "release_image_descriptor_mismatch")
     document = image_document(archive, descriptor)
@@ -193,14 +212,17 @@ def bind_image_descriptor(archive, image_id, value, config_bytes):
         candidates = []
         for entry in manifests:
             child = image_descriptor(entry, {IMAGE_MANIFEST})
-            platform = entry.get("platform")
+            entry_platform = entry.get("platform")
             require(
-                isinstance(platform, dict)
-                and isinstance(platform.get("os"), str)
-                and isinstance(platform.get("architecture"), str),
+                isinstance(entry_platform, dict)
+                and isinstance(entry_platform.get("os"), str)
+                and isinstance(entry_platform.get("architecture"), str),
                 "release_image_descriptor_invalid",
             )
-            if platform["os"] == "linux" and platform["architecture"] == "amd64":
+            if (
+                entry_platform["os"] == expected_os
+                and entry_platform["architecture"] == expected_arch
+            ):
                 candidates.append(child)
         require(len(candidates) == 1, "release_image_platform_ambiguous")
         document = image_document(archive, candidates[0])
@@ -210,14 +232,18 @@ def bind_image_descriptor(archive, image_id, value, config_bytes):
     return descriptor
 
 
-def image_receipt(directory, identity, inspection):
-    path = directory / names(identity)["image"]
+def image_receipt(directory, identity, inspection, *, platform="linux/amd64"):
+    require(platform in IMAGE_PLATFORMS, "release_image_platform_mismatch")
+    expected_os, expected_arch = IMAGE_PLATFORMS[platform]
+    filename = image_arm64_name(identity) if platform == "linux/arm64" else names(identity)["image"]
+    receipt_name = "image_arm64-receipt.json" if platform == "linux/arm64" else "image-receipt.json"
+    path = directory / filename
     record = file_record(path)
     require(isinstance(inspection, list) and len(inspection) == 1, "release_image_inspect_invalid")
     image = inspection[0]
     image_ref = "cloud-memory-hub:" + identity["tag"]
     require(
-        image.get("Os") == "linux" and image.get("Architecture") == "amd64",
+        image.get("Os") == expected_os and image.get("Architecture") == expected_arch,
         "release_image_platform_mismatch",
     )
     image_id = image.get("Id", "")
@@ -242,12 +268,14 @@ def image_receipt(directory, identity, inspection):
         if image.get("Descriptor") is None:
             require(config_digest == image_id, "release_image_config_mismatch")
         else:
-            descriptor = bind_image_descriptor(archive, image_id, image["Descriptor"], encoded)
+            descriptor = bind_image_descriptor(
+                archive, image_id, image["Descriptor"], encoded, platform=platform
+            )
         configuration = image_json(encoded)
         require(
             isinstance(configuration, dict)
-            and configuration.get("os") == "linux"
-            and configuration.get("architecture") == "amd64"
+            and configuration.get("os") == expected_os
+            and configuration.get("architecture") == expected_arch
             and configuration.get("config", {})
             .get("Labels", {})
             .get("org.opencontainers.image.revision")
@@ -260,11 +288,11 @@ def image_receipt(directory, identity, inspection):
         "image_ref": image_ref,
         "image_id": image_id,
         "config_digest": config_digest,
-        "platform": "linux/amd64",
+        "platform": platform,
     }
     if descriptor is not None:
         receipt["descriptor"] = descriptor
-    write_json(directory / "image-receipt.json", receipt)
+    write_json(directory / receipt_name, receipt)
     return receipt
 
 
@@ -407,7 +435,12 @@ def verify_receipt(directory, kind, identity):
         all(receipt.get(key) == value for key, value in identity.items()),
         "release_receipt_identity_mismatch",
     )
-    expected = windows_client_name(identity) if kind == "windows_client" else names(identity)[kind]
+    if kind == "windows_client":
+        expected = windows_client_name(identity)
+    elif kind == "image_arm64":
+        expected = image_arm64_name(identity)
+    else:
+        expected = names(identity)[kind]
     require(
         receipt.get("artifact") == file_record(directory / expected),
         "release_receipt_checksum_mismatch",
@@ -421,6 +454,12 @@ def verify_receipt(directory, kind, identity):
 
 def assemble(root, inputs, output, identity):
     image = verify_receipt(inputs / "release-linux", "image", identity)
+    image_arm64_directory = inputs / "release-linux-arm64"
+    image_arm64 = (
+        verify_receipt(image_arm64_directory, "image_arm64", identity)
+        if image_arm64_directory.exists()
+        else None
+    )
     client = verify_receipt(inputs / "release-mac", "client", identity)
     setup = verify_receipt(inputs / "release-setup", "setup", identity)
     windows_directory = inputs / "release-windows"
@@ -439,6 +478,9 @@ def assemble(root, inputs, output, identity):
     ):
         shutil.copyfile(inputs / directory / filenames[kind], output / filenames[kind])
     source_archive(root, output / filenames["source"], identity)
+    image_arm64_file = image_arm64_name(identity)
+    if image_arm64 is not None:
+        shutil.copyfile(image_arm64_directory / image_arm64_file, output / image_arm64_file)
     windows_file = windows_client_name(identity)
     if windows is not None:
         shutil.copyfile(windows_directory / windows_file, output / windows_file)
@@ -448,6 +490,7 @@ def assemble(root, inputs, output, identity):
             "schema_version": 1,
             **identity,
             "image": image,
+            **({"image_arm64": image_arm64} if image_arm64 is not None else {}),
             "client": client,
             "setup": setup,
             **({"windows_client": windows} if windows is not None else {}),
@@ -484,16 +527,22 @@ def assemble(root, inputs, output, identity):
         "和 docs/backup-and-recovery.md。许可证与依赖来源见 provenance 包；其中上游 SBOM "
         "只代表复用来源，不能当作完整产品 SBOM。\n\n" + (root / "CHANGELOG.md").read_text()
     )
+    if image_arm64 is not None:
+        ghcr_ref = ghcr_image_ref(identity["tag"])
+        notes += (
+            f"\nNAS Linux arm64 镜像见 `{image_arm64_file}`，校验值记录在 release.json；"
+            f"多架构（linux/amd64、linux/arm64）镜像也可从 `{ghcr_ref}` 拉取。\n"
+        )
     if windows is not None:
         notes += f"\nWindows x64 自动记忆客户端见 `{windows_file}`，校验值记录在 release.json。\n"
     (output / "RELEASE_NOTES.md").write_text(notes)
     # v0.1.18's updater requires exactly the six original checksum entries.
-    # Setup and Windows digests are bound by release.json in that same list.
+    # Setup, arm64 image and Windows digests are bound by release.json in that same list.
     setup_file = filenames["setup"]
     records = [
         file_record(path)
         for path in sorted(output.iterdir())
-        if path.name not in {setup_file, windows_file}
+        if path.name not in {setup_file, image_arm64_file, windows_file}
     ]
     (output / (setup_file + ".sha256")).write_text(
         f"{setup['artifact']['sha256']}  {setup_file}\n", encoding="ascii"
@@ -511,10 +560,15 @@ def verify_bundle(directory, identity):
     legacy_checked = {*filenames.values(), "release.json", "RELEASE_NOTES.md"} - {setup_file}
     expected = legacy_checked | {setup_file, setup_checksum}
     actual = {path.name for path in directory.iterdir()}
+    image_arm64_file = image_arm64_name(identity)
+    image_arm64 = image_arm64_file in actual
     windows_file = windows_client_name(identity)
     windows = windows_file in actual
+    optional_files = ({image_arm64_file} if image_arm64 else set()) | (
+        {windows_file} if windows else set()
+    )
     require(
-        actual == expected | {"SHA256SUMS"} | ({windows_file} if windows else set()),
+        actual == expected | {"SHA256SUMS"} | optional_files,
         "release_assets_mismatch",
     )
     records = {path.name: file_record(path) for path in directory.iterdir()}
@@ -538,10 +592,13 @@ def verify_bundle(directory, identity):
     require(
         metadata.get("schema_version") == 1
         and all(metadata.get(k) == v for k, v in identity.items())
+        and ("image_arm64" in metadata) == image_arm64
         and ("windows_client" in metadata) == windows,
         "release_bundle_identity_mismatch",
     )
     receipts = {kind: filenames[kind] for kind in ("image", "client", "setup")}
+    if image_arm64:
+        receipts["image_arm64"] = image_arm64_file
     if windows:
         receipts["windows_client"] = windows_file
     for kind, filename in receipts.items():
@@ -551,6 +608,12 @@ def verify_bundle(directory, identity):
             and all(receipt.get(k) == v for k, v in identity.items())
             and receipt.get("artifact") == records[filename],
             "release_receipt_checksum_mismatch",
+        )
+    require(metadata["image"].get("platform") == "linux/amd64", "release_image_platform_mismatch")
+    if image_arm64:
+        require(
+            metadata["image_arm64"].get("platform") == "linux/arm64",
+            "release_image_platform_mismatch",
         )
     return records
 
@@ -756,6 +819,7 @@ def main():
     parser.add_argument("--github-output", type=Path)
     parser.add_argument("--directory", type=Path)
     parser.add_argument("--inspect", type=Path)
+    parser.add_argument("--platform", default="linux/amd64", choices=sorted(IMAGE_PLATFORMS))
     parser.add_argument("--unpack-to", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--repository")
@@ -768,7 +832,9 @@ def main():
                 with args.github_output.open("a") as stream:
                     stream.write("".join(f"{key}={value}\n" for key, value in identity.items()))
         elif args.command == "image":
-            result = image_receipt(args.directory, identity, read_json(args.inspect))
+            result = image_receipt(
+                args.directory, identity, read_json(args.inspect), platform=args.platform
+            )
         elif args.command in {"client", "windows-client"}:
             result = client_receipt(
                 args.directory, args.unpack_to, identity, windows=args.command == "windows-client"

@@ -93,6 +93,44 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  linux-arm64:
+    needs: [preflight, quality]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+      SOURCE_COMMIT: ${{ needs.preflight.outputs.commit }}
+      CMH_IMAGE: cloud-memory-hub:${{ needs.preflight.outputs.tag }}
+      DOCKER_DEFAULT_PLATFORM: linux/arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.preflight.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Build the versioned arm64 image
+        run: |
+          python -m scripts.release_artifacts validate --tag "$RELEASE_TAG" --commit "$SOURCE_COMMIT"
+          docker build --platform linux/arm64 --build-arg "CMH_REVISION=$SOURCE_COMMIT" --tag "$CMH_IMAGE" .
+      - name: Run existing installed-image smoke and restart checks
+        run: python -m scripts.smoke_container
+      - name: Save exact tested image and bind its receipt
+        run: |
+          mkdir "$RUNNER_TEMP/linux-arm64-artifact"
+          docker image inspect "$CMH_IMAGE" > "$RUNNER_TEMP/image-inspect.json"
+          docker image save "$CMH_IMAGE" | gzip -n > "$RUNNER_TEMP/linux-arm64-artifact/cloud-memory-hub-$RELEASE_TAG-linux-arm64.tar.gz"
+          python -m scripts.release_artifacts image --platform linux/arm64 --tag "$RELEASE_TAG" --commit "$SOURCE_COMMIT" --directory "$RUNNER_TEMP/linux-arm64-artifact" --inspect "$RUNNER_TEMP/image-inspect.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-linux-arm64
+          path: ${{ runner.temp }}/linux-arm64-artifact/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
   mac:
     needs: [preflight, quality]
     runs-on: macos-15
@@ -260,7 +298,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
   assemble:
-    needs: [preflight, linux, mac, windows-smoke]
+    needs: [preflight, linux, linux-arm64, mac, windows-smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -299,6 +337,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+      packages: write
     concurrency:
       group: publish-${{ needs.preflight.outputs.tag }}
       cancel-in-progress: false
@@ -325,3 +364,76 @@ jobs:
           python -m scripts.release_artifacts publish
           --tag "$RELEASE_TAG" --commit "$SOURCE_COMMIT"
           --directory "$RUNNER_TEMP/release" --repository "$GITHUB_REPOSITORY"
+      - name: Push verified multi-arch images to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          OWNER=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          GHCR_IMAGE="ghcr.io/${OWNER}/cloud-memory-hub"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          for spec in "amd64|image|cloud-memory-hub-$RELEASE_TAG-linux-amd64.tar.gz" \
+                      "arm64|image_arm64|cloud-memory-hub-$RELEASE_TAG-linux-arm64.tar.gz"; do
+            IFS='|' read -r arch key tarball <<< "$spec"
+            gzip -dc "$RUNNER_TEMP/release/$tarball" | docker load
+            python - "$RUNNER_TEMP/release/release.json" "$arch" "$key" "$SOURCE_COMMIT" "$RELEASE_TAG" <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          metadata_path, arch, key, commit, tag = sys.argv[1:]
+          with open(metadata_path, encoding="utf-8") as stream:
+              receipt = json.load(stream)[key]
+          expected_ids = {receipt["image_id"], receipt["config_digest"]}
+          inspected = json.loads(
+              subprocess.check_output(["docker", "image", "inspect", f"cloud-memory-hub:{tag}"], text=True)
+          )
+          assert len(inspected) == 1
+          image = inspected[0]
+          assert image["Os"] == "linux" and image["Architecture"] == arch
+          assert image["Id"] in expected_ids
+          assert image["Config"]["Labels"]["org.opencontainers.image.revision"] == commit
+          PY
+            ref="${GHCR_IMAGE}:${RELEASE_TAG}-${arch}"
+            docker tag "cloud-memory-hub:$RELEASE_TAG" "$ref"
+            docker rmi "cloud-memory-hub:$RELEASE_TAG"
+            docker push "$ref"
+            digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$ref")
+            [[ "$digest" == "${GHCR_IMAGE}@sha256:"* ]]
+            docker buildx imagetools inspect "$ref" --raw >/dev/null
+          done
+          TAGS=(-t "${GHCR_IMAGE}:${RELEASE_TAG}")
+          if [[ "$RELEASE_TAG" != *rc* ]]; then
+            TAGS+=(-t "${GHCR_IMAGE}:latest")
+          fi
+          docker buildx imagetools create "${TAGS[@]}" \
+            "${GHCR_IMAGE}:${RELEASE_TAG}-amd64" \
+            "${GHCR_IMAGE}:${RELEASE_TAG}-arm64"
+          python - "$GHCR_IMAGE" "$RELEASE_TAG" <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          image, tag = sys.argv[1:]
+
+          def inspect_index(ref):
+              raw = subprocess.check_output(
+                  ["docker", "buildx", "imagetools", "inspect", ref, "--raw"], text=True
+              )
+              doc = json.loads(raw)
+              assert doc.get("mediaType") in {
+                  "application/vnd.oci.image.index.v1+json",
+                  "application/vnd.docker.distribution.manifest.list.v2+json",
+              }, f"Unexpected mediaType: {doc.get('mediaType')}"
+              platforms = {
+                  (m.get("platform", {}).get("os"), m.get("platform", {}).get("architecture"))
+                  for m in doc.get("manifests", [])
+              }
+              assert ("linux", "amd64") in platforms and ("linux", "arm64") in platforms, platforms
+              return doc
+
+          tag_doc = inspect_index(f"{image}:{tag}")
+          if "rc" not in tag:
+              latest_doc = inspect_index(f"{image}:latest")
+              assert latest_doc == tag_doc
+          PY

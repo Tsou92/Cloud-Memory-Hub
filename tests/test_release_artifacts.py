@@ -117,21 +117,27 @@ class ReleaseFixture(unittest.TestCase):
             archive.add(package, arcname=archive_path.name.removesuffix(".tar.gz"))
         return archive_path
 
-    def image(self, directory, *, revision=None):
+    def image(self, directory, *, revision=None, platform="linux/amd64"):
         directory.mkdir(parents=True)
+        os_name, arch = release.IMAGE_PLATFORMS[platform]
+        filename = (
+            release.image_arm64_name(self.identity)
+            if platform == "linux/arm64"
+            else release.names(self.identity)["image"]
+        )
         labels = {"org.opencontainers.image.revision": revision or self.commit}
         config = json.dumps(
             {
-                "os": "linux",
-                "architecture": "amd64",
+                "os": os_name,
+                "architecture": arch,
                 "config": {"Labels": labels},
             }
         ).encode()
         checksum = hashlib.sha256(config).hexdigest()
         inspection = [
             {
-                "Os": "linux",
-                "Architecture": "amd64",
+                "Os": os_name,
+                "Architecture": arch,
                 "Id": "sha256:" + checksum,
                 "Config": {"Labels": labels},
             }
@@ -144,7 +150,7 @@ class ReleaseFixture(unittest.TestCase):
             }
         ]
         self.tar(
-            directory / release.names(self.identity)["image"],
+            directory / filename,
             [
                 ("manifest.json", json.dumps(manifests).encode()),
                 (checksum + ".json", config),
@@ -152,8 +158,22 @@ class ReleaseFixture(unittest.TestCase):
         )
         return inspection
 
-    def oci_image(self, directory, *, index=True, change_manifest=None, change_index=None):
+    def oci_image(
+        self,
+        directory,
+        *,
+        index=True,
+        change_manifest=None,
+        change_index=None,
+        platform="linux/amd64",
+    ):
         directory.mkdir(parents=True)
+        os_name, arch = release.IMAGE_PLATFORMS[platform]
+        filename = (
+            release.image_arm64_name(self.identity)
+            if platform == "linux/arm64"
+            else release.names(self.identity)["image"]
+        )
         entries = {}
 
         def blob(value, media_type):
@@ -164,7 +184,7 @@ class ReleaseFixture(unittest.TestCase):
 
         labels = {"org.opencontainers.image.revision": self.commit}
         config = blob(
-            {"os": "linux", "architecture": "amd64", "config": {"Labels": labels}},
+            {"os": os_name, "architecture": arch, "config": {"Labels": labels}},
             "application/vnd.oci.image.config.v1+json",
         )
         manifest = {
@@ -185,7 +205,7 @@ class ReleaseFixture(unittest.TestCase):
                 "schemaVersion": 2,
                 "mediaType": "application/vnd.oci.image.index.v1+json",
                 "manifests": [
-                    {**descriptor, "platform": {"os": "linux", "architecture": "amd64"}},
+                    {**descriptor, "platform": {"os": os_name, "architecture": arch}},
                     {
                         **attestation,
                         "platform": {"os": "unknown", "architecture": "unknown"},
@@ -205,13 +225,13 @@ class ReleaseFixture(unittest.TestCase):
                 }
             ]
         ).encode()
-        self.tar(directory / release.names(self.identity)["image"], list(entries.items()))
+        self.tar(directory / filename, list(entries.items()))
         inspection = [
             {
                 "Id": descriptor["digest"],
                 "Descriptor": descriptor,
-                "Os": "linux",
-                "Architecture": "amd64",
+                "Os": os_name,
+                "Architecture": arch,
                 "Config": {"Labels": labels},
             }
         ]
@@ -233,11 +253,17 @@ class ReleaseFixture(unittest.TestCase):
             archive.writestr(launcher, package.LAUNCHER)
         return path
 
-    def bundle(self, *, windows=False):
+    def bundle(self, *, windows=False, arm64=False):
         inputs = self.root / "inputs"
         image = inputs / "release-linux"
         inspection = self.image(image)
         release.image_receipt(image, self.identity, inspection)
+        if arm64:
+            image_arm64 = inputs / "release-linux-arm64"
+            inspection_arm64 = self.image(image_arm64, platform="linux/arm64")
+            release.image_receipt(
+                image_arm64, self.identity, inspection_arm64, platform="linux/arm64"
+            )
         client = inputs / "release-mac"
         self.client(client)
         release.client_receipt(client, self.root / "verified-client", self.identity)
@@ -462,6 +488,44 @@ class ArtifactTests(ReleaseFixture):
         inspection[0]["Architecture"] = "arm64"
         with self.assertRaisesRegex(release.ReleaseError, "platform_mismatch"):
             release.image_receipt(directory, self.identity, inspection)
+        with self.assertRaisesRegex(release.ReleaseError, "platform_mismatch"):
+            release.image_receipt(directory, self.identity, inspection, platform="linux/386")
+
+    def test_arm64_image_receipt_and_platform_mismatch_rejection(self):
+        directory = self.root / "image-arm64"
+        inspection = self.image(directory, platform="linux/arm64")
+        receipt = release.image_receipt(
+            directory, self.identity, inspection, platform="linux/arm64"
+        )
+        self.assertEqual(receipt["platform"], "linux/arm64")
+        self.assertEqual(receipt["artifact"]["filename"], release.image_arm64_name(self.identity))
+        self.assertTrue((directory / "image_arm64-receipt.json").is_file())
+        for index in (True, False):
+            with self.subTest(index=index):
+                oci_dir = self.root / f"oci-arm64-{index}"
+                oci_inspection, _, config_digest = self.oci_image(
+                    oci_dir, index=index, platform="linux/arm64"
+                )
+                oci_receipt = release.image_receipt(
+                    oci_dir, self.identity, oci_inspection, platform="linux/arm64"
+                )
+                self.assertEqual(oci_receipt["platform"], "linux/arm64")
+                self.assertEqual(oci_receipt["config_digest"], config_digest)
+        wrong_dir = self.root / "arm64-with-amd64-inspect"
+        wrong_inspect = self.image(wrong_dir, platform="linux/arm64")
+        wrong_inspect[0]["Architecture"] = "amd64"
+        with self.assertRaisesRegex(release.ReleaseError, "platform_mismatch"):
+            release.image_receipt(wrong_dir, self.identity, wrong_inspect, platform="linux/arm64")
+        swapped_dir = self.root / "arm64-oci-wrong-index"
+        swapped_inspect, _, _ = self.oci_image(
+            swapped_dir,
+            platform="linux/arm64",
+            change_index=lambda idx: idx["manifests"][0]["platform"].update(architecture="amd64"),
+        )
+        with self.assertRaisesRegex(release.ReleaseError, "platform_ambiguous"):
+            release.image_receipt(
+                swapped_dir, self.identity, swapped_inspect, platform="linux/arm64"
+            )
 
     def test_final_client_tar_verified_without_installing_or_launchd(self):
         directory = self.root / "client"
@@ -523,6 +587,23 @@ class ArtifactTests(ReleaseFixture):
         self.assertEqual(len(lines), 6)
         self.assertNotIn(filename, " ".join(lines))
         (output / filename).write_bytes(b"modified Windows bundle")
+        with self.assertRaisesRegex(release.ReleaseError, "release_receipt_checksum_mismatch"):
+            release.verify_bundle(output, self.identity)
+
+    def test_arm64_image_is_bound_by_release_json_without_changing_legacy_sums(self):
+        output = self.bundle(windows=True, arm64=True)
+        records = release.verify_bundle(output, self.identity)
+        filename = release.image_arm64_name(self.identity)
+        metadata = release.read_json(output / "release.json")
+        self.assertEqual(metadata["image_arm64"]["platform"], "linux/arm64")
+        self.assertEqual(metadata["image_arm64"]["artifact"], records[filename])
+        notes = (output / "RELEASE_NOTES.md").read_text(encoding="utf-8")
+        self.assertIn(filename, notes)
+        self.assertIn(f"ghcr.io/tsou92/cloud-memory-hub:{self.identity['tag']}", notes)
+        lines = (output / "SHA256SUMS").read_text().splitlines()
+        self.assertEqual(len(lines), 6)
+        self.assertNotIn(filename, " ".join(lines))
+        (output / filename).write_bytes(b"modified ARM64 image")
         with self.assertRaisesRegex(release.ReleaseError, "release_receipt_checksum_mismatch"):
             release.verify_bundle(output, self.identity)
 
@@ -608,6 +689,19 @@ class StableInstallationCompatibilityTests(ReleaseFixture):
         result = install_release_fetch.validate_release(self.identity["tag"], staged)
         self.assertEqual(result["setup"]["artifact"]["filename"], setup)
         self.assertEqual(result["tag"], self.identity["tag"])
+
+    def test_existing_install_and_update_fetcher_accepts_bundle_with_arm64_and_windows(self):
+        output = self.bundle(windows=True, arm64=True)
+        staged = self.root / "staged-multiarch"
+        staged.mkdir()
+        for filename in install_release_fetch.release_files(self.identity["tag"]):
+            shutil.copyfile(output / filename, staged / filename)
+        result = install_release_fetch.validate_release(self.identity["tag"], staged)
+        self.assertEqual(result["image_arm64"]["platform"], "linux/arm64")
+        self.assertEqual(
+            result["image_arm64"]["artifact"]["filename"],
+            release.image_arm64_name(self.identity),
+        )
 
 
 class PublicationTests(ReleaseFixture):
