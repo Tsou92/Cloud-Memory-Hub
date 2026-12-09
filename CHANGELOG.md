@@ -4,6 +4,11 @@
 
 2026-11-10 历史维护说明：隐私清理重新生成了 0.1.0～0.1.2 的提交与标签，旧 0.1.2 发行附件已撤回。以下旧版条目保留当时的开发与验收过程；旧提交编号和构建证明不能用于认证重写后的历史对象。
 
+## 0.1.30
+
+- 修复并发召回与写入场景下 `remote-access.sqlite3` 因未耗尽游标触发 `sqlite3_close_v2` 延迟释放而长期残留 `SHARED` 锁、导致整个 Hub（含 `/healthz` 与后台提炼回写）进入 `503 memory_authority_unavailable` 死锁的严重故障：新增连接级 `TrackedSQLiteConnection`，在提交、回滚与关闭前统一显式关闭全部活跃游标，覆盖全部回滚日志 SQLite 存储（`remote_access`、`governance_journal`、`governance_execution`、`governance_execution_store`、`local_outbox`、`secret_store`、`chroma_governance`）。
+- 同步在 `source_history.py`（`_session_briefs`、`_latest_handoff`、`_markdown_row`）、`console_dashboard.py`（`accepted_uploads`、`dashboard`）与 `remote_ingest.py`（`accept`）等提前退出游标路径补齐显式关闭与物化保护，并新增确定性并发与异常栈帧回归测试 `test_sqlite_cursor_lock_cleanup.py`。
+
 ## 0.1.29
 
 - 精简管理后台「总览」页并补齐真实长期记忆与提炼进度指标：移除易误解的「记录组成」与「任务交接」指标卡（无显式交接单时自动隐藏空状态卡片，保留显式交接与接口兼容），在 `/hub/v1/console/dashboard` 新增按作用域隔离且过滤已遗忘记录的 `memories`（避免大库 N+1 回查）与 `distillation` 队列状态统计，总览 KPI 条新增「长期记忆」卡片及提炼状态提示。
