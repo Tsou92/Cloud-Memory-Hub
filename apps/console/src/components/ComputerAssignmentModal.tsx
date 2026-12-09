@@ -5,7 +5,7 @@ import {
   type PairDevice,
   pairingMessage,
 } from "../api/hub-pairing";
-import { Button, Modal } from "./ui";
+import { Button, Modal, Select } from "./ui";
 
 export function ComputerAssignmentModal({
   device,
@@ -66,21 +66,21 @@ export function ComputerAssignmentModal({
       >
         <div className="cmh-field">
           <label htmlFor="cmh-computer-choice">所属电脑</label>
-          <select
+          <Select
             id="cmh-computer-choice"
-            className="cmh-select"
+            listboxLabel="所属电脑"
             value={choice}
             disabled={busy}
-            onChange={(event) => setChoice(event.target.value)}
-          >
-            <option value="">待归类</option>
-            {computers.map((computer) => (
-              <option key={computer.computer_id} value={computer.computer_id}>
-                {computer.display_name}
-              </option>
-            ))}
-            <option value="new">新建电脑</option>
-          </select>
+            options={[
+              { value: "", label: "待归类" },
+              ...computers.map((computer) => ({
+                value: computer.computer_id,
+                label: computer.display_name,
+              })),
+              { value: "new", label: "新建电脑" },
+            ]}
+            onChange={setChoice}
+          />
         </div>
         {creating ? (
           <div className="cmh-field">

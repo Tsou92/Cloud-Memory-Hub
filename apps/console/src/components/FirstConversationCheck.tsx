@@ -3,7 +3,7 @@ import { agentCheckAccess, agentCheckKey, type AgentCheckResult, type AgentCheck
 import { hubErrorMessage, readHub } from "../api/hub-api";
 import type { PairDevice, PairSource } from "../api/hub-pairing";
 import { isHandoffTestReceipt } from "../api/history-display";
-import { Badge, Button, CopyBlock } from "./ui";
+import { Badge, Button, CopyBlock, Select } from "./ui";
 
 type UploadState = "waiting" | "checking" | "missing" | "error" | "received";
 
@@ -152,21 +152,19 @@ export function FirstConversationCheck({
           {selected ? (
             <div className="cmh-field">
               <label htmlFor="cmh-handoff-test-source">发送来源</label>
-              <select
+              <Select
                 id="cmh-handoff-test-source"
-                className="cmh-input"
+                listboxLabel="发送来源"
                 value={selected.source_id}
-                onChange={(event) => {
-                  setSourceId(event.target.value);
+                options={candidates.map((source) => ({
+                  value: source.source_id,
+                  label: sourceLabel(source),
+                }))}
+                onChange={(next) => {
+                  setSourceId(next);
                   resetCheck();
                 }}
-              >
-                {candidates.map((source) => (
-                  <option key={source.source_id} value={source.source_id}>
-                    {sourceLabel(source)}
-                  </option>
-                ))}
-              </select>
+              />
             </div>
           ) : (
             <>
@@ -245,19 +243,19 @@ export function FirstConversationCheck({
             <>
               <div className="cmh-field">
                 <label htmlFor="cmh-handoff-test-receiver">接收来源</label>
-                <select
+                <Select
                   id="cmh-handoff-test-receiver"
-                  className="cmh-input"
+                  listboxLabel="接收来源"
                   value={receiver.source_id}
-                  onChange={(event) => {
-                    setReceiverId(event.target.value);
+                  options={receivers.map((source) => ({
+                    value: source.source_id,
+                    label: sourceLabel(source),
+                  }))}
+                  onChange={(next) => {
+                    setReceiverId(next);
                     setConfirmedReceiver(null);
                   }}
-                >
-                  {receivers.map((source) => (
-                    <option key={source.source_id} value={source.source_id}>{sourceLabel(source)}</option>
-                  ))}
-                </select>
+                />
               </div>
               {confirmed ? <p>接续已由你确认（本次检查）。</p> : (
                 <>

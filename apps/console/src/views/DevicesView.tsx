@@ -82,6 +82,7 @@ import {
   EmptyState,
   formatFullTimestamp,
   Modal,
+  Select,
 } from "../components/ui";
 
 function formatUploadStatus(seconds: number | null | undefined): string {
@@ -1254,20 +1255,19 @@ function AdvancedManualPairing({
           <h4>轮换已有设备凭证</h4>
           <div className="cmh-field">
             <label htmlFor="cmh-rotate-select">选择活跃设备</label>
-            <select
+            <Select
               id="cmh-rotate-select"
-              className="cmh-select"
+              listboxLabel="选择活跃设备"
+              placeholder="选择设备…"
+              emptyMessage="暂无活跃设备"
               value={chosenDevice}
               disabled={busy}
-              onChange={(e) => setChosenDevice(e.target.value)}
-            >
-              <option value="">选择设备…</option>
-              {activeDevs.map((d) => (
-                <option key={d.device_id} value={d.device_id}>
-                  {d.display_name}
-                </option>
-              ))}
-            </select>
+              options={activeDevs.map((d) => ({
+                value: d.device_id,
+                label: d.display_name,
+              }))}
+              onChange={setChosenDevice}
+            />
           </div>
           <label className="cmh-checkbox">
             <input

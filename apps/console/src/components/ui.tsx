@@ -1,11 +1,17 @@
-import { Check, Copy, Loader2, X } from "lucide-react";
+import { Check, ChevronDown, Copy, Loader2, X } from "lucide-react";
 import {
   type ButtonHTMLAttributes,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  useCallback,
   useEffect,
+  useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 
 export type Tone =
   | "indigo"
@@ -139,6 +145,353 @@ export function Switch({
     >
       <span className="cmh-switch__thumb" />
     </button>
+  );
+}
+
+export interface SelectOption {
+  value: string;
+  label: string;
+  disabled?: boolean;
+}
+
+export function Select({
+  id,
+  value,
+  options,
+  onChange,
+  disabled = false,
+  placeholder = "请选择…",
+  emptyMessage = "暂无可选项",
+  ariaLabel,
+  listboxLabel,
+  className = "",
+}: {
+  id?: string;
+  value: string;
+  options: SelectOption[];
+  onChange(value: string): void;
+  disabled?: boolean;
+  placeholder?: string;
+  emptyMessage?: string;
+  ariaLabel?: string;
+  listboxLabel?: string;
+  className?: string;
+}) {
+  const generatedId = useId();
+  const listboxId = `${generatedId}-listbox`;
+  const optionId = (index: number) => `${generatedId}-opt-${index}`;
+  const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const [popoverStyle, setPopoverStyle] = useState<CSSProperties | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  const selectedIndex = options.findIndex((item) => item.value === value);
+  const selectedOption = selectedIndex >= 0 ? options[selectedIndex] : null;
+
+  useEffect(() => {
+    if (disabled && open) setOpen(false);
+  }, [disabled, open]);
+
+  useEffect(() => {
+    if (open && activeIndex >= options.length) {
+      setActiveIndex(options.length > 0 ? options.length - 1 : -1);
+    }
+  }, [open, activeIndex, options.length]);
+
+  const findEnabledIndex = useCallback(
+    (start: number, step: 1 | -1): number => {
+      if (options.length === 0) return -1;
+      let idx = start;
+      for (let i = 0; i < options.length; i += 1) {
+        if (idx < 0) idx = options.length - 1;
+        else if (idx >= options.length) idx = 0;
+        if (!options[idx]?.disabled) return idx;
+        idx += step;
+      }
+      return -1;
+    },
+    [options],
+  );
+
+  const openMenu = useCallback(
+    (preferLast = false) => {
+      if (disabled) return;
+      let initial = -1;
+      if (selectedIndex >= 0 && !options[selectedIndex]?.disabled) {
+        initial = selectedIndex;
+      } else if (options.length > 0) {
+        initial = preferLast
+          ? findEnabledIndex(options.length - 1, -1)
+          : findEnabledIndex(0, 1);
+      }
+      setActiveIndex(initial);
+      setOpen(true);
+    },
+    [disabled, findEnabledIndex, options, selectedIndex],
+  );
+
+  const updatePosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      setPopoverStyle({});
+      return;
+    }
+    const viewportHeight = window.innerHeight;
+    const viewportWidth = window.innerWidth;
+    const margin = 8;
+    const gap = 6;
+    const estimatedHeight = Math.min(268, Math.max(options.length, 1) * 38 + 16);
+    const spaceBelow = viewportHeight - rect.bottom - margin;
+    const spaceAbove = rect.top - margin;
+    const openUpward = spaceBelow < estimatedHeight && spaceAbove > spaceBelow;
+    const width = Math.min(rect.width, viewportWidth - margin * 2);
+    const left = Math.max(
+      margin,
+      Math.min(rect.left, viewportWidth - width - margin),
+    );
+    if (openUpward) {
+      const maxHeight = Math.min(260, Math.max(120, spaceAbove - gap));
+      setPopoverStyle({
+        position: "fixed",
+        left,
+        width,
+        bottom: viewportHeight - rect.top + gap,
+        maxHeight,
+      });
+    } else {
+      const maxHeight = Math.min(260, Math.max(120, spaceBelow - gap));
+      setPopoverStyle({
+        position: "fixed",
+        left,
+        width,
+        top: rect.bottom + gap,
+        maxHeight,
+      });
+    }
+  }, [options.length]);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPopoverStyle(null);
+      return;
+    }
+    updatePosition();
+    const handleScroll = (event: Event) => {
+      if (popoverRef.current?.contains(event.target as Node)) return;
+      const trigger = triggerRef.current;
+      if (trigger) {
+        const rect = trigger.getBoundingClientRect();
+        if (
+          (rect.width > 0 || rect.height > 0) &&
+          (rect.bottom <= 0 || rect.top >= window.innerHeight)
+        ) {
+          setOpen(false);
+          return;
+        }
+      }
+      updatePosition();
+    };
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", handleScroll, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", handleScroll, true);
+    };
+  }, [open, updatePosition]);
+
+  useEffect(() => {
+    if (!open || activeIndex < 0) return;
+    const list = listRef.current;
+    if (!list) return;
+    const el = list.querySelector<HTMLElement>(
+      `[data-option-index="${activeIndex}"]`,
+    );
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "nearest" });
+    }
+  }, [open, activeIndex]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onMouseDown = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (
+        triggerRef.current?.contains(target) ||
+        popoverRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open]);
+
+  const commitSelection = useCallback(
+    (option: SelectOption) => {
+      if (option.disabled) return;
+      setOpen(false);
+      if (option.value !== value) {
+        onChange(option.value);
+      }
+      triggerRef.current?.focus();
+    },
+    [onChange, value],
+  );
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (disabled) return;
+    if (!open) {
+      if (
+        event.key === "ArrowDown" ||
+        event.key === "Enter" ||
+        event.key === " "
+      ) {
+        event.preventDefault();
+        openMenu(false);
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        openMenu(true);
+      }
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setActiveIndex((current) =>
+        findEnabledIndex(current < 0 ? 0 : current + 1, 1),
+      );
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setActiveIndex((current) =>
+        findEnabledIndex(
+          current < 0 ? options.length - 1 : current - 1,
+          -1,
+        ),
+      );
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      setActiveIndex(findEnabledIndex(0, 1));
+    } else if (event.key === "End") {
+      event.preventDefault();
+      setActiveIndex(findEnabledIndex(options.length - 1, -1));
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      const opt = options[activeIndex];
+      if (opt && !opt.disabled) commitSelection(opt);
+    } else if (event.key === "Tab") {
+      setOpen(false);
+    }
+  };
+
+  const popover =
+    open && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            ref={popoverRef}
+            className="cmh-select__popover"
+            style={popoverStyle ?? undefined}
+            onKeyDown={handleKeyDown}
+          >
+            <div
+              ref={listRef}
+              id={listboxId}
+              role="listbox"
+              aria-label={listboxLabel ?? ariaLabel}
+              className="cmh-select__list"
+            >
+              {options.length > 0 ? (
+                options.map((option, index) => {
+                  const selected = option.value === value;
+                  const active = index === activeIndex;
+                  return (
+                    <button
+                      key={`${option.value}-${index}`}
+                      id={optionId(index)}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      disabled={option.disabled}
+                      data-option-index={index}
+                      className={`cmh-select__option${selected ? " is-selected" : ""}${active ? " is-active" : ""}`}
+                      onMouseEnter={() => {
+                        if (!option.disabled) setActiveIndex(index);
+                      }}
+                      onClick={() => commitSelection(option)}
+                    >
+                      <span title={option.label}>{option.label}</span>
+                      {selected ? (
+                        <Check
+                          size={14}
+                          className="cmh-select__check"
+                          aria-hidden="true"
+                        />
+                      ) : null}
+                    </button>
+                  );
+                })
+              ) : (
+                <p className="cmh-select__empty">{emptyMessage}</p>
+              )}
+            </div>
+          </div>,
+          document.body,
+        )
+      : null;
+
+  return (
+    <div className={`cmh-select-field${className ? ` ${className}` : ""}`}>
+      <button
+        ref={triggerRef}
+        id={id}
+        type="button"
+        role="combobox"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={open ? listboxId : undefined}
+        aria-activedescendant={
+          open && activeIndex >= 0 ? optionId(activeIndex) : undefined
+        }
+        aria-label={ariaLabel}
+        disabled={disabled}
+        data-value={value}
+        className={`cmh-select__trigger${open ? " is-open" : ""}`}
+        onClick={() => {
+          if (open) setOpen(false);
+          else openMenu(false);
+        }}
+        onKeyDown={handleKeyDown}
+      >
+        <span
+          className={`cmh-select__value${selectedOption ? "" : " is-placeholder"}`}
+          title={selectedOption ? selectedOption.label : placeholder}
+        >
+          {selectedOption ? selectedOption.label : placeholder}
+        </span>
+        <ChevronDown
+          size={15}
+          className="cmh-select__chevron"
+          aria-hidden="true"
+        />
+      </button>
+      {popover}
+    </div>
   );
 }
 

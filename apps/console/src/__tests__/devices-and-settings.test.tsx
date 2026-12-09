@@ -324,7 +324,7 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
     const receiverCard = () => card("合成接收设备");
     expect(senderCard().getByText("自动化待验证")).toBeTruthy();
     await user.click(senderCard().getByRole("button", { name: "验证自动化" }));
-    expect((screen.getByLabelText("发送来源") as HTMLSelectElement).value).toBe(SRC_ID);
+    expect(screen.getByLabelText("发送来源").getAttribute("data-value")).toBe(SRC_ID);
     const confirmButton = () => screen.queryByRole("button", { name: "确认已接续" });
     const currentCode = () =>
       screen.getByText(/这个项目的接续测试码是/).textContent?.match(/CMHTEST[a-f0-9]{20}/)?.[0];
@@ -343,9 +343,12 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
     matchingUpload = true;
     await user.click(screen.getByRole("button", { name: "检查本次上传" }));
     expect(await screen.findByText("已匹配发送来源和本次测试码。")).toBeTruthy();
-    const receiver = screen.getByLabelText("接收来源") as HTMLSelectElement;
-    expect(receiver.value).toBe(OTHER_SRC_ID);
-    expect(within(receiver).getAllByRole("option")).toHaveLength(1);
+    const receiver = screen.getByLabelText("接收来源");
+    expect(receiver.getAttribute("data-value")).toBe(OTHER_SRC_ID);
+    await user.click(receiver);
+    const receiverListbox = screen.getByRole("listbox", { name: "接收来源" });
+    expect(within(receiverListbox).getAllByRole("option")).toHaveLength(1);
+    await user.keyboard("{Escape}");
     expect(screen.getByText("请说出同一项目最近归档的接续测试码。").textContent).not.toContain(firstCode);
     await user.click(screen.getByRole("button", { name: "确认已接续" }));
     expect(screen.getByText("接续已由你确认（本次检查）。")).toBeTruthy();
@@ -363,7 +366,7 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
     expect(await screen.findByText("自动采集已验证")).toBeTruthy();
     expect(receiverCard().getByText("会话接续已确认")).toBeTruthy();
     await user.click(receiverCard().getByRole("button", { name: "重新验证" }));
-    expect((screen.getByLabelText("发送来源") as HTMLSelectElement).value).toBe(SRC_ID);
+    expect(screen.getByLabelText("发送来源").getAttribute("data-value")).toBe(SRC_ID);
     await user.click(screen.getByRole("button", { name: "生成测试码" }));
     await user.click(screen.getByRole("button", { name: "检查本次上传" }));
     await user.click(await screen.findByRole("button", { name: "确认已接续" }));
