@@ -29,7 +29,8 @@ describe("设备与接入的电脑归类（FR-03、FR-12）", () => {
 
     const user = userEvent.setup();
     expect((screen.getByRole("button", { name: "保存" }) as HTMLButtonElement).disabled).toBe(true);
-    await user.selectOptions(screen.getByLabelText("所属电脑"), computer.computer_id);
+    await user.click(screen.getByLabelText("所属电脑"));
+    await user.click(screen.getByRole("option", { name: computer.display_name }));
     await user.click(screen.getByRole("button", { name: "保存" }));
 
     const [path, request] = fetch.mock.calls[0];

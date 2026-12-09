@@ -147,6 +147,13 @@ describe("Model settings (sedimentation, catalog, recoverable probe) & Admin cre
       await screen.findByRole("button", { name: /从服务端拉取候选模型/ }),
     );
     expect(await screen.findByText(/已获取 2 个候选模型/)).toBeTruthy();
+
+    // Pick a candidate model through the custom Select dropdown
+    await user.click(screen.getByRole("combobox", { name: "选择候选模型" }));
+    await user.click(screen.getByRole("option", { name: "DeepSeek R1 (deepseek-reasoner)" }));
+    expect((screen.getByLabelText("模型 ID (Model)") as HTMLInputElement).value).toBe(
+      "deepseek-reasoner",
+    );
   });
 
   it("validates confirmation and submits admin credential rotation", async () => {

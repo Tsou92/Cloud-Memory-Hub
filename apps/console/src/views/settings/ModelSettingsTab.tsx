@@ -27,7 +27,7 @@ import {
   setSedimentation,
   updateModelProfile,
 } from "../../api/model-profiles";
-import { Badge, Button, EmptyState, Modal, Switch } from "../../components/ui";
+import { Badge, Button, EmptyState, Modal, Select, Switch } from "../../components/ui";
 
 const PRESETS: {
   label: string;
@@ -665,17 +665,18 @@ function ModelProfileEditorModal({
 
           <div className="cmh-field">
             <label htmlFor="cmh-mp-provider">接口协议</label>
-            <select
+            <Select
               id="cmh-mp-provider"
-              className="cmh-select"
+              listboxLabel="接口协议"
               value={providerKind}
               disabled={saving || Boolean(existing)}
-              onChange={(e) => setProviderKind(e.target.value as ProviderKind)}
-            >
-              <option value="openai_compatible">OpenAI 兼容接口 (/v1/chat/completions)</option>
-              <option value="anthropic">Anthropic Messages (/v1/messages)</option>
-              <option value="ollama">Ollama 本地服务</option>
-            </select>
+              options={[
+                { value: "openai_compatible", label: "OpenAI 兼容接口 (/v1/chat/completions)" },
+                { value: "anthropic", label: "Anthropic Messages (/v1/messages)" },
+                { value: "ollama", label: "Ollama 本地服务" },
+              ]}
+              onChange={(next) => setProviderKind(next as ProviderKind)}
+            />
           </div>
         </div>
 
@@ -721,21 +722,21 @@ function ModelProfileEditorModal({
             </Button>
           </div>
           {catalogModels.length > 0 ? (
-            <select
-              aria-label="选择候选模型"
-              className="cmh-select cmh-mb-2"
+            <Select
+              ariaLabel="选择候选模型"
+              listboxLabel="候选模型列表"
+              className="cmh-mb-2"
+              placeholder="从已拉取的列表中选择…"
+              disabled={saving}
               value={catalogModels.some((m) => m.id === model) ? model : ""}
-              onChange={(e) => {
-                if (e.target.value) setModel(e.target.value);
+              options={catalogModels.map((m) => ({
+                value: m.id,
+                label: `${m.display_name} (${m.id})`,
+              }))}
+              onChange={(next) => {
+                if (next) setModel(next);
               }}
-            >
-              <option value="">从已拉取的列表中选择…</option>
-              {catalogModels.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.display_name} ({m.id})
-                </option>
-              ))}
-            </select>
+            />
           ) : null}
           <input
             id="cmh-mp-model"
