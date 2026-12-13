@@ -355,7 +355,13 @@ export function DevicesView({
         </p>
       ) : null}
 
-      <AutomaticMemoryPanel devices={automaticDevices ?? []} scope={hasValidProject ? scope : null} />
+      <AutomaticMemoryPanel
+        key={instance}
+        devices={automaticDevices ?? []}
+        inventory={devices}
+        project={hasValidProject ? project : null}
+        onChanged={refreshLists}
+      />
 
       {hasValidProject && (projectDevices.length > 0 || (!loading && !error)) ? (
         <FirstConversationCheck

@@ -10,6 +10,8 @@ Apple Silicon Mac 和 Windows x64 提供 Claude Code、Codex、OpenCode、Hermes
 
 默认写入个人记忆。要把已有共享项目关联到 Git 仓库，使用对应项目下的「让仓库自动归属当前项目」，登记 `cloud-memory-setup repository-key` 输出的指纹。同仓库的工作树遵循同一映射。已知仓库需要对应项目授权。
 
+如果先配对电脑、后登记仓库，请在「设备与接入」的「项目设备授权」中逐台点击「补授权」，核对设备和项目后确认。授权覆盖该项目的全部仓库及历史记录，并非只限新仓库。无需重新配对；联网后在仓库内发送新一轮提问即可复测，旧客户端可能需等待约 30 秒。未授权的设备不会改写到个人记忆，旧记录和待传内容也不会自动迁移。
+
 旧配对可以在后台开启设备级权限，升级客户端后使用原配置运行 `cloud-memory-setup automation --device --agent codex --config-file <原配置>`。停用时用 `cloud-memory-setup automation-disable --agent codex --config-file <原配置>`。切换宿主时使用对应的宿主参数。
 
 Apple Silicon Mac 上已安装 WorkBuddy 时，可以随自动检测接入，也可以单独选择 WorkBuddy。安装器通过 WorkBuddy 自带的插件管理器启用用户级钩子。安装完成后，在 WorkBuddy 重新加载插件或开启新会话。通用 MCP 可按需读写。

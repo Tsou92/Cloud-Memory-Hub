@@ -511,6 +511,75 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
     ).toBeTruthy();
   });
 
+  it("supplements only the selected paired computer after registration and explicit confirmation", async () => {
+    const user = userEvent.setup();
+    const first = {
+      device_id: DEV_ID, display_name: "办公室", revision: 2, status: "active",
+      created_at: "2026-12-08T08:30:00Z",
+      grants: [{ scope_id: INSTANCE, permissions: ["memory:read", "sync:read"] }],
+    };
+    const second = {
+      ...first, device_id: READ_DEV_ID, display_name: "家中",
+      grants: [{ scope_id: SCOPE, permissions: ["memory:read"] }],
+    };
+    const inactive = { ...first, device_id: HISTORY_ONLY_DEV_ID, display_name: "已撤销电脑", status: "revoked" };
+    const manual = { ...first, device_id: SRC_ID, display_name: "手动配对" };
+    const writes: Array<{ url: string; body: unknown }> = [];
+    const original = structuredClone(first.grants);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/hub/v1/devices") return jsonResponse({ devices: [first, second, inactive, manual] });
+      if (url === "/hub/v1/sources") return jsonResponse({ sources: [] });
+      if (url === "/hub/v1/automatic/status") {
+        return jsonResponse({ devices: [first, second, inactive].map((d) => ({ ...d, agents: [] })) });
+      }
+      if (url === "/hub/v1/automatic/projects") {
+        if (init?.method === "POST") return jsonResponse(JSON.parse(String(init.body)), 201);
+        return jsonResponse({ repositories: [] });
+      }
+      if (init?.method === "PUT") {
+        const body = JSON.parse(String(init.body));
+        writes.push({ url, body });
+        first.revision++;
+        if (writes.length === 1) return jsonResponse({ detail: "revision_conflict" }, 409);
+        first.grants = body.grants;
+        return jsonResponse(first);
+      }
+      return jsonResponse({}, 404);
+    });
+    render(<DevicesView instance={INSTANCE} project={{ scope_id: SCOPE, display_name: "项目甲" }} onOpenCreateProject={vi.fn()} />);
+    await user.click(screen.getByText("让仓库自动归属当前项目"));
+    expect(screen.queryByRole("region", { name: "项目设备授权" })).toBeNull();
+    await user.type(screen.getByLabelText("Git 仓库指纹"), "a".repeat(64));
+    await user.click(screen.getByRole("button", { name: "登记仓库" }));
+    const section = within(await screen.findByRole("region", { name: "项目设备授权" }));
+    expect(section.getByText("项目未授权")).toBeTruthy();
+    expect(section.getByText("项目权限不完整")).toBeTruthy();
+    expect(section.getAllByRole("button", { name: /补授权/ })).toHaveLength(2);
+    const open = () => user.click(section.getByRole("button", { name: "为办公室补授权" }));
+    await open();
+    const dialog = within(screen.getByRole("dialog", { name: "确认项目授权" }));
+    expect(dialog.getByText(/「办公室」.*「项目甲」.*历史原文/)).toBeTruthy();
+    await user.click(dialog.getByRole("button", { name: "取消" }));
+    expect(writes).toHaveLength(0);
+    await open();
+    await user.click(screen.getByRole("button", { name: "确认补授权" }));
+    expect((await section.findByRole("alert")).textContent).toContain("已被其他操作修改");
+    expect(writes).toHaveLength(1);
+    await open();
+    await user.click(screen.getByRole("button", { name: "确认补授权" }));
+    expect(await section.findByText("项目已授权")).toBeTruthy();
+    expect(section.getByText("项目权限不完整")).toBeTruthy();
+    expect(section.queryByRole("button", { name: "为办公室补授权" })).toBeNull();
+    expect(writes).toEqual([2, 3].map((expected_revision) => ({
+      url: `/hub/v1/devices/${DEV_ID}/grants`,
+      body: { expected_revision, grants: [
+        ...original,
+        { scope_id: SCOPE, permissions: ["events:write", "memory:read", "history:read"] },
+      ] },
+    })));
+  });
+
   it("renders WorkBuddy/Antigravity status and prefills one-click repository_key links", async () => {
     const repoKey = "a".repeat(64);
     const existingKey = "b".repeat(64);

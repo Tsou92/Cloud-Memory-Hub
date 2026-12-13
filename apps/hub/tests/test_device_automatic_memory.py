@@ -415,6 +415,56 @@ def test_offline_turn_is_held_if_the_repository_became_a_protected_project(live_
             )
             assert next_turn["error"] == "source_permission_required"
 
+            # Grant just this project with the original device credential still in use.
+            inventory = await client.get("/hub/v1/devices", headers=admin)
+            device = next(
+                d for d in inventory.json()["devices"] if d["device_id"] == bundle.device_id
+            )
+            assert not any(grant["scope_id"] == scope for grant in device["grants"])
+            grant = {
+                "scope_id": scope,
+                "permissions": ["events:write", "memory:read", "history:read"],
+            }
+            path = f"/hub/v1/devices/{bundle.device_id}/grants"
+            change = {
+                "expected_revision": device["revision"],
+                "grants": [*device["grants"], grant],
+            }
+            updated = await client.put(path, headers=admin, json=change)
+            updated.raise_for_status()
+            assert updated.json()["device_id"] == bundle.device_id
+            assert updated.json()["revision"] == device["revision"] + 1
+            assert all(g in updated.json()["grants"] for g in device["grants"])
+            stale = await client.put(path, headers=admin, json=change)
+            assert stale.status_code == 409 and stale.json()["detail"] == "revision_conflict"
+
+            # Immediately retry with the cached denial, original configuration and session.
+            fresh = "CMH_GRANTED_" + secrets.token_hex(9)
+            for role in ("user", "assistant"):
+                _, status = invoke(
+                    "codex",
+                    agent,
+                    base,
+                    cwd=repository if role == "user" else None,
+                    session="offline-repository",
+                    turn="three",
+                    role=role,
+                    text=fresh,
+                )
+                assert "error" not in status
+            assert status["capture"] == "accepted"
+            assert service.outbox.pending() == pending
+            recent = await client.post(
+                "/hub/v1/sessions/recent",
+                headers={
+                    "Authorization": "Bearer " + bundle.credential.get_secret_value(),
+                    REPOSITORY_HEADER: key,
+                },
+                json={"scope_id": scope, "query": ""},
+            )
+            recent.raise_for_status()
+            assert fresh in recent.text and marker not in recent.text
+
     asyncio.run(scenario())
 
 
