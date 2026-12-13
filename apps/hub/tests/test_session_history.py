@@ -288,3 +288,16 @@ def test_history_without_client_time_reports_hub_acceptance_time(archive):
         assert (await history.get(anchor)).memory_at == records[0].memory_at
 
     asyncio.run(scenario())
+
+
+def test_continuation_uses_latest_visible_peer_in_project(archive):
+    history, (scope, other), current, source = archive
+    append = source(scope)
+    append(("user", "继续"), conversation_id=str(uuid4()))
+    visible = append(("assistant", "合成项目的最近进展。"), conversation_id=str(uuid4()))
+    forgotten = append(("user", "继续"), conversation_id=str(uuid4()))
+    append(("user", "继续"))
+    source(other)(("assistant", "另一个项目的进展。"), conversation_id=str(uuid4()))
+    history.ingest.suppressed = lambda _scope: {forgotten: "raw"}
+    selected = asyncio.run(briefs(history, scope, query="继续", exclude=current))
+    assert [item["session_ref"] for item in selected] == [visible]

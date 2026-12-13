@@ -144,10 +144,11 @@ _CJK_STOP_BIGRAMS = frozenset(
         "能否",
     }
 )
+_CONTINUATION_PREFIX = re.compile(r"^(?:(?:请|帮我)?(?:继续|接着|接续)\s*|(?:continue|resume)\s+)")
 _CONTINUATION_PATTERNS = (
     re.compile(
         r"^(?:continue|resume|pick\s+up|next\s+step|what\s+changed|status|catch\s+up)"
-        r"(?:\s+(?:this|the|my|our|last|previous|peer|other|device|work|task|session|design|chat|progress|update)){0,4}[?.!！。？]*$"
+        r"(?:\s+(?:this|the|my|our|last|previous|peer|other|device|work|task|session|chat|progress|update)){0,4}[?.!！。？]*$"
     ),
     re.compile(
         r"^(?:请|帮我)?(?:继续|接着|接续|恢复|看看)(?:刚才|上次|之前|前面|另一台设备|另一个设备|这个|当前)?"
@@ -551,10 +552,13 @@ class SourceHistory:
             )
             summary = privacy.protect(summary).value
             prepared.append((summary, anchor, excerpts))
-        if not query:
+        if not query or _is_continuation_query(query):
+            # "Continue" is a request for recency, not a topic in an older transcript.
             prepared.sort(key=lambda item: item[1]["position"], reverse=True)
-            selected = prepared[:limit]
+            selected = prepared[:1] if query else prepared[:limit]
         else:
+            # Keep the subject of a specific request, e.g. "继续备份" or "continue design".
+            query = _CONTINUATION_PREFIX.sub("", query)
             identifiers, words, bigrams = _extract_terms(query)
             embedder = _default_embedder() if self._embedder == "default" else self._embedder
             semantics = _semantic_scores(embedder, query, [item[0] for item in prepared])
@@ -594,9 +598,6 @@ class SourceHistory:
                         continue
                     filtered.append(item)
                 selected = [(item[3], item[4], item[5]) for item in filtered[:limit]]
-            elif _is_continuation_query(query) and prepared:
-                prepared.sort(key=lambda item: item[1]["position"], reverse=True)
-                selected = prepared[:1]
             else:
                 selected = []
         evidence = {}
