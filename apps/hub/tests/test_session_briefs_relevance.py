@@ -186,3 +186,22 @@ def test_top1_margin_prunes_weak_tail_candidates(tmp_path):
         assert [item["session_ref"] for item in hits] == [strong_ref]
 
     asyncio.run(scenario())
+
+
+def test_bare_continuation_prefers_recency_over_literal_matches(tmp_path):
+    history, scope, add = _make_history(tmp_path, embedder=None)
+    old = add("继续刚才的工作", "调整首页按钮颜色。Continue this work: design.")
+    latest = add("修复备份失败问题", "定位为归档目录磁盘不足。")
+
+    async def scenario():
+        for prompt in ("继续", "  继续刚才的工作！ ", "Continue this work"):
+            hits = await _query(history, scope, prompt)
+            assert [item["session_ref"] for item in hits] == [latest]
+        # A subject still uses relevance, not the continuation verb itself.
+        for prompt in ("继续调整首页按钮颜色", "Continue design"):
+            hits = await _query(history, scope, prompt)
+            assert [item["session_ref"] for item in hits] == [old]
+        hits = await _query(history, scope, "继续备份")
+        assert [item["session_ref"] for item in hits] == [latest]
+
+    asyncio.run(scenario())

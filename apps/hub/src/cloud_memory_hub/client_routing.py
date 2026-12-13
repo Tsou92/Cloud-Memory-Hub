@@ -187,10 +187,13 @@ async def _active_routes(service, config_file, adapter, *, refresh, repository_k
         return None
     routes = _validated_routes(parse_json(raw), service.connection, adapter)
     age = time.time() - path.stat().st_mtime
-    unseen_repository = repository_key is not None and not any(
-        item.repository_key == repository_key for item in routes.repositories
+    # A missing or denied route may have been granted since the previous prompt.
+    # Refresh only at turn start; an existing turn keeps its original binding.
+    unresolved_repository = repository_key is not None and not any(
+        item.repository_key == repository_key and item.binding is not None
+        for item in routes.repositories
     )
-    if refresh and (unseen_repository or not 0 <= age < ROUTES_REFRESH_SECONDS):
+    if refresh and (unresolved_repository or not 0 <= age < ROUTES_REFRESH_SECONDS):
         try:
             async with asyncio.timeout(ROUTES_REFRESH_DEADLINE):
                 newer = await request_routes(

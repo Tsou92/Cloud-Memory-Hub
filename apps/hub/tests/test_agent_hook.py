@@ -15,6 +15,7 @@ from cloud_memory_hub.agent_hook import (
     DEVICE_HOOK_NETWORK_DEADLINE,
     MAX_HOOK_BYTES,
     SILENT,
+    _identity,
     process_message,
     visible_message,
 )
@@ -726,5 +727,80 @@ def test_real_http_visible_turn_replay_recent_update_and_revocation(live_hub, tm
             assert status["capture"] == "accepted" and status["recall"] == "denied"
             assert "OTHER_DEVICE_STYLE_UPDATE" not in json.dumps(output)
             assert status["recall_error"] == "scope_permission_required"
+
+    asyncio.run(scenario())
+
+
+def test_late_stop_cannot_supply_another_turns_progress(live_hub, tmp_path):
+    config, _, _ = live_hub
+
+    async def scenario():
+        connection, admin, _, raw = await bind_live(config)
+        service = access_for(tmp_path / "state", connection, raw)
+        async with httpx.AsyncClient(base_url=config.public_origin, trust_env=False) as client:
+            await read_grants(client, admin, connection.device_id, raw["scope_id"])
+            other_connection, other_source = await second_device(
+                client, admin, connection, raw["scope_id"]
+            )
+        other = access_for(tmp_path / "other", other_connection, other_source)
+
+        async def send(role, text, turn):
+            event = "UserPromptSubmit" if role == "user" else "Stop"
+            _, status = await process_message(service, (event, role, text, "session", turn))
+            assert status["capture"] == "accepted"
+
+        async def recall(turn):
+            output, status = await process_message(
+                other, ("UserPromptSubmit", "user", "继续", "other-session", turn)
+            )
+            assert status["recall"] == "retrieved"
+            return output["hookSpecificOutput"]["additionalContext"]
+
+        await send("user", "合成按钮任务", "one")
+        await send("assistant", "旧按钮已经修改", "one")
+        await send("user", "合成未完成任务", "two")
+        first = await recall("first")
+        assert "合成未完成任务" in first and "旧按钮已经修改" not in first
+        await send("user", "合成中断任务", "interrupted")
+        await send("user", "合成备份任务", "three")
+        await send("assistant", "延迟回复", "two")
+        pending = await recall("second")
+        assert "合成备份任务" in pending and "延迟回复" not in pending
+        await send("assistant", "已验证备份", "three")
+        completed = await recall("third")
+        assert "合成备份任务" in completed and "已验证备份" in completed
+        assert "延迟回复" not in completed
+        await send("assistant", "中断后迟到的回答", "interrupted")
+        after = await recall("fourth")
+        assert "合成备份任务" in after and "已验证备份" in after
+        assert "中断后迟到的回答" not in after
+
+    asyncio.run(scenario())
+
+
+def test_pre_upgrade_stop_replay_keeps_old_outbox_digest(tmp_path, monkeypatch):
+    service = service_for(tmp_path)
+    monkeypatch.setattr(service, "_deliver", no_delivery)
+    binding = (
+        service.connection.instance_id,
+        service.connection.device_id,
+        service.scope_id,
+        service.source_id,
+    )
+
+    async def scenario():
+        await service.capture_message(
+            "assistant",
+            "合成旧版回答",
+            request_id=_identity(*binding, "session", "turn", "assistant"),
+            session_id=_identity(*binding, "session"),
+        )
+        before = service.outbox.pending()[0].payload
+        stop = ("Stop", "assistant", "合成旧版回答", "session", "turn")
+        _, status = await process_message(service, stop)
+        assert status["capture"] == "queued"
+        assert [item.payload for item in service.outbox.pending()] == [before]
+        with pytest.raises(AgentAccessError, match="request_identity_conflict"):
+            await process_message(service, (*stop[:2], "不同回答", *stop[3:]))
 
     asyncio.run(scenario())

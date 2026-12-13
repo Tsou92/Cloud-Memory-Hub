@@ -345,7 +345,14 @@ class AgentAccess(AgentOperations):
         self.repository_key = repository_key
 
     async def capture_message(
-        self, role: str, text: str, *, request_id, session_id, adapter_id="claude-code"
+        self,
+        role: str,
+        text: str,
+        *,
+        request_id,
+        session_id,
+        adapter_id="claude-code",
+        reply_to_record_id=None,
     ) -> dict:
         """Persist one visible host message; the hook separately bounds network work."""
         try:
@@ -369,15 +376,27 @@ class AgentAccess(AgentOperations):
                 raise ValueError
         except (ValueError, TypeError, UnicodeError):
             raise AgentAccessError("capture_message_invalid") from None
-        return await self._save(
-            {
-                "messages": [{"role": role, "text": text}],
-                "metadata": {
-                    "adapter_id": adapter_id,
-                    "capture_kind": "visible_hook",
-                    "capture_version": 1,
-                },
+        content = {
+            "messages": [{"role": role, "text": text}],
+            "metadata": {
+                "adapter_id": adapter_id,
+                "capture_kind": "visible_hook",
+                "capture_version": 1,
             },
+        }
+        if role == "assistant" and reply_to_record_id is not None:
+            # Do not mutate the digest of a pre-upgrade Stop already in this outbox.
+            legacy = self.prepare_event(
+                content, request_id=request_id, session_id=session_id, kind="conversation_turn"
+            )
+            try:
+                state = self.outbox.event_state(legacy.event_id, legacy.payload_digest())
+            except OutboxError:
+                raise AgentAccessError("agent_outbox_unavailable") from None
+            if state != "matching":
+                content["metadata"]["reply_to_record_id"] = _identity(reply_to_record_id)
+        return await self._save(
+            content,
             request_id=request_id,
             session_id=session_id,
             kind="conversation_turn",
