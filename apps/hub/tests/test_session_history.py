@@ -301,3 +301,34 @@ def test_continuation_uses_latest_visible_peer_in_project(archive):
     history.ingest.suppressed = lambda _scope: {forgotten: "raw"}
     selected = asyncio.run(briefs(history, scope, query="继续", exclude=current))
     assert [item["session_ref"] for item in selected] == [visible]
+
+
+@pytest.mark.parametrize("single_batch", [False, True])
+def test_new_prompt_never_borrows_an_older_reply(archive, single_batch):
+    history, (scope, _), _, source = archive
+    append = source(scope)
+    messages = [("user", "旧任务"), ("assistant", "已完成旧任务"), ("user", "新任务")]
+    if single_batch:
+        anchor = append(*messages)
+    else:
+        for message in messages:
+            anchor = append(message)
+    assert asyncio.run(briefs(history, scope)) == [
+        {"session_ref": anchor, "summary": "最近请求:新任务"}
+    ]
+    completed = append(("assistant", "新任务已完成"), ("tool", "合成输出"))
+    assert asyncio.run(briefs(history, scope)) == [
+        {"session_ref": completed, "summary": "最近请求:新任务\n最近进展:新任务已完成"}
+    ]
+
+
+def test_hidden_prompt_does_not_join_the_surrounding_turns(archive):
+    history, (scope, _), _, source = archive
+    append = source(scope)
+    append(("user", "上一轮问题"))
+    hidden = append(("user", "本轮问题"))
+    answer = append(("assistant", "本轮回答"))
+    history.ingest.suppressed = lambda _scope: {hidden: "raw"}
+    assert asyncio.run(briefs(history, scope)) == [
+        {"session_ref": answer, "summary": "最近进展:本轮回答"}
+    ]

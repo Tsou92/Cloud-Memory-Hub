@@ -474,16 +474,21 @@ class SourceHistory:
         return row
 
     def _messages(self, row, privacy):
+        return self._message_batch(row, privacy)[0]
+
+    def _message_batch(self, row, privacy):
         event = validate_original(row, self.ingest.access.instance_id)
         canonical_uuid(row["receipt_id"])
         try:
             content = privacy.protect(event.content).value
             if event.kind == "conversation_turn":
-                return [
-                    (message.role, message.text)
-                    for message in Conversation.model_validate(content).messages
-                ]
-            return [("operation", Operation.model_validate(content).text)]
+                turn = Conversation.model_validate(content)
+                messages = [(message.role, message.text) for message in turn.messages]
+                parent = None
+                if turn.metadata.get("capture_kind") == "visible_hook":
+                    parent = turn.metadata.get("reply_to_record_id")
+                return messages, parent
+            return [("operation", Operation.model_validate(content).text)], None
         except (PrivacyError, ValidationError):
             raise AccessError("read_unavailable", 503) from None
 
@@ -521,30 +526,54 @@ class SourceHistory:
                 (*args, _RECENT_ROWS),
             ).fetchall()
             loaded = 0
+            closed = set()
             for candidate in candidates:
-                if PREFIX + candidate["receipt_id"] in hidden:
-                    continue
                 key = _session_key(candidate)
-                if key in sessions and len(sessions[key][1]) == 2:
+                if key in closed:
+                    continue
+                if PREFIX + candidate["receipt_id"] in hidden:
+                    # Never bridge a hidden prompt to a different visible turn.
+                    if key in sessions:
+                        closed.add(key)
                     continue
                 row = self._current(db, scope_id, candidate["position"], hidden)
                 if row is None:
                     continue
-                messages = self._messages(row, privacy)
+                messages, reply_to = self._message_batch(row, privacy)
                 loaded += 1
-                _, excerpts = sessions.setdefault(key, (row, {}))
+                _, excerpts, replies = sessions.setdefault(key, (row, {}, []))
+                # Scan backwards only as far as the newest visible request, including
+                # when the source batches several turns into one receipt.
                 for role, content in reversed(messages):
-                    if role in {"user", "assistant"} and role not in excerpts:
-                        compact = " ".join(content.split())
-                        if compact:
-                            text = compact[:_EXCERPT_CHARS]
-                            excerpts[role] = (text + ("…" if text != compact else ""), row)
+                    if role not in {"user", "assistant"}:
+                        continue
+                    compact = " ".join(content.split())
+                    if not compact:
+                        continue
+                    text = compact[:_EXCERPT_CHARS]
+                    excerpt = (text + ("…" if text != compact else ""), row)
+                    if role == "user":
+                        excerpts[role] = excerpt
+                        closed.add(key)
+                        break
+                    replies.append((reply_to, excerpt))
                 if loaded >= _BRIEF_EVENTS:
                     break
         prepared = []
-        for anchor, excerpts in sessions.values():
+        for anchor, excerpts, replies in sessions.values():
+            # Match within this session only. Older clients lack a link and use
+            # message order. A late Stop must not replace the actual turn's reply.
+            request = excerpts.get("user")
+            for parent, reply in replies:
+                if not request or parent is None or parent == request[1]["record_id"]:
+                    excerpts["assistant"] = reply
+                    break
             if not excerpts:
                 continue
+            # A discarded late reply must not promote the session or advance its
+            # Markdown snapshot past the turn that actually supplied the summary.
+            if request and replies and replies[0][1] is not excerpts.get("assistant"):
+                anchor = excerpts.get("assistant", request)[1]
             summary = "\n".join(
                 f"{label}：{excerpts[role][0]}"
                 for role, label in (("user", "最近请求"), ("assistant", "最近进展"))
