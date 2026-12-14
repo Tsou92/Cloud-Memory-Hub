@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import sqlite3
+import tempfile
 from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
@@ -471,6 +472,55 @@ def restore_backup(config: HubConfig, backup_path: Path, backup_root: Path) -> d
         raise _failure(error, operation_id, protective_id, roots) from None
 
 
+def _install_import(payload, roots, manifest, operation_id, stage, root):
+    _cancel_pairings(payload)
+    _, admissions = _authority(_from_stage(payload))
+    _queue_safe(payload, admissions)
+    marker = _result(manifest, operation_id, None, 0)
+    marker["status"] = "restore_incomplete"
+    store._private_sync(stage)
+    store._fsync_directory(root)
+    _install(payload, roots, names=_NAMES, marker=marker)
+
+
+def drill_backup(backup_path: Path, backup_root: Path) -> dict:
+    """Rehearse an empty-volume import without starting a service or accepting live targets."""
+    operation_id = str(uuid4())
+    try:
+        root = store._root(backup_root, create=True)
+        with StorageLease(root):
+            manifest = store.inspect_backup(backup_path)
+            work = Path(tempfile.mkdtemp(prefix=".restore-drill-", dir=root))
+            try:
+                roots = tuple(work / name for name in _NAMES)
+                for path in roots:
+                    path.mkdir(mode=0o700)
+                with StorageLease(*roots):
+                    stage, payload = _stage(work, backup_path, manifest, operation_id)
+                    _install_import(payload, roots, manifest, operation_id, stage, work)
+                    require_restore_complete(*roots)
+                    metadata = store._authority_metadata(work)
+                    if any(manifest[key] != value for key, value in metadata.items()):
+                        _refuse("backup_drill_authority_mismatch")
+            finally:
+                if _cleanup(work, root):
+                    _refuse("backup_drill_cleanup_failed")
+    except store.BackupError:
+        raise
+    except StorageLeaseError as error:
+        if error.args == ("storage_in_use",):
+            _refuse("backup_storage_in_use")
+        _refuse("backup_drill_failed")
+    except Exception:
+        _refuse("backup_drill_failed")
+    return {
+        "state": "isolated_import_verified",
+        "backup_id": manifest["backup_id"],
+        "file_count": manifest["file_count"],
+        "total_bytes": manifest["total_bytes"],
+    }
+
+
 def import_backup(
     backup_path: Path,
     *,
@@ -496,14 +546,7 @@ def import_backup(
                 if any(child.name != LOCK_NAME for child in path.iterdir()):
                     _refuse("backup_import_target_not_empty")
             stage, payload = _stage(root, selected, manifest, operation_id)
-            _cancel_pairings(payload)
-            _, admissions = _authority(_from_stage(payload))
-            _queue_safe(payload, admissions)
-            marker = _result(manifest, operation_id, None, 0)
-            marker["status"] = "restore_incomplete"
-            store._private_sync(stage)
-            store._fsync_directory(root)
-            _install(payload, roots, names=_NAMES, marker=marker)
+            _install_import(payload, roots, manifest, operation_id, stage, root)
             result = _result(manifest, operation_id, None, 0)
             result["staging_cleanup_pending"] = _cleanup(stage, root)
             return result

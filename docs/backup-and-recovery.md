@@ -52,13 +52,26 @@ docker compose exec hub /opt/cmh/venv/bin/python -m cloud_memory_hub.backup_main
 docker compose exec hub /opt/cmh/venv/bin/python -m cloud_memory_hub.backup_maintenance inspect --archive /backups/private.cmh.tar.enc --passphrase-file /backups/private-passphrase
 ```
 
-- `inspect`、`import`、`restore` 的 `--archive` 会自动识别加密格式，并需要同一口令。
+- `inspect`、`drill`（开发分支）、`import`、`restore` 的 `--archive` 会自动识别加密格式，并需要同一口令。
 - 也可以使用 `CMH_BACKUP_PASSPHRASE` 环境变量；环境变量可能被有权限的进程读取，优先使用私有文件。
 - 口令丢失无法恢复。加密提供机密性与防篡改／防截断，但不是数字签名；仍只导入自己生成的归档。
 - 内部 `/backups` 版本仍是明文目录，本功能保护的是导出的 `.cmh.tar.enc` 副本；磁盘／卷级加密仍由宿主 NAS 负责。
 - 格式为 scrypt（n=2¹⁵、r=8、p=1）派生的 256 位密钥加分块 AES-GCM（每块 1 MiB、逐块认证）。设计见 [ADR-0076](adr/0076-encrypted-backup-export.md)。
 
 只导入自己控制来源的完整备份。文件摘要用于核对归档内容，不是生成者的数字签名；归档包含原生数据库，不能把来历不明的数据库或第三方归档作为可信恢复来源。
+
+## 隔离恢复演练（开发分支）
+
+包含 [ADR-0085](adr/0085-isolated-backup-drill.md) 的版本可在正式恢复前运行 `drill`。选择以下任意一种输入。命令只在私有备份目录创建临时三卷，不指定日常卷作为目标，不启动第二个 Hub。避开计划备份时段，两者需要同一备份目录租约。
+
+```sh
+docker compose exec hub /opt/cmh/venv/bin/python -m cloud_memory_hub.backup_maintenance drill --version BACKUP_ID
+docker compose exec hub /opt/cmh/venv/bin/python -m cloud_memory_hub.backup_maintenance drill --archive /backups/private.cmh.tar.enc --passphrase-file /backups/private-passphrase
+```
+
+演练复用正式空卷导入的配对处理、未决写入检查、三卷安装与文件核对。看到 `state=isolated_import_verified` 表示这些步骤和安装后治理身份校验已完成，演练副本已清理。它未验证服务启动、当前实例的治理合并或真实客户端重连。正式导入与历史回滚仍须分别遵守下文停机要求。
+
+除原版本外，暂存和安装至少需要两份完整副本的空间。归档还需要解包空间，加密归档另需临时解密空间。临时副本含明文密钥。发生强制中断或 `backup_drill_cleanup_failed` 时，先保护并核对备份根目录内的 `.restore-drill-*` 目录，避免误用为正式版本或误清除同名开头的正式恢复现场。
 
 ## 同实例历史回滚
 
