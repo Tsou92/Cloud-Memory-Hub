@@ -336,6 +336,7 @@ def test_offline_turn_is_held_if_the_repository_became_a_protected_project(live_
         admin = {"Authorization": "Bearer " + config.admin_token}
         async with httpx.AsyncClient(base_url=config.public_origin, trust_env=False) as client:
             agent, bundle = await enroll(client, admin, "Synthetic offline device", base / "client")
+            peer_config, peer = await enroll(client, admin, "Unchanged peer", base / "peer")
             await install_device_automation(
                 agent, agent="codex", home=home, executable=cli, background=False
             )
@@ -464,6 +465,34 @@ def test_offline_turn_is_held_if_the_repository_became_a_protected_project(live_
             )
             recent.raise_for_status()
             assert fresh in recent.text and marker not in recent.text
+
+            # A per-device grant cannot expand the other pre-existing pairing.
+            blocked = await client.post(
+                "/hub/v1/sessions/recent",
+                headers={
+                    "Authorization": "Bearer " + peer.credential.get_secret_value(),
+                    REPOSITORY_HEADER: key,
+                },
+                json={"scope_id": scope, "query": "继续"},
+            )
+            assert blocked.status_code == 403 and fresh not in blocked.text
+            peer_home = base / "peer-home"
+            peer_home.mkdir()
+            await install_device_automation(
+                peer_config, agent="codex", home=peer_home, executable=cli, background=False
+            )
+            output, status = invoke(
+                "codex",
+                peer_config,
+                base,
+                cwd=repository,
+                session="isolated-peer",
+                turn="one",
+                role="user",
+                text="继续",
+            )
+            assert status["error"] == "source_permission_required" and fresh not in str(output)
+            assert not AgentSettings.from_file(peer_config).open().outbox.pending()
 
     asyncio.run(scenario())
 

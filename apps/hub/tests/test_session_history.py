@@ -17,8 +17,8 @@ from cloud_memory_hub.source_history import PREFIX, SourceHistory
 from one_memory.memory_server.durable_queue import DurableWriteQueue
 
 
-@pytest.fixture
-def archive(tmp_path):
+@pytest.fixture(name="archive")
+def session_archive(tmp_path):
     access = DeviceAccessStore(tmp_path / "config" / "access.sqlite3")
     queue = DurableWriteQueue(tmp_path / "queue.sqlite3")
     ingest = RemoteIngest(access, lambda: queue)
