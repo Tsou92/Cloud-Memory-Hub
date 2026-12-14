@@ -8,7 +8,7 @@ import os
 import sqlite3
 import stat
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
@@ -56,6 +56,9 @@ class ReadCache:
     def __init__(self, path: Path, *, instance_id: str, device_id: str):
         self.path = Path(path)
         self.binding = (instance_id, device_id)
+        binding_id = hashlib.sha256(json.dumps(self.binding).encode()).hexdigest()
+        self._fence = self.path.with_name(f".read-cache-{binding_id}.blocked")
+        self._unavailable = False
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             if self.path.is_file():
@@ -148,7 +151,29 @@ class ReadCache:
         except _CACHE_ERRORS:
             return None
 
+    def _block(self):
+        # A busy database cannot itself record the failed invalidation.
+        self._unavailable = True
+        with suppress(OSError):
+            self._fence.mkdir(mode=0o700)
+
+    def _blocked(self):
+        if self._unavailable:
+            return True
+        try:
+            self._fence.lstat()
+        except FileNotFoundError:
+            return False
+        return True
+
     def _sync(self, observed, *, expected=None):
+        try:
+            return self._apply(observed, expected)
+        except _CACHE_ERRORS:
+            self._block()
+            return None
+
+    def _apply(self, observed, expected):
         with self._transaction(write=True) as db:
             epoch, prior = self._state(db)
             concurrent = expected != epoch
@@ -156,9 +181,10 @@ class ReadCache:
                 if concurrent:
                     return None
                 observed = None
-            if observed is not None and observed == prior:
+            blocked = self._blocked()
+            if not blocked and observed is not None and observed == prior:
                 return None if concurrent else epoch
-            if observed is None or prior is None or prior.revision != observed.revision:
+            if blocked or observed is None or prior is None or prior.revision != observed.revision:
                 db.execute(f"DELETE FROM replies WHERE {_BINDING}", self.binding)
             else:
                 db.executemany(
@@ -179,13 +205,18 @@ class ReadCache:
                     *self.binding,
                 ),
             )
-            return epoch if observed is not None and not concurrent else None
+        if blocked and observed is not None:
+            # A crash before this point can only leave offline reads disabled.
+            with suppress(FileNotFoundError):
+                self._fence.rmdir()
+            self._unavailable = False
+        return epoch if observed is not None and not concurrent else None
 
     def get(self, scope_id, operation, request, *, epoch=None):
         try:
             key = self._key(scope_id, operation, request)
             with self._transaction() as db:
-                if epoch is not None and epoch != self._state(db)[0]:
+                if self._blocked() or (epoch is not None and epoch != self._state(db)[0]):
                     return None
                 row = db.execute(
                     "SELECT reply_json,cached_at FROM replies WHERE cache_key=?", (key,)
@@ -212,7 +243,7 @@ class ReadCache:
             now = int(time.time())
             encoded = json.dumps(reply, ensure_ascii=False, separators=(",", ":"))
             with self._transaction(write=True) as db:
-                if epoch is not None and epoch != self._state(db)[0]:
+                if self._blocked() or (epoch is not None and epoch != self._state(db)[0]):
                     return
                 db.execute(
                     "INSERT OR REPLACE INTO replies VALUES (?,?,?,?,?,?)",
@@ -247,23 +278,17 @@ class CacheAttempt:
         except (*_CACHE_ERRORS, KeyError):
             self.deny()
             return
-        try:
-            epoch = self.cache._sync(observed, expected=self.epoch)
-            # Never cache an original assembled across governance changes.
-            if self.epoch is None or (self.seen and epoch != self.epoch):
-                self.epoch = None
-            else:
-                self.epoch = epoch
-            self.seen = True
-        except _CACHE_ERRORS:
+        epoch = self.cache._sync(observed, expected=self.epoch)
+        # Never cache an original assembled across governance changes.
+        if self.epoch is None or (self.seen and epoch != self.epoch):
             self.epoch = None
+        else:
+            self.epoch = epoch
+        self.seen = True
 
     def deny(self):
         self.epoch = None
-        try:
-            self.cache._sync(None)
-        except _CACHE_ERRORS:
-            pass
+        self.cache._sync(None)
 
     def get(self, *args):
         if self.epoch is not None:

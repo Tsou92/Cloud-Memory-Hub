@@ -313,3 +313,27 @@ def test_cache_never_migrates_another_file_via_link(tmp_path, link):
     cache = _cache(tmp_path, *_ids())
     assert cache.begin() is None
     assert not source.read_bytes()
+
+
+def test_locked_cache_stays_disabled_across_process_reopen_until_fresh_preflight(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    ids = _ids()
+    cache = _cache(tmp_path, *ids)
+    ledger = str(uuid4())
+    key = ("global", "history-list", {"limit": 3})
+    cache.begin().observe(_session(ledger))
+    cache.put(*key, {"items": [1]})
+    pending = cache.begin()
+    with closing(sqlite3.connect(cache.path)) as lock:
+        lock.execute("BEGIN IMMEDIATE")
+        pending.observe(_session(ledger, sequence=2))
+        assert pending.get(*key) is None
+    reloaded = _cache(tmp_path, *ids)
+    assert reloaded.get(*key) is None
+    fresh = reloaded.begin()
+    fresh.observe(_session(ledger, sequence=2))
+    assert fresh.get(*key) is None
+    fresh.put(*key, {"items": [2]})
+    assert _cache(tmp_path, *ids).get(*key)["items"] == [2]
