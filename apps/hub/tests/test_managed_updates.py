@@ -4,7 +4,12 @@ import asyncio
 import errno
 import http.client
 import json
+import multiprocessing
+import os
+import shutil
+import sqlite3
 import time
+from contextlib import closing
 from copy import deepcopy
 from email.message import Message
 from io import BytesIO
@@ -352,3 +357,95 @@ def test_admin_update_api_and_maintenance_fence(tmp_path, monkeypatch):
             ).status_code == 503
 
     asyncio.run(scenario())
+
+
+class _VolumeDeployment(SimulatedDeployment):
+    """Only Docker is simulated. The transaction and both SQLite files survive process exit."""
+
+    def __init__(self, root):
+        super().__init__(root)
+        self.active = root.parent / "selected"
+        self.original_db = root.parent / "original.sqlite3"
+        self.candidate_db = root.parent / "candidate.sqlite3"
+
+    def copy(self, original, candidate):
+        super().copy(original, candidate)
+        shutil.copyfile(self.original_db, self.candidate_db)
+
+    def start(self, candidate, original):
+        super().start(candidate, original)
+        with closing(sqlite3.connect(self.candidate_db)) as db, db:
+            db.execute("ALTER TABLE continuity ADD COLUMN candidate_only TEXT")
+            db.execute("UPDATE continuity SET candidate_only='changed'")
+        update_state.write_bytes(self.active, b"candidate")
+
+    def restore(self, original):
+        super().restore(original)
+        update_state.write_bytes(self.active, b"original")
+
+
+def _interrupt_updater(root, work, committed):
+    deployment = _VolumeDeployment(root)
+    update_worker.fetch_latest = lambda: TARGET
+    worker = update_worker.Worker(deployment, root, work)
+
+    def exit_on_wait(candidate):
+        assert update_state.in_maintenance(root)
+        assert candidate["image"] == "new"
+        os._exit(72)
+
+    def exit_before_finish(transaction):
+        assert transaction["committed"]
+        os._exit(73)
+
+    if committed:
+        worker.recover = exit_before_finish
+    else:
+        deployment.wait = exit_on_wait
+    worker.tick()
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_real_updater_exit_preserves_only_the_committed_volume_selection(transaction, committed):
+    worker, _, request = transaction
+    root, work = worker.root, worker.journal.parent
+    deployment = _VolumeDeployment(root)
+    with closing(sqlite3.connect(deployment.original_db)) as db, db:
+        db.execute("CREATE TABLE continuity (message TEXT)")
+        db.execute("INSERT INTO continuity VALUES ('before update')")
+    original = deployment.original_db.read_bytes()
+    child = multiprocessing.get_context("spawn").Process(
+        target=_interrupt_updater, args=(root, work, committed)
+    )
+    child.start()
+    try:
+        child.join(timeout=30)
+        assert child.exitcode == (73 if committed else 72)
+    finally:
+        if child.is_alive():
+            child.kill()
+            child.join()
+        child.close()
+    assert deployment.active.read_bytes() == b"candidate"
+    assert worker.gate.exists() and worker.journal.exists()
+    assert update_state.read_json(worker.journal)["committed"] is committed
+    assert deployment.original_db.read_bytes() == original
+
+    restarted = update_worker.Worker(deployment, root, work)
+    restarted.tick()
+    restarted.tick()
+    job = update_state.public_status(root)[1]
+    assert job["id"] == request["id"]
+    assert job["phase"] == ("updated" if committed else "rolled_back")
+    assert deployment.steps == ([] if committed else ["restore"])
+    assert not worker.gate.exists() and not worker.journal.exists()
+    assert update_state.read_request(root) is None
+    assert deployment.active.read_bytes() == (b"candidate" if committed else b"original")
+    selected = deployment.candidate_db if committed else deployment.original_db
+    with closing(sqlite3.connect(selected)) as db, db:
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert db.execute("SELECT * FROM continuity").fetchone() == (
+            ("before update", "changed") if committed else ("before update",)
+        )
+        db.execute("INSERT INTO continuity(message) VALUES ('next turn')")
+        assert db.execute("SELECT COUNT(*) FROM continuity").fetchone() == (2,)
