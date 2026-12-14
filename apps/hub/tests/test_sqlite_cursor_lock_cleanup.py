@@ -304,3 +304,101 @@ def test_concurrent_session_briefs_and_event_writes_complete_without_deadlock(tm
 
     asyncio.run(exercise())
     _assert_immediate_write_unblocked(access.path)
+
+
+def test_repeated_ingest_recall_and_cache_rotation(tmp_path):
+    """FR-04/06/11. Increase CMH_STABILITY_ROUNDS for sustained local contention."""
+    import os
+    from contextlib import closing
+
+    from cloud_memory_hub.read_cache import ReadCache
+
+    rounds = int(os.environ.get("CMH_STABILITY_ROUNDS", "2"))
+    assert rounds > 0
+    access, ingest, scope, add_turn, _ = _setup_ingest(tmp_path)
+    add_turn(str(uuid4()), "合成并发读取起点", "已建立初始记录")
+    device, ledger = str(uuid4()), str(uuid4())
+    cache_file = tmp_path / "client" / "read-cache.sqlite3"
+
+    def open_cache():
+        return ReadCache(cache_file, instance_id=access.instance_id, device_id=device)
+
+    def advance(step):
+        attempt = open_cache().begin()
+        assert attempt is not None
+        attempt.observe(
+            {
+                "device": {
+                    "revision": 1,
+                    "grants": [{"scope_id": scope, "permissions": ["history:read"]}],
+                },
+                "read_cache": {"ledger_id": ledger, "scopes": {scope: [step, f"{step:064x}"]}},
+            }
+        )
+        assert attempt.epoch is not None
+        return attempt
+
+    history = SourceHistory(ingest)
+    key = (scope, "session-briefs", {"limit": 3})
+    latencies = []
+
+    async def read():
+        start = time.monotonic()
+        rows = await history.session_briefs(
+            scope,
+            limit=3,
+            query=None,
+            exclude_conversation_id=None,
+            privacy=CredentialFilter(),
+        )
+        assert rows
+        latencies.append(time.monotonic() - start)
+
+    async def exercise():
+        current = advance(0)
+        for step in range(1, rounds + 1):
+            current.put(*key, {"step": step - 1})
+            assert current.get(*key)["step"] == step - 1
+            delayed = open_cache().begin()
+            jobs = [
+                asyncio.to_thread(
+                    add_turn, str(uuid4()), f"并发写入 {step} {index}", "合成写入完成"
+                )
+                for index in range(4)
+            ]
+            current, *_ = await asyncio.gather(
+                asyncio.to_thread(advance, step),
+                asyncio.to_thread(delayed.put, *key, {"step": step - 1}),
+                *jobs,
+                *(read() for _ in range(4)),
+            )
+            delayed.put(*key, {"step": step - 1})
+            assert open_cache().get(*key) is None
+            _assert_immediate_write_unblocked(access.path)
+            _assert_immediate_write_unblocked(cache_file)
+
+    started = time.monotonic()
+    asyncio.run(exercise())
+    expected = 2 + rounds * 8
+    queue_path = tmp_path / "data" / "one-memory.sqlite3"
+    for path, table in (
+        (access.path, "cmh_event_receipts"),
+        (queue_path, "memory_write_jobs"),
+        (cache_file, None),
+    ):
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+            if table:
+                assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == expected
+    print(
+        json.dumps(
+            {
+                "rounds": rounds,
+                "events": expected,
+                "reads": len(latencies),
+                "elapsed_seconds": round(time.monotonic() - started, 2),
+                "read_p95_ms": round(sorted(latencies)[(len(latencies) * 95 - 1) // 100] * 1000, 1),
+                "read_max_ms": round(max(latencies) * 1000, 1),
+            }
+        )
+    )
