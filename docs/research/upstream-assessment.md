@@ -1,5 +1,7 @@
 # Hy-Memory / MemHub 复用评估
 
+2026-12-14 重连与恢复（FR-06、FR-10、FR-11、FR-13）。固定上游 `b7d9f0e` 的 `one_memory.live_capture` 和 `one_memory.managed_restore` 分别处理宿主采集与单主库恢复。Hub 复用设备授权、签名治理日志和三卷安装流程，详见 [ADR-0084](../adr/0084-offline-cache-invalidation.md) 与 [ADR-0085](../adr/0085-isolated-backup-drill.md)。本轮未修改上游。
+
 2026-12-14 项目状态与冲突（FR-01、FR-09）。固定上游的首页统计、SDK 版本字段、会话原文与接续读取复用边界见 [ADR-0083](../adr/0083-project-state-and-decision-conflicts.md)。
 
 2026-12-14 接续调度回归（FR-04、FR-06、ENG-01）。固定上游 `b7d9f0e` 的 `memhub/apps/core/tests/test_live_sync.py` 每 10 ms 轮询瞬时等待人数。仅让观察者延迟到 50 ms，调度器已经从等待进入执行，原断言可报 0。补丁 0067 仅在该用例包装原 `ServiceLevelScheduler.should_yield`，读取历史任务实际让出时的等待人数，不改变返回值。保留不得放弃历史任务、实时先写入、历史继续和去重的原断言，无运行时代码变化。此复现解释同类时序窗口，不能还原远端当时的线程调度。
