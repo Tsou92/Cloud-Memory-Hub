@@ -212,12 +212,14 @@ class RemoteRead:
                         if str(error) == "hy_memory_record_shape_unknown":
                             continue
                         raise
-                    if visible(record, history=False):
+                    if visible(record, history=False) and not record.superseded_by:
                         records.append(record)
-                    if len(records) >= request.limit:
-                        break
-                if limited or len(records) >= request.limit:
+                if limited:
                     break
+            # Some index hits predate the SDK's version transition. Use
+            # only hydrated, authorized replacements, never formatted hits.
+            replaced = {old for record in records for old in record.supersedes}
+            records = [r for r in records if r.memory_id not in replaced][: request.limit]
             limited = limited or getattr(bridge, "candidate_limit_reached", False)
         elif isinstance(request, HistorySearchRequest):
             # The SDK keeps verbatim chunks as shadow, which its search never

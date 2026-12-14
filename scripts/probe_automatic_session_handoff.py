@@ -51,7 +51,7 @@ def launch_native(root, executable, model, config_file):
         return NativeSession(root, executable, model)
 
 
-def captured_session(endpoint, prompt, reply):
+def captured_session(endpoint, prompt, reply, *, expected_messages=2):
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         rows = recent(endpoint)
@@ -60,7 +60,9 @@ def captured_session(endpoint, prompt, reply):
             conversation = matches[0]["session_id"]
             captured = session_rows(rows, conversation)
             if any(reply in row["content"] for row in captured):
-                assert len(matches) == 1 and len(captured) == 2, "visible_turn_duplicated"
+                assert len(matches) == 1 and len(captured) == expected_messages, (
+                    "visible_turn_duplicated"
+                )
                 return conversation
         time.sleep(0.1)
     raise AssertionError("native_turn_not_shared")
@@ -157,6 +159,19 @@ def probe():
         assert len(model.requests) == 3, "unexpected_third_model_requests"
         context_a = model_context(model.requests[2], reply_b)
         assert prompt_b in context_a, "existing_session_did_not_receive_latest_peer_turn"
+        correction = "更正: 导出格式改为PNG"
+        session_b.turn(correction)
+        same_peer = captured_session(
+            first, correction, "CMH_SYNTHETIC_REPLY_4", expected_messages=4
+        )
+        assert same_peer == conversation_b, "correction_not_from_original_peer"
+        status_turn = session_a.turn("项目进展")
+        assert status_turn["session_id"] == first_turn["session_id"], "reader_reopened"
+        assert len(model.requests) == 5, "unexpected_status_requests"
+        status = model_context(model.requests[4], "用户明确更正")
+        assert "项目近况" in status and correction in status, "status_missing_correction"
+        assert "CMH_SYNTHETIC_REPLY_4" in status, "missing_status_reply"
+        assert reply_b not in status, "status_mixed_previous_reply"
         session_a.finish()
         session_b.finish()
     return {
@@ -166,7 +181,8 @@ def probe():
         "native_sessions": 2,
         "physical_hosts": 1,
         "project_local_hooks_loaded": True,
-        "ordinary_turns": 3,
+        "ordinary_turns": 5,
+        "project_status_correction_verified": True,
         "session_summary_first": True,
         "markdown_user_and_final_reply_verified": True,
         "existing_session_received_peer_turn": True,

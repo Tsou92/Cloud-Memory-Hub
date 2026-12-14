@@ -804,3 +804,46 @@ def test_pre_upgrade_stop_replay_keeps_old_outbox_digest(tmp_path, monkeypatch):
             await process_message(service, (*stop[:2], "不同回答", *stop[3:]))
 
     asyncio.run(scenario())
+
+
+def test_project_status_and_correction_on_existing_peer_turn(live_hub, tmp_path):
+    config, _, _ = live_hub
+
+    async def scenario():
+        connection, admin, _, raw = await bind_live(config)
+        writer = access_for(tmp_path / "writer", connection, raw)
+        async with httpx.AsyncClient(base_url=config.public_origin, trust_env=False) as client:
+            await read_grants(client, admin, connection.device_id, raw["scope_id"])
+            peer, source = await second_device(client, admin, connection, raw["scope_id"])
+        reader = access_for(tmp_path / "reader", peer, source)
+
+        async def share(session, text):
+            _, status = await process_message(
+                writer, ("UserPromptSubmit", "user", text, session, "request")
+            )
+            assert status["capture"] == "accepted"
+
+        async def check(turn):
+            out, status = await process_message(
+                reader, ("UserPromptSubmit", "user", "项目进展", "same-reader", turn)
+            )
+            assert status["recall"] == "retrieved"
+            context = out["hookSpecificOutput"]["additionalContext"]
+            return [json.loads(line) for line in context.splitlines() if line.startswith("{")]
+
+        await share("previous", "决定：导出格式=JPEG")
+        first = await check("one")
+        assert "JPEG" in first[0]["content"]
+        await share("correction", "更正：导出格式改为PNG")
+        await process_message(
+            writer, ("Stop", "assistant", "已完成：编码。下一步：对照原图", "correction", "request")
+        )
+        next_turn = await check("two")
+        assert "JPEG" not in str(next_turn)
+        current = next_turn[0]
+        assert "用户明确更正" in current["content"]
+        assert "下一步:对照原图" in current["content"]
+        assert "PNG" in (await reader.session_markdown(current["session_ref"]))["markdown"]
+        assert "JPEG" in (await reader.session_markdown(first[0]["session_ref"]))["markdown"]
+
+    asyncio.run(scenario())

@@ -1,4 +1,4 @@
-"""FR-01/03/05/09/10: 20 synthetic projects × 10 observable retrieval outcomes.
+"""FR-01/03/05/09/10: 20 synthetic topics × 12 observable retrieval outcomes.
 
 Use real admitted events, the same scoped archive and the installed embedder.
 These cases measure inputs to the model, never the quality of a generated answer.
@@ -120,3 +120,24 @@ def test_repeated_prompt_refreshes_same_session(archive, sample):
     assert recall(history, scope, "继续")[0]["session_ref"] == first
     next_ref = append(("assistant", sample[2]))
     assert recall(history, scope, "继续")[0]["session_ref"] == next_ref
+
+
+def test_explicit_correction_beats_an_outdated_peer(archive, sample):
+    history, (scope, _), _, source = archive
+    append = source(scope)
+    corrected = append(("user", f"更正: {sample[0]}={sample[2]}"))
+    obsolete = append(("user", f"决定: {sample[0]}=沿用旧方案"), conversation_id=str(uuid4()))
+    results = recall(history, scope, sample[1])
+    assert [item["session_ref"] for item in results] == [corrected]
+    assert sample[2] in results[0]["summary"] and "用户明确更正" in results[0]["summary"]
+    assert "沿用旧方案" in asyncio.run(markdown(history, scope, obsolete))["markdown"]
+
+
+def test_conflicting_choices_stay_unresolved(archive, sample):
+    history, (scope, _), _, source = archive
+    append = source(scope)
+    append(("user", f"决定: {sample[0]}={sample[2]}"))
+    append(("user", f"决定: {sample[0]}=改用备选方案"), conversation_id=str(uuid4()))
+    results = recall(history, scope, "项目状态")
+    assert len(results) == 2
+    assert all("待确认" in r["summary"] for r in results)

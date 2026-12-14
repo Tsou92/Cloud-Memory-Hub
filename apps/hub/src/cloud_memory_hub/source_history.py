@@ -14,6 +14,7 @@ from one_memory.hy_memory_bridge import HySdkRawRecord, _joined_thread
 from pydantic import ValidationError
 
 from cloud_memory_hub.agent_access import AgentAccessError, decode_handoff
+from cloud_memory_hub.decision_state import review_decisions
 from cloud_memory_hub.events import canonical_uuid
 from cloud_memory_hub.original_archive import validate_original
 from cloud_memory_hub.privacy import CredentialFilter, PrivacyError
@@ -501,18 +502,10 @@ class SourceHistory:
                 if self._current(db, scope_id, position, hidden) != expected:
                     raise AccessError("session_changed", 409)
 
-    def _session_briefs(self, scope_id, *, limit, query, exclude_conversation_id, privacy):
-        if type(limit) is not int or not 1 <= limit <= 3:
-            raise AccessError("invalid_request", 422)
-        query = unicodedata.normalize("NFKC", query or "").strip()
-        try:
-            if privacy.protect(query).value != query:
-                raise AccessError("query_requires_refiltering", 422)
-        except PrivacyError:
-            raise AccessError("query_requires_refiltering", 422) from None
-        query = query.casefold()
+    def _session_candidates(self, scope_id, exclude_conversation_id, privacy):
         hidden = self.ingest.suppressed(scope_id)
         sessions = {}
+        requests = {}
         # Exclude this conversation in SQL: a long running session would
         # otherwise fill the recent-row window and hide every other session.
         clause, args = "scope_id=?", [scope_id]
@@ -554,6 +547,9 @@ class SourceHistory:
                     text = compact[:_EXCERPT_CHARS]
                     excerpt = (text + ("…" if text != compact else ""), row)
                     if role == "user":
+                        # Decide on the whole message before compacting lines for display.
+                        if len(content) <= _EXCERPT_CHARS:
+                            requests[row["position"]] = content.strip()
                         excerpts[role] = excerpt
                         closed.add(key)
                         break
@@ -561,6 +557,7 @@ class SourceHistory:
                 if loaded >= _BRIEF_EVENTS:
                     break
         prepared = []
+        declarations = {}
         for anchor, excerpts, replies in sessions.values():
             # Match within this session only. Older clients lack a link and use
             # message order. A late Stop must not replace the actual turn's reply.
@@ -582,59 +579,84 @@ class SourceHistory:
             )
             summary = privacy.protect(summary).value
             prepared.append((summary, anchor, excerpts))
-        show_status = is_status_query(query)
-        if show_status or not query or _is_continuation_query(query):
-            # "Continue" is a request for recency, not a topic in an older transcript.
-            prepared.sort(key=lambda item: item[1]["position"], reverse=True)
-            selected = prepared[:limit] if show_status or not query else prepared[:1]
-        else:
-            # Keep the subject of a specific request, e.g. "继续备份" or "continue design".
-            query = _CONTINUATION_PREFIX.sub("", query)
-            identifiers, words, bigrams = _extract_terms(query)
-            embedder = _default_embedder() if self._embedder == "default" else self._embedder
-            semantics = _semantic_scores(embedder, query, [item[0] for item in prepared])
-            scored = []
-            for index, (summary, anchor, excerpts) in enumerate(prepared):
-                exact, lexical = _lexical_relevance(summary, query, identifiers, words, bigrams)
-                semantic = None if semantics is None else semantics[index]
-                if semantic is not None:
-                    combined = max(semantic, 0.72 * semantic + 0.28 * lexical)
-                    if exact or lexical >= _LEXICAL_MIN_SCORE:
-                        combined = max(combined, 0.75 * lexical)
-                    passes = (
-                        exact
-                        or lexical >= _LEXICAL_MIN_SCORE
-                        or semantic >= _SEMANTIC_MIN_SCORE
-                        or (semantic >= _SEMANTIC_HYBRID_FLOOR and lexical >= _LEXICAL_HYBRID_FLOOR)
-                    )
-                else:
-                    combined = lexical
-                    passes = exact or lexical >= _LEXICAL_MIN_SCORE
-                if passes:
-                    scored.append((combined, exact, lexical, summary, anchor, excerpts))
-            scored.sort(
-                key=lambda item: (item[0], item[1], item[2], item[4]["position"]), reverse=True
-            )
-            if scored:
-                top_score = scored[0][0]
-                filtered = [scored[0]]
-                for item in scored[1:]:
-                    combined, exact, lexical = item[0], item[1], item[2]
-                    if (
-                        top_score >= _TOP1_STRONG_SCORE
-                        and not exact
-                        and lexical < _LEXICAL_MIN_SCORE
-                        and top_score - combined > _TOP1_MAX_DROP
-                    ):
-                        continue
-                    filtered.append(item)
-                selected = [(item[3], item[4], item[5]) for item in filtered[:limit]]
+            if request and request[1]["position"] in requests:
+                declarations[anchor["position"]] = requests[request[1]["position"]]
+        return prepared, declarations
+
+    def _rank_by_topic(self, prepared, query, limit):
+        # Keep the subject of a specific request, e.g. "继续备份" or "continue design".
+        query = _CONTINUATION_PREFIX.sub("", query)
+        identifiers, words, bigrams = _extract_terms(query)
+        embedder = _default_embedder() if self._embedder == "default" else self._embedder
+        semantics = _semantic_scores(embedder, query, [item[0] for item in prepared])
+        scored = []
+        for index, (summary, anchor, excerpts) in enumerate(prepared):
+            exact, lexical = _lexical_relevance(summary, query, identifiers, words, bigrams)
+            semantic = None if semantics is None else semantics[index]
+            if semantic is not None:
+                combined = max(semantic, 0.72 * semantic + 0.28 * lexical)
+                if exact or lexical >= _LEXICAL_MIN_SCORE:
+                    combined = max(combined, 0.75 * lexical)
+                passes = (
+                    exact
+                    or lexical >= _LEXICAL_MIN_SCORE
+                    or semantic >= _SEMANTIC_MIN_SCORE
+                    or (semantic >= _SEMANTIC_HYBRID_FLOOR and lexical >= _LEXICAL_HYBRID_FLOOR)
+                )
             else:
-                selected = []
+                combined = lexical
+                passes = exact or lexical >= _LEXICAL_MIN_SCORE
+            if passes:
+                scored.append((combined, exact, lexical, summary, anchor, excerpts))
+        scored.sort(key=lambda item: (item[0], item[1], item[2], item[4]["position"]), reverse=True)
+        if scored:
+            top_score = scored[0][0]
+            filtered = [scored[0]]
+            for item in scored[1:]:
+                combined, exact, lexical = item[0], item[1], item[2]
+                if (
+                    top_score >= _TOP1_STRONG_SCORE
+                    and not exact
+                    and lexical < _LEXICAL_MIN_SCORE
+                    and top_score - combined > _TOP1_MAX_DROP
+                ):
+                    continue
+                filtered.append(item)
+            return [(item[3], item[4], item[5]) for item in filtered[:limit]]
+        return []
+
+    def _session_briefs(self, scope_id, *, limit, query, exclude_conversation_id, privacy):
+        if type(limit) is not int or not 1 <= limit <= 3:
+            raise AccessError("invalid_request", 422)
+        query = unicodedata.normalize("NFKC", query or "").strip()
+        try:
+            if privacy.protect(query).value != query:
+                raise AccessError("query_requires_refiltering", 422)
+        except PrivacyError:
+            raise AccessError("query_requires_refiltering", 422) from None
+        query = query.casefold()
+        prepared, requests = self._session_candidates(scope_id, exclude_conversation_id, privacy)
+        resume = _is_continuation_query(query)
+        show_status = resume or is_status_query(query)
+        reviews = review_decisions(requests) if query else {}
+
+        # A bare continuation keeps its own anchor, including a supersession notice.
+        replaced = {position for position, review in reviews.items() if review.replaced}
+        eligible = [item for item in prepared if resume or item[1]["position"] not in replaced]
+        if show_status or not query:
+            eligible.sort(key=lambda item: item[1]["position"], reverse=True)
+            selected = eligible[:1] if resume else eligible[:limit]
+        else:
+            selected = self._rank_by_topic(eligible, query, limit)
+
+        # A decision outside the returned page can change the meaning of a
+        # selected record. Recheck its authority and current revision too.
+        required = reviews.keys() | {anchor["position"] for _, anchor, _ in selected}
         evidence = {}
-        for _, anchor, excerpts in selected:
-            evidence[anchor["position"]] = anchor
-            evidence.update((row["position"], row) for _, row in excerpts.values())
+        for _, anchor, excerpts in prepared:
+            if anchor["position"] in required:
+                evidence[anchor["position"]] = anchor
+                evidence.update((row["position"], row) for _, row in excerpts.values())
         self._confirm_session_rows(scope_id, evidence)
         results = []
         for summary, anchor, excerpts in selected:
@@ -644,6 +666,9 @@ class SourceHistory:
                     excerpts["assistant"][0] if "assistant" in excerpts else None,
                 )
                 summary = privacy.protect(state).value
+            if review := reviews.get(anchor["position"]):
+                summary = review.notice if review.replaced else review.notice + "\n" + summary
+                summary = privacy.protect(summary).value
             results.append({"session_ref": PREFIX + anchor["receipt_id"], "summary": summary})
         return results
 
