@@ -315,7 +315,10 @@ def test_cache_never_migrates_another_file_via_link(tmp_path, link):
     assert not source.read_bytes()
 
 
-def test_locked_cache_stays_disabled_across_process_reopen_until_fresh_preflight(tmp_path):
+@pytest.mark.parametrize("lock_type", ["IMMEDIATE", "EXCLUSIVE"])
+def test_locked_cache_stays_disabled_across_process_reopen_until_fresh_preflight(
+    tmp_path, lock_type
+):
     import sqlite3
     from contextlib import closing
 
@@ -327,9 +330,12 @@ def test_locked_cache_stays_disabled_across_process_reopen_until_fresh_preflight
     cache.put(*key, {"items": [1]})
     pending = cache.begin()
     with closing(sqlite3.connect(cache.path)) as lock:
-        lock.execute("BEGIN IMMEDIATE")
-        pending.observe(_session(ledger, sequence=2))
-        assert pending.get(*key) is None
+        lock.execute(f"BEGIN {lock_type}")
+        if lock_type == "EXCLUSIVE":
+            assert cache.begin() is None
+        else:
+            pending.observe(_session(ledger, sequence=2))
+            assert pending.get(*key) is None
     reloaded = _cache(tmp_path, *ids)
     assert reloaded.get(*key) is None
     fresh = reloaded.begin()

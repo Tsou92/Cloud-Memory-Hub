@@ -148,6 +148,11 @@ class ReadCache:
                 ):
                     return None
                 return CacheAttempt(self, self._state(db)[0])
+        except sqlite3.OperationalError:
+            # Even reading the preflight epoch can fail under an exclusive lock.
+            # Do not let a later outage expose old rows after that unchecked read.
+            self._block()
+            return None
         except _CACHE_ERRORS:
             return None
 
