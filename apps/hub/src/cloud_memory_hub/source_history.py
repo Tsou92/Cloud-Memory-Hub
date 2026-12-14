@@ -17,6 +17,7 @@ from cloud_memory_hub.agent_access import AgentAccessError, decode_handoff
 from cloud_memory_hub.events import canonical_uuid
 from cloud_memory_hub.original_archive import validate_original
 from cloud_memory_hub.privacy import CredentialFilter, PrivacyError
+from cloud_memory_hub.project_state import is_status_query, project_status
 from cloud_memory_hub.read_contract import SESSION_MARKDOWN_CHARS
 from cloud_memory_hub.remote_access import AccessError
 from cloud_memory_hub.remote_ingest import Conversation, Operation
@@ -581,10 +582,11 @@ class SourceHistory:
             )
             summary = privacy.protect(summary).value
             prepared.append((summary, anchor, excerpts))
-        if not query or _is_continuation_query(query):
+        show_status = is_status_query(query)
+        if show_status or not query or _is_continuation_query(query):
             # "Continue" is a request for recency, not a topic in an older transcript.
             prepared.sort(key=lambda item: item[1]["position"], reverse=True)
-            selected = prepared[:1] if query else prepared[:limit]
+            selected = prepared[:limit] if show_status or not query else prepared[:1]
         else:
             # Keep the subject of a specific request, e.g. "继续备份" or "continue design".
             query = _CONTINUATION_PREFIX.sub("", query)
@@ -634,10 +636,16 @@ class SourceHistory:
             evidence[anchor["position"]] = anchor
             evidence.update((row["position"], row) for _, row in excerpts.values())
         self._confirm_session_rows(scope_id, evidence)
-        return [
-            {"session_ref": PREFIX + anchor["receipt_id"], "summary": summary}
-            for summary, anchor, _ in selected
-        ]
+        results = []
+        for summary, anchor, excerpts in selected:
+            if show_status:
+                state = project_status(
+                    excerpts["user"][0] if "user" in excerpts else None,
+                    excerpts["assistant"][0] if "assistant" in excerpts else None,
+                )
+                summary = privacy.protect(state).value
+            results.append({"session_ref": PREFIX + anchor["receipt_id"], "summary": summary})
+        return results
 
     def _session_markdown(self, scope_id, *, session_ref, cursor, privacy):
         try:
