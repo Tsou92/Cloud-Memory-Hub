@@ -121,7 +121,7 @@
 | 后续项 | 当前边界与后续验收 |
 | --- | --- |
 | 七类已支持入口的实机 GUI 验收与新增宿主 | 当前已接入 Claude Code、Codex、OpenCode、Antigravity、DeepSeek Harness、WorkBuddy 与 Hermes（见 [ADR-0082](adr/0082-device-automatic-memory.md)），按宿主分别区分历史导入、增量采集、自动写入、按需读取与已有对话下一轮读取证据；DSH Desktop、Antigravity.app、WorkBuddy.app 与 Windows Codex 桌面已登录 GUI 端到端验证仍待补齐，逐项矩阵与可执行清单见[实机 GUI 验收手册](reviews/2026-12-09-gui-verification-matrix.md)。按已确认范围：放弃 Cherry Studio，Cursor／Windsurf 明确延期。 |
-| 离线读取缓存与跨端规则广播 | 基础离线读取已实现：显式读取在本机缓存上次成功回复，30 天过期，权限与删除类错误不被掩盖（ADR-0073）。仍未实现忘记／删除规则向离线客户端的广播，缓存副本保留到过期或手动删除。 |
+| 离线读取缓存与跨端规则广播 | 基础离线读取已实现：显式读取在本机缓存上次成功回复，30 天过期，权限与删除类错误不被掩盖（ADR-0073）。开发分支已加入重连时按项目核对和废弃旧回复（[ADR-0084](adr/0084-offline-cache-invalidation.md)）。离线期间、旧客户端和双机实测的限制仍保留。 |
 | 完整历史导入与附件；费用统计 | 历史导入已支持按 `source_root` 显式导入 Claude Code／Codex（v0.1.11）、DSH（v0.1.13）与 T3 Code（`t3-code`）；本地 PDF 文本层与纯文本附件抽取已随 v0.1.13 发布（默认关闭，原件不进入 Hub）。仍缺 OpenCode／WorkBuddy／Hermes／独立 Antigravity 历史导入、图片／扫描件 OCR 与外部视觉解析，以及初次导入与日常运行的用量分列。基础用量与费用估算已在 0.1.8／0.1.10 发布。 |
 | 复杂治理及全域灾难恢复 | 保留既有来源证明、未知写入、历史日志与备份副本治理要求，另开明确验收范围；首版只声明已验证的记录类型和受控恢复路径。 |
 | 平台聚焦与分发流水线 | 客户端明确聚焦 **Apple Silicon Mac（arm64）与 Windows（amd64）**；Intel Mac、Linux 客户端与商业化云 SaaS 延期。v0.1.30 发行页已有 Linux amd64 和 arm64 镜像归档。GHCR 匿名拉取及 arm64 NAS 真机烟测独立验收。 |

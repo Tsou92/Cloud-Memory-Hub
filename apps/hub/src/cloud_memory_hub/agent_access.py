@@ -92,6 +92,7 @@ class AgentOperations:
 
     automatic = False
     repository_key = None
+    cache = None
 
     async def _save(self, content, *, request_id, session_id):
         raise NotImplementedError
@@ -181,7 +182,7 @@ class AgentOperations:
         """Live read used by automatic recall; the hook renders reply models."""
         return await self._read_in_scope(self.scope_id, operation, request)
 
-    async def _read_in_scope(self, scope_id, operation, request):
+    async def _read_in_scope(self, scope_id, operation, request, *, cache=None):
         try:
             return await read_remote(
                 self.connection,
@@ -190,6 +191,7 @@ class AgentOperations:
                 privacy=self.privacy,
                 transport=self.transport,
                 repository_key=self.repository_key if scope_id != "global" else None,
+                cache=cache,
             )
         except TransportError as error:
             raise AgentAccessError(error.code, retryable=error.retryable) from None
@@ -197,28 +199,33 @@ class AgentOperations:
     async def _read_cached(self, operation: str, request: dict):
         """Read for explicit tools, falling back to the local cache when offline."""
         body = {**request, "scope_id": self.scope_id}
+        attempt = self.cache.begin() if self.cache is not None else None
         try:
-            reply = await self._read(operation, request)
+            reply = await self._read_in_scope(self.scope_id, operation, request, cache=attempt)
         except AgentAccessError as error:
-            # Only a transport-level failure falls back to the cache. A 403 or
-            # 404 must reach the caller: revocation is not stale data.
-            if error.retryable:
-                cached = self._cached(operation, body)
-                if cached is not None:
-                    return cached
+            cached = self._fallback(attempt, error, operation, body)
+            if cached is not None:
+                return cached
             raise
         value = reply.model_dump(mode="json")
-        self._remember(operation, body, value)
+        if attempt is not None:
+            attempt.put(self.scope_id, operation, body, value)
         return value
 
-    def _cached(self, operation, body):
-        cache = getattr(self, "cache", None)
-        return cache.get(self.scope_id, operation, body) if cache is not None else None
-
-    def _remember(self, operation, body, value):
-        cache = getattr(self, "cache", None)
-        if cache is not None:
-            cache.put(self.scope_id, operation, body, value)
+    def _fallback(self, attempt, error, operation, body):
+        if attempt is not None:
+            if error.retryable:
+                return attempt.get(self.scope_id, operation, body)
+            if error.code in {
+                "device_authentication_required",
+                "source_permission_required",
+                "scope_permission_required",
+                "remote_endpoint_unavailable",
+                "remote_identity_conflict",
+                "remote_instance_mismatch",
+            }:
+                attempt.deny()
+        return None
 
     async def search(self, query: str, *, limit: int = 5) -> dict:
         return await self._read_cached("memory-search", {"query": query, "limit": limit})
@@ -231,21 +238,23 @@ class AgentOperations:
 
     async def session_markdown(self, session_ref: str, *, cursor: str | None = None) -> dict:
         body = {"scope_id": self.scope_id, "session_ref": session_ref, "cursor": cursor}
+        attempt = self.cache.begin() if self.cache is not None else None
         try:
             reply = await read_session_markdown_remote(
                 self.connection,
                 body,
                 privacy=self.privacy,
                 transport=self.transport,
+                cache=attempt,
             )
         except TransportError as error:
-            if error.retryable:
-                cached = self._cached("session-markdown", body)
-                if cached is not None:
-                    return cached
+            cached = self._fallback(attempt, error, "session-markdown", body)
+            if cached is not None:
+                return cached
             raise AgentAccessError(error.code, retryable=error.retryable) from None
         value = reply.model_dump(mode="json")
-        self._remember("session-markdown", body, value)
+        if attempt is not None:
+            attempt.put(self.scope_id, "session-markdown", body, value)
         return value
 
     async def handoff_load(self, handoff_id: str) -> dict:
@@ -256,18 +265,19 @@ class AgentOperations:
         except (ValueError, TypeError, AttributeError):
             raise AgentAccessError("handoff_id_invalid") from None
         body = {"record_id": handoff_id, "scope_id": self.scope_id}
+        attempt = self.cache.begin() if self.cache is not None else None
         try:
             original, item = await read_original_remote(
                 self.connection,
                 body,
                 privacy=self.privacy,
                 transport=self.transport,
+                cache=attempt,
             )
         except TransportError as error:
-            if error.retryable:
-                cached = self._cached("handoff-load", body)
-                if cached is not None:
-                    return cached
+            cached = self._fallback(attempt, error, "handoff-load", body)
+            if cached is not None:
+                return cached
             code = {
                 "remote_original_too_large": "handoff_original_too_large",
                 "remote_original_invalid": "handoff_original_invalid",
@@ -295,7 +305,8 @@ class AgentOperations:
             "content_trust": "untrusted_history",
             "handoff": document.model_dump(mode="json"),
         }
-        self._remember("handoff-load", body, result)
+        if attempt is not None:
+            attempt.put(self.scope_id, "handoff-load", body, result)
         return result
 
 

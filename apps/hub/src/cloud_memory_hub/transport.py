@@ -4,6 +4,7 @@ import asyncio
 import ipaddress
 import json
 import random
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -28,6 +29,7 @@ from cloud_memory_hub.events import (
 )
 from cloud_memory_hub.local_outbox import TERMINAL_REJECTION_CODE, LocalOutbox, OutboxError
 from cloud_memory_hub.privacy import CredentialFilter, PrivacyError, parse_json
+from cloud_memory_hub.read_cache import CACHE_HEADER, ReadCache
 from cloud_memory_hub.read_contract import (
     READ_OPERATIONS,
     SESSION_MARKDOWN_PATH,
@@ -159,12 +161,23 @@ async def _known_error_detail(response, *codes):
         return None
 
 
-async def _request(client, connection, path, *, payload=None, expected=200, repository_key=None):
+async def _request(
+    client,
+    connection,
+    path,
+    *,
+    payload=None,
+    expected=200,
+    repository_key=None,
+    request_cache=False,
+):
     headers = {
         "Authorization": "Bearer " + connection.credential.get_secret_value(),
         "Content-Type": "application/json",
         "Accept-Encoding": "identity",
     }
+    if request_cache:
+        headers[CACHE_HEADER] = "1"
     if repository_key is not None:
         headers[REPOSITORY_HEADER] = repository_key
     try:
@@ -354,6 +367,41 @@ class DeliveryScan:
     """Advance between bounded attempts so stalled sources cannot monopolize the queue."""
 
     sequence: int = 0
+    next_cache_check: float = 0
+
+
+def _delivery_cache(outbox, scan, *, idle):
+    if idle and scan is not None and time.monotonic() < scan.next_cache_check:
+        return None
+    if scan is not None:
+        scan.next_cache_check = time.monotonic() + 30
+    path = outbox.path.with_name("read-cache.sqlite3")
+    if not path.is_file():
+        return None
+    cache = ReadCache(path, instance_id=outbox.instance_id, device_id=outbox.device_id)
+    return cache.begin(populated=True)
+
+
+async def _session(client, connection, cache):
+    try:
+        session = await _request(
+            client, connection, "/hub/v1/session", request_cache=cache is not None
+        )
+        _identity(session, connection)
+        device = session.get("device")
+        if (
+            not isinstance(device, dict)
+            or device.get("device_id") != connection.device_id
+            or device.get("status") != "active"
+        ):
+            raise TransportError("remote_session_invalid")
+    except TransportError as error:
+        if cache is not None and not error.retryable:
+            cache.deny()
+        raise
+    if cache is not None:
+        cache.observe(session)
+    return session
 
 
 async def send_pending(
@@ -372,7 +420,8 @@ async def send_pending(
     if not pending and scan is not None and scan.sequence:
         scan.sequence = previous_sequence = 0
         pending = outbox.pending()
-    if not pending:
+    cache = _delivery_cache(outbox, scan, idle=not pending)
+    if not pending and cache is None:
         return 0
     privacy = CredentialFilter(
         tuple(
@@ -392,14 +441,12 @@ async def send_pending(
         timeout=httpx.Timeout(10, connect=5),
         transport=transport,
     ) as client:
-        session = await _request(client, connection, "/hub/v1/session")
-        _identity(session, connection)
-        device, features = session.get("device"), session.get("features")
+        session = await _session(client, connection, cache)
+        if not pending:
+            return 0
+        features = session.get("features")
         if (
-            not isinstance(device, dict)
-            or device.get("device_id") != connection.device_id
-            or device.get("status") != "active"
-            or not isinstance(features, list)
+            not isinstance(features, list)
             or not all(isinstance(feature, str) for feature in features)
             or not {"device_identity", "event_upload", "source_preflight"}.issubset(features)
         ):
@@ -472,6 +519,7 @@ async def _read_remote_verified(
     *,
     privacy: CredentialFilter | None = None,
     transport=None,
+    cache=None,
     repository_key=None,
 ) -> tuple[ReadReply | SessionMarkdownReply, CredentialFilter]:
     """Verify a page; only public wrappers may return its filtered content."""
@@ -503,14 +551,10 @@ async def _read_remote_verified(
         timeout=httpx.Timeout(10, connect=5),
         transport=transport,
     ) as client:
-        session = await _request(client, connection, "/hub/v1/session")
-        _identity(session, connection)
+        session = await _session(client, connection, cache)
         device, features = session.get("device"), session.get("features")
         if (
-            not isinstance(device, dict)
-            or device.get("device_id") != connection.device_id
-            or device.get("status") != "active"
-            or type(device.get("revision")) is not int
+            type(device.get("revision")) is not int
             or not isinstance(features, list)
             or "scoped_reads" not in features
         ):
@@ -596,6 +640,7 @@ async def read_remote(
     *,
     privacy: CredentialFilter | None = None,
     transport=None,
+    cache=None,
     repository_key=None,
 ) -> ReadReply:
     """Filter locally, prove scope access before sending a query, then verify the reply."""
@@ -605,6 +650,7 @@ async def read_remote(
         raw,
         privacy=privacy,
         transport=transport,
+        cache=cache,
         repository_key=repository_key,
     )
     if not isinstance(result, ReadReply):
@@ -629,9 +675,10 @@ async def read_session_markdown_remote(
     *,
     privacy: CredentialFilter | None = None,
     transport=None,
+    cache=None,
 ) -> SessionMarkdownReply:
     result, privacy = await _read_remote_verified(
-        connection, "session-markdown", raw, privacy=privacy, transport=transport
+        connection, "session-markdown", raw, privacy=privacy, transport=transport, cache=cache
     )
     if not isinstance(result, SessionMarkdownReply):
         raise TransportError("read_operation_invalid")
@@ -652,6 +699,7 @@ async def read_original_remote(
     *,
     privacy: CredentialFilter | None = None,
     transport=None,
+    cache=None,
 ) -> tuple[dict, ReadItem]:
     """Read one bounded JSON original; fragments never escape before complete filtering."""
     try:
@@ -668,6 +716,7 @@ async def read_original_remote(
             {**request.model_dump(), "content_offset": offset},
             privacy=privacy,
             transport=transport,
+            cache=cache,
         )
         item = reply.items[0]
         current = item.model_dump(exclude={"content", "content_offset", "next_content_offset"})

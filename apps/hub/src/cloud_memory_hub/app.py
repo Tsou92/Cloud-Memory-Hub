@@ -189,6 +189,7 @@ def create_hub(config: HubConfig):
         previews,
         executor,
         admission=sdk_admission,
+        cache_heads=governance.journal.cache_heads,
         public_origin=config.public_origin,
     )
     remote_mcp = RemoteMCP(config, ingest, remote_api)

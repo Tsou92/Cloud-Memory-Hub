@@ -1,6 +1,7 @@
 """Offline reads serve the last reply only for retryable transport failures."""
 
 import asyncio
+import json
 import os
 from uuid import uuid4
 
@@ -154,3 +155,161 @@ def test_without_a_cache_a_transport_failure_still_raises(tmp_path, monkeypatch)
     monkeypatch.setattr("cloud_memory_hub.agent_access.read_remote", offline)
     with pytest.raises(AgentAccessError):
         asyncio.run(access.search("synthetic"))
+
+
+def _session(ledger, *, sequence=1, revision=1):
+    return {
+        "device": {
+            "revision": revision,
+            "grants": [
+                {"scope_id": scope, "permissions": ["history:read"]}
+                for scope in ("global", "project")
+            ],
+        },
+        "read_cache": {
+            "ledger_id": ledger,
+            "scopes": {"global": [sequence, "a" * 64], "project": [0, "b" * 64]},
+        },
+    }
+
+
+def test_scoped_watermarks_fence_delayed_pages_and_other_processes(tmp_path):
+    ids = _ids()
+    cache = _cache(tmp_path, *ids)
+    ledger = str(uuid4())
+    read = cache.begin()
+    read.observe(_session(ledger))
+    for scope in ("global", "project"):
+        read.put(scope, "history-list", {}, {"items": [1]})
+    pending = cache.begin()
+    reconnected = _cache(tmp_path, *ids).begin()
+    reconnected.observe(_session(ledger, sequence=2))
+    pending.observe(_session(ledger))
+    pending.put("global", "history-list", {}, {"items": [2]})
+    read.put("global", "history-list", {}, {"items": [3]})
+    assert read.get("global", "history-list", {}) is None
+    assert cache.get("global", "history-list", {}) is None
+    assert cache.get("project", "history-list", {})["items"] == [1]
+    paged = cache.begin()
+    paged.observe(_session(ledger, sequence=2))
+    paged.observe(_session(ledger, sequence=3))
+    paged.put("global", "handoff-load", {}, {"items": [4]})
+    assert cache.get("global", "handoff-load", {}) is None
+    cache.begin().observe(_session(ledger, sequence=3, revision=2))
+    assert cache.get("project", "history-list", {}) is None
+
+
+@pytest.mark.parametrize(
+    "change", ["older", "fork", "ledger", "missing", "invalid", "denied", "revision"]
+)
+def test_cache_cannot_downgrade_or_repopulate_after_denial(tmp_path, change):
+    ids = _ids()
+    other = _cache(tmp_path, *_ids())
+    cache = _cache(tmp_path, *ids)
+    ledger = str(uuid4())
+    key = ("global", "memory-search", {"query": "example"})
+    other.put(*key, {"items": [1]})
+    cache.begin().observe(_session(ledger, revision=2))
+    cache.put(*key, {"items": [2]})
+    late = cache.begin()
+    session = _session(ledger, revision=2)
+    if change == "older":
+        session["read_cache"]["scopes"]["global"][0] = 0
+    if change == "fork":
+        session["read_cache"]["scopes"]["global"][1] = "b" * 64
+    if change == "ledger":
+        session["read_cache"]["ledger_id"] = str(uuid4())
+    if change == "missing":
+        del session["read_cache"]
+    if change == "invalid":
+        del session["read_cache"]["scopes"]["project"]
+    if change == "revision":
+        session["device"]["revision"] = 1
+    update = cache.begin()
+    if change == "denied":
+        update.deny()
+    else:
+        update.observe(session)
+    update.put(*key, {"items": [3]})
+    late.observe(_session(ledger, revision=2))
+    late.put(*key, {"items": [4]})
+    assert _cache(tmp_path, *ids).get(*key) is None
+    assert other.get(*key)["items"] == [1]
+
+
+def test_v1_is_discarded_but_unknown_versions_are_not_modified(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    path = tmp_path / "read-cache.sqlite3"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE read_cache(reply_json TEXT)")
+        db.execute("INSERT INTO read_cache VALUES ('obsolete')")
+        db.execute("PRAGMA user_version=1")
+    cache = _cache(tmp_path, *_ids())
+    assert cache.begin(populated=True) is None
+    with closing(sqlite3.connect(path)) as db, db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='read_cache'").fetchall()
+        db.execute("PRAGMA user_version=3")
+    before = path.read_bytes()
+    assert _cache(tmp_path, *_ids()).begin() is None
+    assert path.read_bytes() == before
+
+
+def test_idle_watch_only_probes_populated_cache_and_observes_revocation(tmp_path):
+    from cloud_memory_hub.transport import DeliveryScan, send_pending
+    from httpx import ByteStream, MockTransport, Response
+
+    ids = _ids()
+    cache = _cache(tmp_path, *ids)
+    access = _access(tmp_path, cache, *ids)
+    calls = []
+    ledger = str(uuid4())
+
+    def handle(request):
+        calls.append(request.url.path)
+        if len(calls) > 1:
+            return Response(401)
+        session = _session(ledger)
+        session["device"].update(device_id=ids[1], status="active")
+        body = json.dumps({**session, "instance_id": ids[0], "protocol_version": 1})
+        return Response(
+            200, headers={"content-type": "application/json"}, stream=ByteStream(body.encode())
+        )
+
+    scan = DeliveryScan()
+
+    def sync():
+        return asyncio.run(
+            send_pending(
+                access.connection, access.outbox, scan=scan, transport=MockTransport(handle)
+            )
+        )
+
+    assert sync() == 0 and not calls
+    cache.begin().observe(_session(ledger))
+    cache.put("global", "history-list", {}, {"items": [1]})
+    scan.next_cache_check = 0
+    assert sync() == 0
+    assert sync() == 0
+    assert calls == ["/hub/v1/session"]
+    scan.next_cache_check = 0
+    with pytest.raises(TransportError, match="device_authentication_required"):
+        sync()
+    assert cache.begin(populated=True) is None
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("link", ["symlink", "hardlink"])
+def test_cache_never_migrates_another_file_via_link(tmp_path, link):
+    source = tmp_path / "other"
+    source.write_bytes(b"")
+    target = tmp_path / "read-cache.sqlite3"
+    if link == "symlink":
+        target.symlink_to(source)
+    else:
+        target.hardlink_to(source)
+    cache = _cache(tmp_path, *_ids())
+    assert cache.begin() is None
+    assert not source.read_bytes()

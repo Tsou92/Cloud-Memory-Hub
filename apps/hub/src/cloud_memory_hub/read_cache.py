@@ -1,16 +1,4 @@
-"""Plaintext local cache of the last successful read replies.
-
-The connector talks to the Hub over HTTP, so a NAS that is rebooting, asleep or
-off the network leaves every read unavailable. This cache keeps the last reply
-per read request and serves it only when the transport itself failed with a
-retryable error; a 403/404/422 still reaches the caller so revocation and
-authorization changes are never masked by stale data.
-
-The file lives next to the outbox in the private state directory and is
-plaintext. Cached replies carry the same warning as live history: they are
-untrusted data, and each served reply is marked with `served_from_cache` and
-`cached_at` so the agent can say how old it is.
-"""
+"""Private plaintext replies for explicit tools. See ADR-0073 and ADR-0084."""
 
 from __future__ import annotations
 
@@ -18,116 +6,270 @@ import hashlib
 import json
 import os
 import sqlite3
+import stat
 import time
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Annotated
+from uuid import uuid4
+
+from pydantic import UUID4, BaseModel, ConfigDict, Field, StrictInt
+
+from cloud_memory_hub.sqlite_connection import TrackedSQLiteConnection
 
 MAX_ENTRIES = 5000
 MAX_AGE_SECONDS = 30 * 24 * 3600
+CACHE_HEADER = "X-CMH-Read-Cache"
+_BINDING = "instance_id=? AND device_id=?"
+_CACHE_ERRORS = (OSError, sqlite3.Error, ValueError, TypeError, OverflowError)
+
+
+def readable_scopes(device):
+    return {
+        grant["scope_id"]
+        for grant in device["grants"]
+        if {"history:read", "memory:read"}.intersection(grant["permissions"])
+    }
+
+
+class _Watermarks(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: StrictInt = Field(ge=1)
+    ledger_id: UUID4
+    scopes: dict[
+        str,
+        tuple[Annotated[StrictInt, Field(ge=0)], Annotated[str, Field(pattern="^[0-9a-f]{64}$")]],
+    ]
+
+    def follows(self, previous):
+        if self.ledger_id != previous.ledger_id or self.revision < previous.revision:
+            return False
+        for scope in self.scopes.keys() & previous.scopes.keys():
+            before, after = previous.scopes[scope], self.scopes[scope]
+            if after != before and after[0] <= before[0]:
+                return False
+        return True
 
 
 class ReadCache:
     def __init__(self, path: Path, *, instance_id: str, device_id: str):
         self.path = Path(path)
-        self.instance_id = instance_id
-        self.device_id = device_id
-        self._prepare()
-
-    def _prepare(self):
+        self.binding = (instance_id, device_id)
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            with self._connect() as connection:
-                connection.execute(
-                    "CREATE TABLE IF NOT EXISTS read_cache ("
-                    "cache_key TEXT PRIMARY KEY,"
-                    "instance_id TEXT NOT NULL,"
-                    "device_id TEXT NOT NULL,"
-                    "scope_id TEXT NOT NULL,"
-                    "operation TEXT NOT NULL,"
-                    "request_json TEXT NOT NULL,"
-                    "reply_json TEXT NOT NULL,"
-                    "cached_at INTEGER NOT NULL)"
+            if self.path.is_file():
+                with self._transaction(prepare=True) as db:
+                    if (
+                        db.execute("PRAGMA user_version").fetchone()[0] == 2
+                        and db.execute(
+                            f"SELECT 1 FROM cache_state WHERE {_BINDING}", self.binding
+                        ).fetchone()
+                    ):
+                        os.chmod(self.path, 0o600)
+                        return
+            with self._transaction(write=True, prepare=True) as db:
+                # A v1 reply has no provable governance position. Do not reuse it.
+                db.execute("DROP TABLE IF EXISTS read_cache")
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS replies (cache_key TEXT PRIMARY KEY,"
+                    "instance_id TEXT NOT NULL,device_id TEXT NOT NULL,scope_id TEXT NOT NULL,"
+                    "reply_json TEXT NOT NULL,cached_at INTEGER NOT NULL)"
                 )
-                connection.execute("PRAGMA user_version=1")
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS cache_state (instance_id TEXT NOT NULL,"
+                    "device_id TEXT NOT NULL,epoch TEXT NOT NULL,watermarks TEXT,"
+                    "PRIMARY KEY(instance_id,device_id))"
+                )
+                db.execute(
+                    "INSERT OR IGNORE INTO cache_state VALUES (?,?,?,NULL)",
+                    (*self.binding, uuid4().hex),
+                )
+                db.execute("PRAGMA user_version=2")
             os.chmod(self.path, 0o600)
-        except (OSError, sqlite3.Error):
-            # A cache that cannot be created only disables offline reads.
+        except _CACHE_ERRORS:
             pass
 
-    def _connect(self):
-        return sqlite3.connect(self.path, timeout=5)
+    @contextmanager
+    def _transaction(self, *, write=False, prepare=False):
+        try:
+            info = self.path.lstat()
+        except FileNotFoundError:
+            if not prepare:
+                raise
+        else:
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError("unsafe_read_cache")
+        with (
+            closing(sqlite3.connect(self.path, timeout=1, factory=TrackedSQLiteConnection)) as db,
+            db,
+        ):
+            db.execute("PRAGMA secure_delete=ON")
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version != 2 and not (prepare and version in (0, 1)):
+                raise ValueError("unsupported_cache_version")
+            if prepare and version in (0, 1):
+                tables = {
+                    row[0]
+                    for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                }
+                if tables - {"read_cache"}:
+                    raise ValueError("unknown_cache_database")
+            yield db
 
     def _key(self, scope_id, operation, request):
         payload = json.dumps(
-            {
-                "instance_id": self.instance_id,
-                "device_id": self.device_id,
-                "scope_id": scope_id,
-                "operation": operation,
-                "request": request,
-            },
+            [*self.binding, scope_id, operation, request],
             sort_keys=True,
             separators=(",", ":"),
             ensure_ascii=False,
         )
         return hashlib.sha256(payload.encode()).hexdigest()
 
-    def get(self, scope_id, operation, request):
-        """Return the cached reply for this exact request, or None."""
-        key = self._key(scope_id, operation, request)
-        try:
-            with self._connect() as connection:
-                row = connection.execute(
-                    "SELECT reply_json,cached_at FROM read_cache WHERE cache_key=?", (key,)
-                ).fetchone()
-        except (OSError, sqlite3.Error):
-            return None
-        if row is None:
-            return None
-        reply, cached_at = row
-        if time.time() - int(cached_at) > MAX_AGE_SECONDS:
-            return None
-        try:
-            value = json.loads(reply)
-        except (TypeError, ValueError):
-            return None
-        if not isinstance(value, dict):
-            return None
-        value["served_from_cache"] = True
-        value["cached_at"] = datetime.fromtimestamp(int(cached_at), UTC).isoformat()
-        return value
+    def _state(self, db):
+        epoch, raw = db.execute(
+            f"SELECT epoch,watermarks FROM cache_state WHERE {_BINDING}", self.binding
+        ).fetchone()
+        return epoch, _Watermarks.model_validate_json(raw) if raw is not None else None
 
-    def put(self, scope_id, operation, request, reply):
-        """Store one successful reply. Failures are ignored: reads still work."""
+    def begin(self, *, populated=False):
+        """Capture a local epoch before the first HTTP request, never hold a lock over I/O."""
+        try:
+            with self._transaction() as db:
+                if (
+                    populated
+                    and not db.execute(
+                        f"SELECT 1 FROM replies WHERE {_BINDING} LIMIT 1", self.binding
+                    ).fetchone()
+                ):
+                    return None
+                return CacheAttempt(self, self._state(db)[0])
+        except _CACHE_ERRORS:
+            return None
+
+    def _sync(self, observed, *, expected=None):
+        with self._transaction(write=True) as db:
+            epoch, prior = self._state(db)
+            concurrent = expected != epoch
+            if observed is not None and prior is not None and not observed.follows(prior):
+                if concurrent:
+                    return None
+                observed = None
+            if observed is not None and observed == prior:
+                return None if concurrent else epoch
+            if observed is None or prior is None or prior.revision != observed.revision:
+                db.execute(f"DELETE FROM replies WHERE {_BINDING}", self.binding)
+            else:
+                db.executemany(
+                    f"DELETE FROM replies WHERE {_BINDING} AND scope_id=?",
+                    [
+                        (*self.binding, scope)
+                        for scope, head in prior.scopes.items()
+                        if observed.scopes.get(scope) != head
+                    ],
+                )
+            epoch = uuid4().hex
+            db.execute(
+                "UPDATE cache_state SET epoch=?,watermarks=COALESCE(?,watermarks) "
+                f"WHERE {_BINDING}",
+                (
+                    epoch,
+                    observed.model_dump_json() if observed is not None else None,
+                    *self.binding,
+                ),
+            )
+            return epoch if observed is not None and not concurrent else None
+
+    def get(self, scope_id, operation, request, *, epoch=None):
+        try:
+            key = self._key(scope_id, operation, request)
+            with self._transaction() as db:
+                if epoch is not None and epoch != self._state(db)[0]:
+                    return None
+                row = db.execute(
+                    "SELECT reply_json,cached_at FROM replies WHERE cache_key=?", (key,)
+                ).fetchone()
+            if row is None:
+                return None
+            reply, cached_at = row
+            if type(cached_at) is not int or not 0 <= time.time() - cached_at <= MAX_AGE_SECONDS:
+                return None
+            value = json.loads(reply)
+            if not isinstance(value, dict):
+                return None
+            value["served_from_cache"] = True
+            value["cached_at"] = datetime.fromtimestamp(cached_at, UTC).isoformat()
+            return value
+        except _CACHE_ERRORS:
+            return None
+
+    def put(self, scope_id, operation, request, reply, *, epoch=None):
         if not isinstance(reply, dict):
             return
-        key = self._key(scope_id, operation, request)
-        now = int(time.time())
         try:
+            key = self._key(scope_id, operation, request)
+            now = int(time.time())
             encoded = json.dumps(reply, ensure_ascii=False, separators=(",", ":"))
-            with self._connect() as connection:
-                connection.execute(
-                    "INSERT OR REPLACE INTO read_cache VALUES (?,?,?,?,?,?,?,?)",
-                    (
-                        key,
-                        self.instance_id,
-                        self.device_id,
-                        scope_id,
-                        operation,
-                        json.dumps(request, sort_keys=True, ensure_ascii=False),
-                        encoded,
-                        now,
-                    ),
+            with self._transaction(write=True) as db:
+                if epoch is not None and epoch != self._state(db)[0]:
+                    return
+                db.execute(
+                    "INSERT OR REPLACE INTO replies VALUES (?,?,?,?,?,?)",
+                    (key, *self.binding, scope_id, encoded, now),
                 )
-                connection.execute(
-                    "DELETE FROM read_cache WHERE cached_at<?", (now - MAX_AGE_SECONDS,)
-                )
-                count = connection.execute("SELECT COUNT(*) FROM read_cache").fetchone()[0]
+                db.execute("DELETE FROM replies WHERE cached_at<?", (now - MAX_AGE_SECONDS,))
+                count = db.execute("SELECT COUNT(*) FROM replies").fetchone()[0]
                 if count > MAX_ENTRIES:
-                    connection.execute(
-                        "DELETE FROM read_cache WHERE cache_key IN ("
-                        "SELECT cache_key FROM read_cache ORDER BY cached_at ASC LIMIT ?)",
+                    db.execute(
+                        "DELETE FROM replies WHERE cache_key IN ("
+                        "SELECT cache_key FROM replies ORDER BY cached_at ASC LIMIT ?)",
                         (count - MAX_ENTRIES,),
                     )
-        except (OSError, sqlite3.Error, TypeError, ValueError):
+        except _CACHE_ERRORS:
             pass
+
+
+class CacheAttempt:
+    """One explicit read (possibly paged) or one delivery preflight."""
+
+    def __init__(self, cache, epoch):
+        self.cache = cache
+        self.epoch = epoch
+        self.seen = False
+
+    def observe(self, session):
+        try:
+            device = session["device"]
+            observed = _Watermarks(revision=device["revision"], **session["read_cache"])
+            if observed.scopes.keys() != readable_scopes(device):
+                raise ValueError("cache_scope_mismatch")
+        except (*_CACHE_ERRORS, KeyError):
+            self.deny()
+            return
+        try:
+            epoch = self.cache._sync(observed, expected=self.epoch)
+            # Never cache an original assembled across governance changes.
+            if self.epoch is None or (self.seen and epoch != self.epoch):
+                self.epoch = None
+            else:
+                self.epoch = epoch
+            self.seen = True
+        except _CACHE_ERRORS:
+            self.epoch = None
+
+    def deny(self):
+        self.epoch = None
+        try:
+            self.cache._sync(None)
+        except _CACHE_ERRORS:
+            pass
+
+    def get(self, *args):
+        if self.epoch is not None:
+            return self.cache.get(*args, epoch=self.epoch)
+        return None
+
+    def put(self, *args):
+        if self.epoch is not None:
+            self.cache.put(*args, epoch=self.epoch)
