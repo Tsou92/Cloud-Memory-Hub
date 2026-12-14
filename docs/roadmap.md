@@ -2,9 +2,17 @@
 
 按退出条件推进，时间估算在上游基线和数据规模实测后补充。任何阶段失败都记录证据、缩小原因并修正方案，不静默降低已确认需求。
 
-## 当前阶段：G3/G4 产品化与发行收敛（2026-12-09）
+## 当前阶段：跨设备接续与质量验证（2026-12-14）
 
-当前公开版为 `v0.1.28`（`5b5dac5`，2026-12-09 发布并已部署至日常 NAS）。`v0.1.14`～`v0.1.28` 在既有 G2/G3 闭环基础上连续交付了：
+当前正式版为 [v0.1.30](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.30)（`5754fbd`）。`v0.1.29` 已加入总览指标、部分召回和多架构发行流程，`v0.1.30` 修复 SQLite 游标延迟释放。下载页已有两种 Linux 架构的镜像归档。实际设备的运行版本与真机复验单独记录。
+
+1. 完成 [PR #68](https://github.com/Tsou92/Cloud-Memory-Hub/pull/68) 的调度回归与双机接续验收。用两台桌面电脑的已有会话验证“继续”、指定主题、迟到回答和单台补授权。按 FR-04 从发送端本轮结束计时，60 秒内另一端可用。实机未覆盖项继续保留。
+2. 在本地开发分支用 `make check-continuity` 评测已接纳的合成会话。验证项目近况、显式更正、冲突提示、来源与隔离，见 [ADR-0083](adr/0083-project-state-and-decision-conflicts.md) 和[接续验证记录](reviews/2026-12-14-continuity.md)。待合入和发版。
+3. 后续补齐离线端治理规则同步、升级失败回退演练和客户端验收。以[客户端验收矩阵](reviews/2026-12-09-gui-verification-matrix.md)记录各入口的实际覆盖，再评估 v0.2.0。
+
+## 2026-12-09 阶段记录
+
+当时公开版为 `v0.1.28`（`5b5dac5`，2026-12-09 发布并已部署至日常 NAS）。`v0.1.14`～`v0.1.28` 在既有 G2/G3 闭环基础上连续交付了：
 
 - **干净首装与受管更新（`v0.1.18`～`v0.1.21`）**：[ADR-0080](adr/0080-clean-first-run.md) 与 [ADR-0081](adr/0081-managed-release-updates.md)，提供 Apple Silicon Mac（arm64）与 Windows（amd64）自包含客户端安装包及受管升级检查，验证记录见[首装记录](reviews/2026-11-30-clean-first-run.md)和[更新记录](reviews/2026-11-30-managed-release-updates.md)。
 - **设备级自动记忆与七类入口覆盖（`v0.1.22`～`v0.1.24`）**：[ADR-0082](adr/0082-device-automatic-memory.md)，实现一次配对多宿主、Git 仓库指纹自动归属、跨设备私有「个人记忆」、接入诊断卡片、总览接纳趋势与持久上传回执，已覆盖 Claude Code、Codex、OpenCode、Antigravity、DeepSeek Harness、WorkBuddy 与 Hermes 七类客户端入口。
@@ -14,15 +22,9 @@
   - `v0.1.27`（`02acb14`）：改造 `OutputLineage` 读取展示为 33 条有界广度优先追溯并复用同作用域图缓存，修复记忆库详情失败时残留旧卡内容的问题。
   - `v0.1.28`（`5b5dac5`）：统一管理后台全部 6 处下拉框为自定义深色 `<Select>` 组件（支持视口自适应翻转、键盘导航与弹窗内 `Escape` 防误关）。
 
-正在筹备中的 `v0.1.29` 分支收敛项（**分支内准备中／尚未正式发版与实机验收**）：
-
-- **总览简化与真实长期记忆指标**：当前分支已提交总览卡片精简与空交接横幅隐藏（`b5fc955`），真实长期记忆／提炼进度指标仍在分支收敛准备中，待随 `v0.1.29` 合入并实测。
-- **自动召回并发、超时与诊断加固**：分支收敛准备中，待完成实现与隔离／实机验证。
-- **多架构 `linux/arm64` 与 GHCR 发行流水线准备**：流水线与镜像分发方案在分支准备中，正式发版前的多架构构建、GHCR 拉取及 `linux/arm64` 实机烟测仍待执行。
-
 当前确认的产品范围边界：聚焦 **Apple Silicon Mac（arm64）与 Windows（amd64）** 个人自托管体验；不再支持 Cherry Studio；Cursor／Windsurf、Linux 桌面客户端、Intel Mac 与商业化云 SaaS 明确延期；参赛分支保持独立不与主产品线耦合。
 
-仍未完成或尚未实机验证的项目（未执行项不计通过，逐项审计与可执行清单见[七类客户端能力审计与实机 GUI 验收手册](reviews/2026-12-09-gui-verification-matrix.md)）：DeepSeek Harness Desktop、Antigravity.app、WorkBuddy.app 与 Windows Codex 桌面客户端的已登录 GUI 端到端验收；GHCR 镜像分发与 `linux/arm64` NAS 多架构发行流水线实测；图片／扫描件 OCR 与外部视觉语义（本地 PDF 文本层／纯文本附件抽取已实现，默认关闭）；内部 `/backups` 加密（导出副本加密已实现）；离线端忘记／删除规则广播；双物理机全新客户端、Mac arm64 重装与升级失败回退复验。
+仍未完成或尚未实机验证的项目（未执行项不计通过，逐项审计与可执行清单见[七类客户端能力审计与实机 GUI 验收手册](reviews/2026-12-09-gui-verification-matrix.md)）：DeepSeek Harness Desktop、Antigravity.app、WorkBuddy.app 与 Windows Codex 桌面客户端的已登录 GUI 端到端验收；GHCR 匿名拉取与 `linux/arm64` NAS 真机验收；图片／扫描件 OCR 与外部视觉语义（本地 PDF 文本层／纯文本附件抽取已实现，默认关闭）；内部 `/backups` 加密（导出副本加密已实现）；离线端忘记／删除规则广播；双物理机全新客户端、Mac arm64 重装与升级失败回退复验。
 
 前序阶段记录（2026-11-18）：2026-11-10 的 G2 MVP 最小闭环已完成并持续可用：两机共享、通用 MCP／CLI／Skill 与 session handoff 均有实际证据。0.1.8～0.1.13 连续发布，离线读取缓存、Codex／DSH 历史导入、独立管理后台、用量与费用估算、自动定期备份、备份导出加密与本地附件文本抽取已上线。下方 2026-11-10 段落保留为当时记录。
 
