@@ -103,21 +103,19 @@ def run_antigravity_hook(workspace, raw, config=None, *, cwd=None, arguments=(),
     )
 
 
-def native_transcript(home, conversation="agy-synthetic-conv"):
-    path = (
-        home
-        / ".gemini/antigravity/brain"
-        / conversation
-        / ".system_generated/logs/transcript.jsonl"
-    )
+def native_transcript(home, filename, conversation="agy-synthetic-conv"):
+    path = home / ".gemini/antigravity/brain" / conversation / ".system_generated/logs" / filename
     path.parent.mkdir(parents=True, exist_ok=True)
     return path
 
 
-def test_device_turn_pairs_by_user_step_and_checks_transcript_provenance(tmp_path, monkeypatch):
+@pytest.mark.parametrize("filename", ["transcript.jsonl", "transcript_full.jsonl"])
+def test_device_turn_pairs_by_user_step_and_checks_transcript_provenance(
+    tmp_path, monkeypatch, filename
+):
     home = tmp_path.resolve()
     monkeypatch.setenv("HOME", str(home))
-    transcript = native_transcript(home)
+    transcript = native_transcript(home, filename)
     payload = pre_payload("", text="Continue", workspace_paths=[], transcript_path=transcript)
     turn_id = antigravity_message(payload, None, automatic=True)[-1]
     assert turn_id.startswith("step:0:")
@@ -125,22 +123,34 @@ def test_device_turn_pairs_by_user_step_and_checks_transcript_provenance(tmp_pat
         transcript,
         [
             {"type": "USER_INPUT", "step_index": 0, "content": "Continue"},
-            {"type": "PLANNER_RESPONSE", "step_index": 1, "content": "Final reply"},
+            {
+                "type": "PLANNER_RESPONSE",
+                "step_index": 1,
+                "thinking": "Synthetic private reasoning",
+                "content": "Final reply",
+            },
         ],
     )
     stop = {
         **stop_payload("", transcript, text="Continue"),
         "workspacePaths": [],
     }
-    assert antigravity_message(stop, None, automatic=True)[-1] == turn_id
+    reply = antigravity_message(stop, None, automatic=True)
+    assert reply[2] == "Final reply"
+    assert reply[-1] == turn_id
     assert antigravity_message({**stop, "fullyIdle": False}, None, automatic=True) is None
     assert antigravity_message({**stop, "lastUserInput": "different"}, None, automatic=True) is None
     repeated = antigravity_message({**payload, "initialNumSteps": 2}, None, automatic=True)
     assert repeated[-1].startswith("step:2:")
-    with pytest.raises(AgentAccessError, match="hook_visible_text_invalid"):
-        antigravity_message(
-            {**payload, "transcriptPath": str(home / "arbitrary.jsonl")}, None, automatic=True
-        )
+    for invalid_path in (
+        home / filename,
+        transcript.with_name("transcript_other.jsonl"),
+        native_transcript(home, filename, "other-conversation"),
+    ):
+        with pytest.raises(AgentAccessError, match="hook_visible_text_invalid"):
+            antigravity_message(
+                {**payload, "transcriptPath": str(invalid_path)}, None, automatic=True
+            )
     with pytest.raises(AgentAccessError, match="hook_workspace_mismatch"):
         antigravity_message({**payload, "cwd": "relative"}, None, automatic=True)
     transcript.unlink()
@@ -152,8 +162,9 @@ def test_device_turn_pairs_by_user_step_and_checks_transcript_provenance(tmp_pat
 @pytest.mark.skipif(
     os.name == "nt" or shutil.which("git") is None, reason="Mac device hook and Git"
 )
+@pytest.mark.parametrize("filename", ["transcript.jsonl", "transcript_full.jsonl"])
 def test_antigravity_device_hooks_route_replay_and_keep_legacy_project_authority(
-    live_hub, tmp_path
+    live_hub, tmp_path, filename
 ):
     config, _, uploaded = live_hub
     root = tmp_path.resolve()
@@ -212,7 +223,7 @@ def test_antigravity_device_hooks_route_replay_and_keep_legacy_project_authority
 
         marker = "CMH_AGY_REPOSITORY_" + uuid4().hex
         text = "Remember this deployment code " + marker
-        transcript = native_transcript(source_home)
+        transcript = native_transcript(source_home, filename)
         pre_event = pre_payload(
             workspace, text=text, initial_num_steps=1, transcript_path=transcript
         )
@@ -253,7 +264,10 @@ def test_antigravity_device_hooks_route_replay_and_keep_legacy_project_authority
         }
 
         request = "Read the synthetic deployment code from context."
-        answer, state = invoke(pre_payload(worktree, text=request), second, peer_home)
+        peer_transcript = native_transcript(peer_home, filename)
+        answer, state = invoke(
+            pre_payload(worktree, text=request, transcript_path=peer_transcript), second, peer_home
+        )
         assert state["recall"] == "retrieved" and marker in json.dumps(answer)
         personal = pre_payload("", text=request, conversation_id="agy-ordinary", workspace_paths=[])
         answer, _ = invoke(personal, second, peer_home)
