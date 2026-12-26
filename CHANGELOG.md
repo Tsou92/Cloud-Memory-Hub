@@ -6,6 +6,7 @@
 
 ## 未发布
 
+- 管理员登录、首次设置与改密按直连来源限速，并保留实例级保护。管理员可在改密时停用旧版 Bearer，已配对设备保持连接。升级默认保留兼容方式，迁移和回退详见[运行说明](docs/development-runtime.md)。
 - 控制台备份页默认生成加密导出和隔离演练命令。同实例回滚使用挂载原卷的一次性容器，管理员确认结果后再启动服务。
 - Claude Code、Codex、DSH 和 T3 Code 遇到不支持的媒体时，整条消息保留在本机，后续文本继续采集。可在命令输出查看跳过数量。开启附件文本抽取后的重读及降级限制见 [ADR-0086](docs/adr/0086-isolate-unsupported-media.md)。
 - Antigravity 设备钩子兼容 2.42.0 桌面端的 `transcript_full.jsonl` 和原有的 `transcript.jsonl`。两种文件都必须属于当前会话，钩子只采集用户提问和最终可见回复。

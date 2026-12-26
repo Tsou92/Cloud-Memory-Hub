@@ -197,6 +197,22 @@ class FirstInstallTests(unittest.TestCase):
         self.assertEqual(browser.args[0], ["/usr/bin/open", ORIGIN + "/hub/login"])
         self.assertNotIn(token, output.getvalue())
 
+    def test_session_only_admin_opens_login_without_copying_anything(self):
+        response = json.dumps({"origin": ORIGIN, "session_only": True}).encode()
+        with (
+            patch.object(install.sys, "platform", "darwin"),
+            patch.object(install, "remote_script", return_value=response),
+            patch.object(install.shutil, "which", return_value="/usr/bin/open"),
+            patch.object(
+                install.subprocess, "run", return_value=SimpleNamespace(returncode=0)
+            ) as launch,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertTrue(install.open_admin_entry(self.args, self.connector))
+        self.assertEqual(launch.call_count, 1)
+        self.assertEqual(launch.call_args.args[0], ["/usr/bin/open", ORIGIN + "/hub/login"])
+        self.assertNotIn("剪贴板", output.getvalue())
+
     def test_setup_proof_is_only_opened_for_the_expected_hub(self):
         proof = "a" * 64
         response = json.dumps({"origin": ORIGIN, "proof": proof}).encode()

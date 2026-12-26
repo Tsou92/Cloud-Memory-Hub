@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+from cloud_memory_hub import admin_credentials
 from cloud_memory_hub.config import read_private_file
 from cloud_memory_hub.events import canonical_uuid
 from cloud_memory_hub.onboarding.connect import parse_link, valid_origin
@@ -130,6 +131,9 @@ def main():
         origin = os.environ["CMH_PUBLIC_ORIGIN"]
         config_dir = Path(os.environ.get("CMH_CONFIG_DIR", "/config"))
         token = read_private_file(config_dir / "admin-token").decode("ascii").strip()
+        session_only = getattr(admin_credentials, "session_only_record", None)
+        if session_only and session_only(token):
+            raise InstallError("first_device_requires_console_pairing")
         with first_device_lock():
             result = provision(*arguments, origin, token, local=local)
         print(json.dumps(result))

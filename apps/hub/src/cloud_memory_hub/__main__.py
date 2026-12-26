@@ -96,8 +96,11 @@ def _main() -> None:
     parser.add_argument("--config-dir", type=Path)
     parser.add_argument("--governance-dir", type=Path)
     parser.add_argument("--writers-stopped", action="store_true")
+    parser.add_argument("--restore-admin-bearer", action="store_true")
     parser.add_argument("--operation-id")
     args = parser.parse_args()
+    if args.restore_admin_bearer and args.command != "reset-admin-password":
+        parser.error("--restore-admin-bearer requires reset-admin-password")
     if args.command == "update-worker":
         from cloud_memory_hub.update_worker import run_worker
 
@@ -177,7 +180,11 @@ def _main() -> None:
             parser.error("reset-admin-password requires --writers-stopped")
         new_password = sys.stdin.readline().rstrip("\n")
         try:
-            reset_admin_password(HubConfig.from_environment(), new_password)
+            reset_admin_password(
+                HubConfig.from_environment(),
+                new_password,
+                restore_admin_bearer=args.restore_admin_bearer,
+            )
         except AdminCredentialError:
             print("Administrator password was not changed; inspect the config volume.")
             raise SystemExit(2) from None

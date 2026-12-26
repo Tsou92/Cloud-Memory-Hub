@@ -18,6 +18,7 @@ export function generateAdminCredential(): string {
 export async function changeAdminCredential(
   current: string,
   next: string,
+  disableAdminBearer = false,
 ): Promise<void> {
   let response: Response;
   try {
@@ -30,6 +31,7 @@ export async function changeAdminCredential(
       body: JSON.stringify({
         current_credential: current,
         new_credential: next,
+        ...(disableAdminBearer ? { disable_admin_bearer: true } : {}),
       }),
       signal: AbortSignal.timeout(30000),
     });
@@ -87,7 +89,7 @@ export function credentialChangeMessage(error: unknown): string {
       return "请填写不同于当前凭证的新凭证。";
     if (error.code === "request_too_large")
       return "输入内容过长，请缩短后重试。";
-    if (error.code === "rate_limited") return "尝试次数过多，请稍后再试。";
+    if (error.code === "rate_limited") return "尝试次数过多，请等待一分钟再试。";
     if (error.code === "service_unavailable")
       return "暂时无法修改凭证，请稍后再试。";
   }

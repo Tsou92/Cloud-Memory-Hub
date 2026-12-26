@@ -57,17 +57,30 @@ docker compose exec hub /opt/cmh/venv/bin/python -m cloud_memory_hub setup-link
 
 不要把该输出粘贴到公开日志、Issue 或聊天。网页通过受限会话访问；容器重启后重新登录。模型配置界面来自上游，真实模型的测试／激活会访问相应提供商，当前验证使用未激活的合成配置。
 
+## 迁移管理员登录方式（开发分支）
+
+升级保留旧管理员 Bearer。先确认日常脚本已改用各自的设备凭证，管理操作可在网页完成。到「设置 → 账户与安全」改密，保存新密码并勾选停用旧版管理员 Bearer。未勾选时保持原有方式。核对所有旧浏览器已退出、新密码可以登录，以及原设备能继续连接。此后用网页配对，`--open-admin` 只打开登录页。遇到限速请等一分钟再试，同一代理后的用户可能共享等待窗口。兼容范围见 [ADR-0067](adr/0067-administrator-credential-change.md)。
+
+普通改密与离线重置均保持仅会话模式。若必须恢复旧版管理工具或退回不识别新记录的镜像，先在当前版本按下节停服重置，在 `--writers-stopped` 后显式增加 `--restore-admin-bearer`，设置全新密码。先验证恢复的管理入口和原设备连接，再回退。恢复兼容会重新允许管理员凭证文件用于 API，请限制文件访问。
+
 ## 忘记管理员密码
 
 忘记密码不等于丢失数据。密码只保护后台登录，与设备凭证、项目授权、记忆和加密密钥相互独立；重置不会让已连接的 Agent 断开。
 
-先停服，再用**同一个数据、配置和治理卷**执行重置。以下命令在 NAS 的安装目录执行（默认 `~/cloud-memory-hub-install`，安装器完成时会打印实际路径）。新密码从标准输入读取，不进入命令参数或 shell 历史：
+先停服，再用**同一个数据、配置和治理卷**执行重置。以下命令在 NAS 的安装目录执行（默认 `~/cloud-memory-hub-install`，安装器完成时会打印实际路径）。在交互式 Bash 中执行下列命令。通过隐藏输入传入新密码，执行前关闭命令跟踪。若重置失败，保持停服并检查配置和权限。
 
-```sh
-docker compose stop hub
-printf '%s\n' '这里换成你的新密码' | \
-  docker compose run --rm -T hub reset-admin-password --writers-stopped
-docker compose up -d --no-build hub
+```bash
+(
+  set +x
+  set -e
+  IFS= read -r -s -p '新管理员密码 ' cmh_new_password
+  printf '\n'
+  test -n "$cmh_new_password"
+  docker compose stop hub
+  printf '%s\n' "$cmh_new_password" | docker compose run --rm -T --no-deps hub reset-admin-password --writers-stopped
+  unset cmh_new_password
+  docker compose up -d --no-build hub
+)
 ```
 
 成功后用新密码登录。命令只替换 `hub_config` 卷中的管理员凭证记录，不迁移、不删除数据；旧后台会话全部失效。失败时返回非零并保持原文件不变，按提示检查配置卷权限（目录 0700、文件 0600、属主为运行用户）。这不是加密密钥轮换；配置卷仍应纳入私有备份。

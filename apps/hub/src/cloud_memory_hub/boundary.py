@@ -8,8 +8,8 @@ will be a separate capability, not a reuse of the administrator credential.
 from __future__ import annotations
 
 import json
-import time
 from collections import deque
+from time import monotonic as login_clock
 from urllib.parse import parse_qs
 
 from one_memory.ui_session import UISessionStore
@@ -151,7 +151,7 @@ class CloudBoundary:
         self.update_root = update_root
         self.admin_credentials = admin_credentials or AdminCredentials(config)
         self.sessions = UISessionStore(instance_id=internal_token)
-        self.failed_logins: deque[float] = deque(maxlen=20)
+        self.failed_logins: deque[tuple[float, str]] = deque(maxlen=100)
 
     async def __call__(self, scope, receive, send) -> None:
         if self.governance is not None:
@@ -323,11 +323,23 @@ class CloudBoundary:
     def _valid_token(self, value: str) -> bool:
         return self.admin_credentials.valid(value)
 
-    def _login_limited(self) -> bool:
-        now = time.monotonic()
-        while self.failed_logins and self.failed_logins[0] < now - 60:
+    @staticmethod
+    def _peer(request: Request) -> str:
+        # Uvicorn runs with proxy_headers=False. Never accept forwarding headers here.
+        return request.client.host if request.client else "unknown"
+
+    def _record_failure(self, request: Request) -> None:
+        self.failed_logins.append((login_clock(), self._peer(request)))
+
+    def _login_limited(self, request: Request) -> bool:
+        now = login_clock()
+        while self.failed_logins and self.failed_logins[0][0] <= now - 60:
             self.failed_logins.popleft()
-        return len(self.failed_logins) >= 20
+        peer = self._peer(request)
+        return (
+            len(self.failed_logins) >= self.failed_logins.maxlen
+            or sum(source == peer for _, source in self.failed_logins) >= 20
+        )
 
     async def _change_credential(self, request: Request, *, authenticated: bool):
         if request.method != "POST":
@@ -336,24 +348,32 @@ class CloudBoundary:
             return JSONResponse({"detail": "origin_required"}, status_code=403)
         if not authenticated:
             return JSONResponse({"detail": "authentication_required"}, status_code=401)
-        if self._login_limited():
+        if self._login_limited(request):
             return JSONResponse({"detail": "login_rate_limited"}, status_code=429)
         body = await _read_auth_body(request)
         if body is None:
             return JSONResponse({"detail": "request_too_large"}, status_code=413)
-        if self._login_limited():
+        if self._login_limited(request):
             return JSONResponse({"detail": "login_rate_limited"}, status_code=429)
         try:
             value = json.loads(body)
         except (ValueError, UnicodeError):
             value = None
-        if not isinstance(value, dict) or set(value) != {"current_credential", "new_credential"}:
+        if not isinstance(value, dict):
+            return JSONResponse({"detail": "invalid_request"}, status_code=400)
+        migrate = "disable_admin_bearer" in value
+        if (migrate and value.pop("disable_admin_bearer") is not True) or set(value) != {
+            "current_credential",
+            "new_credential",
+        }:
             return JSONResponse({"detail": "invalid_request"}, status_code=400)
         try:
-            self.admin_credentials.change(value["current_credential"], value["new_credential"])
+            self.admin_credentials.change(
+                value["current_credential"], value["new_credential"], disable_admin_bearer=migrate
+            )
         except AdminCredentialError as error:
             if error.code == "current_credential_incorrect":
-                self.failed_logins.append(time.monotonic())
+                self._record_failure(request)
             response = JSONResponse({"detail": error.code}, status_code=error.status)
             if not self.admin_credentials.available:
                 self.sessions = UISessionStore(instance_id=self.internal_token)
@@ -379,7 +399,7 @@ class CloudBoundary:
             return JSONResponse({"detail": "origin_required"}, status_code=403)
         if self.admin_credentials.setup_pending:
             return self._login_error(request, "initial_setup_required", 409)
-        if self._login_limited():
+        if self._login_limited(request):
             return self._login_error(request, "login_rate_limited", 429)
         content_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
         # Native form submission can percent-encode each byte into three bytes.
@@ -391,7 +411,7 @@ class CloudBoundary:
         body = await _read_auth_body(request, limit)
         if body is None:
             return self._login_error(request, "request_too_large", 413)
-        if self._login_limited():
+        if self._login_limited(request):
             return self._login_error(request, "login_rate_limited", 429)
         try:
             if content_type == "application/json":
@@ -401,7 +421,7 @@ class CloudBoundary:
         except (ValueError, UnicodeError, AttributeError):
             value = ""
         if not self.admin_credentials.valid_password(value):
-            self.failed_logins.append(time.monotonic())
+            self._record_failure(request)
             return self._login_error(request, "invalid_credential", 401)
         return self._new_session(RedirectResponse("/", status_code=303))
 
@@ -416,7 +436,7 @@ class CloudBoundary:
             return JSONResponse({"detail": "origin_required"}, status_code=403)
         if not self.admin_credentials.setup_pending:
             return JSONResponse({"detail": "initial_setup_not_pending"}, status_code=409)
-        if self._login_limited():
+        if self._login_limited(request):
             return JSONResponse({"detail": "login_rate_limited"}, status_code=429)
         if (
             request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
@@ -426,7 +446,7 @@ class CloudBoundary:
         body = await _read_auth_body(request)
         if body is None:
             return JSONResponse({"detail": "request_too_large"}, status_code=413)
-        if self._login_limited():
+        if self._login_limited(request):
             return JSONResponse({"detail": "login_rate_limited"}, status_code=429)
         try:
             value = json.loads(body)
@@ -446,7 +466,7 @@ class CloudBoundary:
             )
         except AdminCredentialError as error:
             if error.code == "invalid_initial_credential":
-                self.failed_logins.append(time.monotonic())
+                self._record_failure(request)
             return JSONResponse({"detail": error.code}, status_code=error.status)
         self.sessions = UISessionStore(instance_id=self.internal_token)
         return self._new_session(JSONResponse({"state": "initial_setup_completed"}))
@@ -473,7 +493,7 @@ class CloudBoundary:
             return HTMLResponse(SETUP_REQUIRED_PAGE, status_code=status)
         messages = {
             "invalid_credential": "凭证不正确，请重新输入。",
-            "login_rate_limited": "尝试次数较多，请稍后再试。",
+            "login_rate_limited": "尝试次数较多，请稍后再试。建议等待一分钟。",
             "request_too_large": "输入内容过长，请重新输入管理员密码。",
         }
         # Only constant, trusted messages enter HTML; never echo submitted credentials.
@@ -482,6 +502,8 @@ class CloudBoundary:
 
     @staticmethod
     async def _respond(response, scope, receive, send, *, script_hash=None) -> None:
+        if response.status_code == 429:
+            response.headers.setdefault("Retry-After", "60")
         response.headers["Cache-Control"] = "no-store"
         # same-origin, not no-referrer: Chrome sends `Origin: null` for form posts from a
         # no-referrer page, which the exact Origin check rejects. Same-origin still sends

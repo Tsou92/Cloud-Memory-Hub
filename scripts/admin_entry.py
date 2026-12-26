@@ -23,7 +23,11 @@ def main():
         if proof is not None:
             result["proof"] = proof
         elif sys.argv[1:] != ["--setup-only"]:
-            result["credential"] = token
+            session_only = getattr(admin_credentials, "session_only_record", None)
+            if session_only and session_only(token):
+                result["session_only"] = True
+            else:
+                result["credential"] = token
         print(json.dumps(result))
     except Exception:
         return 1
