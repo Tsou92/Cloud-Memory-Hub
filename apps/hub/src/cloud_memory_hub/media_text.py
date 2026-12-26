@@ -61,6 +61,66 @@ def _filename(block, source):
     return "attachment"
 
 
+_MEDIA_BLOCK_TYPES = frozenset(
+    {
+        "image",
+        "document",
+        "audio",
+        "video",
+        "file",
+        "input_image",
+        "input_file",
+        "input_audio",
+        "input_video",
+    }
+)
+_MEDIA_FIELDS = frozenset({"image_url", "file_url", "file_data"})
+# A schema may declare a property *named* attachments; only real entries are files.
+_SCHEMA_KEYS = frozenset({"properties", "input_schema", "json_schema", "parameters"})
+
+
+def is_media_block(value):
+    """True only for a real content block, not any dict carrying a 'type' key.
+
+    Tool results embed JSON Schema fragments where 'type' is a list such as
+    ["object", "null"], and schemas can declare a property called
+    'attachments'. Treating those as media aborted a whole capture batch.
+    """
+    if not isinstance(value, dict):
+        return False
+    kind = value.get("type")
+    if isinstance(kind, str) and kind in _MEDIA_BLOCK_TYPES:
+        return True
+    if _MEDIA_FIELDS.intersection(value) and not _SCHEMA_KEYS.intersection(value):
+        return True
+    attachments = value.get("attachments")
+    if isinstance(attachments, list) and attachments:
+        return not _SCHEMA_KEYS.intersection(value)
+    return False
+
+
+def reject_unsupported_media(record):
+    # The upstream text parser intentionally omits media blocks; do not let a
+    # mixed text+image record silently pass as a complete import.
+    pending = [(record, 0)]
+    count = 0
+    while pending:
+        value, depth = pending.pop()
+        count += 1
+        if count > 20_000 or depth > 24:
+            raise MediaTextError("source_record_too_complex")
+        if isinstance(value, dict):
+            if is_media_block(value):
+                raise MediaTextError("source_media_not_supported")
+            pending.extend((child, depth + 1) for child in value.values())
+        elif isinstance(value, list):
+            pending.extend((child, depth + 1) for child in value)
+
+
+def decode_base64(value):
+    return _decode_base64(value)
+
+
 def _decode_base64(value):
     if not isinstance(value, str):
         raise MediaTextError("media_source_invalid")
@@ -224,6 +284,20 @@ def rewrite_record_media(record, *, adapter_id):
             elif record.get("type") == "user/message":
                 if isinstance(data.get("content"), list):
                     lists.append(data["content"])
+    if adapter_id == "workbuddy":
+        if isinstance(record.get("content"), list):
+            lists.append(record["content"])
+        if isinstance(message, dict) and isinstance(message.get("content"), list):
+            lists.append(message["content"])
+    if adapter_id == "hermes":
+        if isinstance(record.get("content"), list):
+            lists.append(record["content"])
+        if isinstance(payload, dict) and isinstance(payload.get("content"), list):
+            lists.append(payload["content"])
+        if isinstance(message, dict) and isinstance(message.get("content"), list):
+            lists.append(message["content"])
+    if adapter_id == "antigravity" and isinstance(record.get("content"), list):
+        lists.append(record["content"])
     text_type = "input_text" if adapter_id == "codex" else "text"
     replaced = 0
     for blocks in lists:

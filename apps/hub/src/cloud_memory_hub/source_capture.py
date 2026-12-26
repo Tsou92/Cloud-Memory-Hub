@@ -27,6 +27,7 @@ from one_memory.imports.sources.common import (
     is_unchanged,
     newest_first,
 )
+from one_memory.imports.sources.workbuddy import create_workbuddy_adapter
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from cloud_memory_hub.capture_store import (
@@ -37,7 +38,18 @@ from cloud_memory_hub.capture_store import (
 )
 from cloud_memory_hub.dsh_source import create_dsh_adapter
 from cloud_memory_hub.events import canonical_uuid
-from cloud_memory_hub.media_text import UNSUPPORTED_MEDIA, MediaTextError, rewrite_record_media
+from cloud_memory_hub.host_sources import (
+    create_antigravity_adapter,
+    create_hermes_history_adapter,
+    create_opencode_history_adapter,
+)
+from cloud_memory_hub.media_text import (
+    UNSUPPORTED_MEDIA,
+    MediaTextError,
+    is_media_block,
+    reject_unsupported_media,
+    rewrite_record_media,
+)
 from cloud_memory_hub.privacy import MAX_CONTENT_BYTES, parse_json
 from cloud_memory_hub.t3_source import WorkspaceMismatchSkip, create_t3_adapter
 
@@ -45,7 +57,16 @@ from cloud_memory_hub.t3_source import WorkspaceMismatchSkip, create_t3_adapter
 class SourceConfiguration(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     schema_version: Literal[1] = 1
-    adapter_id: Literal["claude-code", "codex", "deepseek-harness", "t3-code"]
+    adapter_id: Literal[
+        "claude-code",
+        "codex",
+        "deepseek-harness",
+        "t3-code",
+        "opencode",
+        "workbuddy",
+        "hermes",
+        "antigravity",
+    ]
     source_id: str
     scope_id: str
     source_root: str = Field(min_length=1, max_length=4096, repr=False)
@@ -95,60 +116,15 @@ class SourceConfiguration(BaseModel):
         return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-_MEDIA_BLOCK_TYPES = frozenset(
-    {
-        "image",
-        "document",
-        "audio",
-        "video",
-        "file",
-        "input_image",
-        "input_file",
-        "input_audio",
-        "input_video",
-    }
-)
-_MEDIA_FIELDS = frozenset({"image_url", "file_url", "file_data"})
-# A schema may declare a property *named* attachments; only real entries are files.
-_SCHEMA_KEYS = frozenset({"properties", "input_schema", "json_schema", "parameters"})
-
-
 def _is_media_block(value):
-    """True only for a real content block, not any dict carrying a 'type' key.
-
-    Tool results embed JSON Schema fragments where 'type' is a list such as
-    ["object", "null"], and schemas can declare a property called
-    'attachments'. Treating those as media aborted a whole capture batch.
-    """
-    if not isinstance(value, dict):
-        return False
-    kind = value.get("type")
-    if isinstance(kind, str) and kind in _MEDIA_BLOCK_TYPES:
-        return True
-    if _MEDIA_FIELDS.intersection(value) and not _SCHEMA_KEYS.intersection(value):
-        return True
-    attachments = value.get("attachments")
-    if isinstance(attachments, list) and attachments:
-        return not _SCHEMA_KEYS.intersection(value)
-    return False
+    return is_media_block(value)
 
 
 def _reject_unsupported_media(record):
-    # The upstream text parser intentionally omits media blocks; do not let a
-    # mixed text+image record silently pass as a complete import.
-    pending = [(record, 0)]
-    count = 0
-    while pending:
-        value, depth = pending.pop()
-        count += 1
-        if count > 20_000 or depth > 24:
-            raise CaptureError("source_record_too_complex")
-        if isinstance(value, dict):
-            if _is_media_block(value):
-                raise CaptureError("source_media_not_supported")
-            pending.extend((child, depth + 1) for child in value.values())
-        elif isinstance(value, list):
-            pending.extend((child, depth + 1) for child in value)
+    try:
+        reject_unsupported_media(record)
+    except MediaTextError as error:
+        raise CaptureError(error.code) from None
 
 
 def _guarded_adapter(adapter, *, adapter_id, media_text_extraction=False):
@@ -212,11 +188,50 @@ def _t3_adapter(grant, source_version, media_text_extraction=False, *, workspace
     )
 
 
+def _workbuddy_adapter(grant, source_version, media_text_extraction=False, *, workspace=None):
+    del workspace
+    return _guarded_adapter(
+        create_workbuddy_adapter(grant, source_version=source_version),
+        adapter_id="workbuddy",
+        media_text_extraction=media_text_extraction,
+    )
+
+
+def _opencode_adapter(grant, source_version, media_text_extraction=False, *, workspace=None):
+    return create_opencode_history_adapter(
+        grant,
+        source_version=source_version,
+        media_text_extraction=media_text_extraction,
+        workspace=workspace,
+    )
+
+
+def _hermes_adapter(grant, source_version, media_text_extraction=False, *, workspace=None):
+    return create_hermes_history_adapter(
+        grant,
+        source_version=source_version,
+        media_text_extraction=media_text_extraction,
+        workspace=workspace,
+    )
+
+
+def _antigravity_adapter(grant, source_version, media_text_extraction=False, *, workspace=None):
+    return _guarded_adapter(
+        create_antigravity_adapter(grant, source_version=source_version, workspace=workspace),
+        adapter_id="antigravity",
+        media_text_extraction=media_text_extraction,
+    )
+
+
 ADAPTERS = {
     "claude-code": _claude_adapter,
     "codex": _codex_adapter,
     "deepseek-harness": _dsh_adapter,
     "t3-code": _t3_adapter,
+    "opencode": _opencode_adapter,
+    "workbuddy": _workbuddy_adapter,
+    "hermes": _hermes_adapter,
+    "antigravity": _antigravity_adapter,
 }
 
 
@@ -334,13 +349,14 @@ def _capture_listing(adapter, store, cursors):
         # replacement and must not be mistaken for an in-place edit timestamp.
         store.changed_times[item.safe_id] = changed_ns
         previous_wal = store.wal_states.get(item.safe_id)
+        file_is_sqlite = is_sqlite and item.path.suffix.lower() in {".sqlite", ".sqlite3", ".db"}
         wal_dirty = False
-        if is_sqlite:
+        if file_is_sqlite:
             wal_state, wal_unsafe = _wal_stat(item.path)
             store.wal_states[item.safe_id] = wal_state
             wal_dirty = wal_unsafe or wal_state != previous_wal
         if previous is not None and (previous_change != changed_ns or wal_dirty):
-            if not is_sqlite and previous.observed_size >= item.size:
+            if not file_is_sqlite and previous.observed_size >= item.size:
                 # An in-place rewrite may preserve mtime and size. Re-read it,
                 # including earlier lines, with existing identity deduplication.
                 cursors.pop(item.safe_id)

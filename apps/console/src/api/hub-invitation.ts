@@ -34,23 +34,26 @@ export const agentCapabilities = {
   antigravity: {
     devicePlatforms: "Apple Silicon Mac",
     projectHooks: true,
-    history: "T3 Code 本地来源导入",
+    history: "可按目录导入（独立版或 T3 Code）",
     hint: "选择 Antigravity 线程，并在绑定的项目目录加载钩子。",
   },
   opencode: {
     ...mcpOnly,
     devicePlatforms: desktopPlatforms,
     projectHooks: true,
+    history: "可按目录导入",
     hint: "OpenCode 2.2 或更新的 2.x 版本可加载项目插件。请在绑定目录重启 OpenCode。",
   },
   hermes: {
     ...mcpOnly,
     devicePlatforms: desktopPlatforms,
+    history: "可按目录导入",
     hint: "远程 MCP 支持手动读写。Apple Silicon Mac 上的 Hermes v0.23.6 可从高级选项下载配对文件，按接入指南启用终端插件。",
   },
   workbuddy: {
     ...mcpOnly,
     devicePlatforms: "Apple Silicon Mac",
+    history: "可按目录导入",
     hint: "添加 MCP 后重新加载 WorkBuddy。使用「连接电脑」可在 Apple Silicon Mac 上安装用户级自动记忆插件。",
   },
   generic: {

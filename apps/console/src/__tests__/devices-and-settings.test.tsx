@@ -397,11 +397,13 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
       name: "T3 Code (Antigravity)",
     });
     await user.click(agyRadio);
-    expect(screen.getByText("T3 Code 本地来源导入")).toBeTruthy();
+    expect(screen.getByText("可按目录导入（独立版或 T3 Code）")).toBeTruthy();
     await user.click(screen.getByRole("radio", { name: "OpenCode" }));
-    expect(screen.getByText("暂无内置导入")).toBeTruthy();
+    expect(screen.getByText("可按目录导入")).toBeTruthy();
     expect(screen.getByText(/OpenCode 2.2 或更新的 2.x 版本/)).toBeTruthy();
     expect(screen.getAllByText("Apple Silicon Mac 项目钩子")).toHaveLength(2);
+    await user.click(screen.getByRole("radio", { name: "其他支持 MCP 的 Agent" }));
+    expect(screen.getByText("暂无内置导入")).toBeTruthy();
     await user.click(agyRadio);
     const devInput = await screen.findByLabelText(/为这台电脑起一个易识别的设备名/);
     await user.type(devInput, "家里 MacBook Pro");

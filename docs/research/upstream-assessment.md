@@ -190,3 +190,5 @@ Linux CI 随后暴露本地来源根目录 inode 复用。继续复用固定 Cor
 2026-12-26 用量分项与问记忆审计（#82）继续复用固定上游 `one_memory.model_request_audit` 的 `ModelRequestAuditStore`、`model_request_audit` 表及无正文解析函数，不修改上游源码、不新建审计库；仅在 Hub 层新增 `AuditedAskTransport` 与基于 `cmh_event_receipts` 元数据的只读分类估算，设计与兼容性见 [ADR-0088](../adr/0088-usage-cost-split-and-ask-audit.md)。
 
 2026-12-26 内部备份静态加密评估与校验／演练状态展示（#84）继续复用既有 `backup_store`、`backup_crypto`、`backup_runtime`、`backup_maintenance`、`backup_restore` 与 `backup_api`（无上游改动、不新建数据库或密钥服务）；新增 `<backup_root>/verification.json` 元数据状态并在 `/hub/v1/backups/status` 与控制台分开展示三类保护及下一步指引，设计与取舍见 [ADR-0089](../adr/0089-internal-backup-encryption-and-verification-status.md)。
+
+2026-12-26 四宿主历史导入适配器（#83，FR-02、FR-08）继续复用固定上游 `b7d9f0e` 的 `one_memory.imports.sources.{workbuddy,opencode,hermes}`、`JsonlSourceAdapter`、`open_sqlite_readonly`、`read_jsonl` 与可见正文清洗原语，不新增上游补丁。Hub 层仅补齐 `opencode`／`hermes` 的 `read_listed`、WAL 变更检查、解析前 `WorkspaceMismatchSkip`、ADR-0086 媒体隔离与 `state.db` 锚点，以及上游缺失的独立 `antigravity` 转写解析器（优先 `transcript_full.jsonl`、排除 `thinking`、缺失工作区 fail-closed），详见 [ADR-0090](../adr/0090-four-host-history-import.md)。
