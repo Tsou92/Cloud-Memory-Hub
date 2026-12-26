@@ -199,6 +199,86 @@ def test_scoped_watermarks_fence_delayed_pages_and_other_processes(tmp_path):
     assert cache.get("project", "history-list", {}) is None
 
 
+@pytest.mark.parametrize("grants_first", [True, False])
+def test_crossed_grants_and_governance_cannot_restore_a_stale_reply(tmp_path, grants_first):
+    ids = _ids()
+    cache = _cache(tmp_path, *ids)
+    ledger = str(uuid4())
+    key = ("global", "history-list", {})
+    other = ("project", "history-list", {})
+    cache.begin().observe(_session(ledger))
+    first, delayed = cache.begin(), _cache(tmp_path, *ids).begin()
+    grants = _session(ledger, revision=2)
+    governance = _session(ledger, sequence=2)
+    early, late = (grants, governance) if grants_first else (governance, grants)
+    first.observe(early)
+    for request in (key, other):
+        first.put(*request, {"items": [1]})
+        assert cache.get(*request) is not None
+
+    delayed.observe(late)
+    first.put(*key, {"items": [2]})
+    delayed.put(*key, {"items": [3]})
+    reopened = _cache(tmp_path, *ids)
+    assert reopened.get(*key) is None
+    assert (reopened.get(*other) is not None) == grants_first
+
+    # Neither half alone is sufficient to re-enable writes after a restart.
+    for incomplete in (grants, governance):
+        stale = reopened.begin()
+        stale.observe(incomplete)
+        stale.put(*key, {"items": [4]})
+        assert reopened.get(*key) is None
+    fresh = reopened.begin()
+    fresh.observe(_session(ledger, sequence=2, revision=2))
+    fresh.put(*key, {"items": [5]})
+    assert reopened.get(*key)["items"] == [5]
+
+
+def test_delayed_governance_cannot_reinstate_revoked_project(tmp_path):
+    cache = _cache(tmp_path, *_ids())
+    ledger = str(uuid4())
+    cache.begin().observe(_session(ledger))
+    delayed = cache.begin()
+    restricted = _session(ledger, revision=2)
+    restricted["device"]["grants"].pop()
+    del restricted["read_cache"]["scopes"]["project"]
+    cache.begin().observe(restricted)
+    delayed.observe(_session(ledger, sequence=2))
+
+    # The next valid preflight has only the surviving grant.
+    restricted["read_cache"]["scopes"]["global"][0] = 2
+    current = cache.begin()
+    current.observe(restricted)
+    key = ("global", "history-list", {})
+    current.put(*key, {"items": [1]})
+    delayed.put("project", "history-list", {}, {"items": [2]})
+    assert cache.get(*key)["items"] == [1]
+    assert cache.get("project", "history-list", {}) is None
+
+
+@pytest.mark.parametrize("change", ["fork", "ledger", "grants"])
+def test_incompatible_concurrent_preflights_disable_cached_reads(tmp_path, change):
+    cache = _cache(tmp_path, *_ids())
+    ledger = str(uuid4())
+    first, delayed = cache.begin(), cache.begin()
+    first.observe(_session(ledger))
+    key = ("global", "history-list", {})
+    first.put(*key, {"items": [1]})
+    session = _session(ledger)
+    if change == "fork":
+        session["read_cache"]["scopes"]["global"][1] = "f" * 64
+    elif change == "ledger":
+        session["read_cache"]["ledger_id"] = str(uuid4())
+    else:
+        session["device"]["grants"].pop()
+        del session["read_cache"]["scopes"]["project"]
+    delayed.observe(session)
+    delayed.put(*key, {"items": [2]})
+    first.put(*key, {"items": [3]})
+    assert cache.get(*key) is None
+
+
 @pytest.mark.parametrize(
     "change", ["older", "fork", "ledger", "missing", "invalid", "denied", "revision"]
 )

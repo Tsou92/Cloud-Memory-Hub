@@ -42,14 +42,20 @@ class _Watermarks(BaseModel):
         tuple[Annotated[StrictInt, Field(ge=0)], Annotated[str, Field(pattern="^[0-9a-f]{64}$")]],
     ]
 
-    def follows(self, previous):
-        if self.ledger_id != previous.ledger_id or self.revision < previous.revision:
-            return False
+    def combined_floor(self, previous: _Watermarks) -> _Watermarks | None:
+        """Retain observed lower bounds without reviving a revoked scope."""
+        if self.ledger_id != previous.ledger_id:
+            return None
+        if self.revision == previous.revision and self.scopes.keys() != previous.scopes.keys():
+            return None
+        latest = self if self.revision > previous.revision else previous
+        heads = latest.scopes.copy()
         for scope in self.scopes.keys() & previous.scopes.keys():
             before, after = previous.scopes[scope], self.scopes[scope]
-            if after != before and after[0] <= before[0]:
-                return False
-        return True
+            if after[0] == before[0] and after != before:
+                return None
+            heads[scope] = after if after[0] > before[0] else before
+        return latest.model_copy(update={"scopes": heads})
 
 
 class ReadCache:
@@ -182,10 +188,14 @@ class ReadCache:
         with self._transaction(write=True) as db:
             epoch, prior = self._state(db)
             concurrent = expected != epoch
-            if observed is not None and prior is not None and not observed.follows(prior):
-                if concurrent:
+            if observed is not None and prior is not None and observed != prior:
+                # Authentication and journal reads are separate. A late response
+                # may carry an older grant revision but a newer deletion, or vice versa.
+                floor = observed.combined_floor(prior)
+                if concurrent and floor == prior:
                     return None
-                observed = None
+                if floor != observed:
+                    observed = floor if concurrent else None
             blocked = self._blocked()
             if not blocked and observed is not None and observed == prior:
                 return None if concurrent else epoch
