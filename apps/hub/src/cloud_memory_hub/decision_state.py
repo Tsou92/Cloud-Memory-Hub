@@ -27,6 +27,10 @@ def decision(text: str) -> Decision | None:
     if not match:
         return None
     body = match["body"]
+    # The privacy filter normalizes an ellipsis to three ASCII dots. A
+    # sentence boundary is ambiguous too, but dots inside versions are fine.
+    if ".." in text or re.search(r"\.\s", body):
+        return None
     support = _SUPPORT.fullmatch(body)
     if support:
         topic = "支持 " + support[2].strip()

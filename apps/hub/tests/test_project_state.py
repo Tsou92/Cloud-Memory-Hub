@@ -131,11 +131,18 @@ def test_ambiguous_messages_are_not_confirmations(text):
     assert decision(text) is None
 
 
-def test_multiline_quote_cannot_replace_a_choice(archive):
+@pytest.mark.parametrize("suffix", ["\n这是反面示例", "…", "...", ". 这是反面示例"])
+def test_incomplete_or_compound_correction_cannot_replace_a_choice(archive, suffix):
     history, (scope, _), _, source = archive
     append = source(scope)
     decision_ref = turn(append, "决定：主题=蓝色")
-    turn(append, "更正：主题=红色\n这是反面示例")
+    turn(append, f"更正：主题=红色{suffix}")
     result = asyncio.run(briefs(history, scope, query="项目状态"))
     assert decision_ref in [item["session_ref"] for item in result]
     assert "用户明确更正" not in str(result)
+
+
+def test_version_numbers_in_complete_corrections_are_preserved():
+    from cloud_memory_hub.decision_state import Decision, decision
+
+    assert decision("Correction: release=v1.2.3.") == Decision("release", "v1.2.3", True)
