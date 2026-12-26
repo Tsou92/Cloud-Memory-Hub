@@ -13,6 +13,7 @@ import {
   type HubProject,
   hubErrorMessage,
 } from "../api/hub-api";
+import { LanguageSwitch, useI18n } from "../i18n/I18nContext";
 
 export interface HubState {
   bootstrap: HubBootstrap;
@@ -53,6 +54,7 @@ function writeStoredScope(instanceId: string, scope: string) {
 }
 
 export function HubProvider({ children }: { children: ReactNode }) {
+  const { t } = useI18n();
   const [bootstrap, setBootstrap] = useState<HubBootstrap | null>(null);
   const [scope, setScopeState] = useState("");
   const [offset, setOffset] = useState(0);
@@ -94,7 +96,7 @@ export function HubProvider({ children }: { children: ReactNode }) {
           if (offset > 0 && instance.current !== next.instance_id) {
             setScopeState("");
             setBootstrap(null);
-            setError("服务实例已改变，请刷新项目列表后重新选择。");
+            setError(t("boot.instanceChanged"));
             return;
           }
           instance.current = next.instance_id;
@@ -126,7 +128,10 @@ export function HubProvider({ children }: { children: ReactNode }) {
     return (
       <main className="cmh-boot-screen" aria-label="Cloud Memory Hub">
         <div className="cmh-boot-card">
-          <img className="cmh-boot-logo" src="/brand-icon.svg" alt="" />
+          <div className="cmh-boot-card__top">
+            <img className="cmh-boot-logo" src="/brand-icon.svg" alt="" />
+            <LanguageSwitch />
+          </div>
           <h1>Cloud Memory Hub</h1>
           {error ? (
             <>
@@ -139,17 +144,17 @@ export function HubProvider({ children }: { children: ReactNode }) {
                   className="cmh-btn cmh-btn--primary"
                   onClick={refresh}
                 >
-                  重试连接
+                  {t("boot.retry")}
                 </button>
                 <a className="cmh-btn cmh-btn--secondary" href="/hub/login">
-                  前往登录页
+                  {t("boot.login")}
                 </a>
               </div>
             </>
           ) : (
             <p role="status" className="cmh-boot-status">
               <span className="cmh-spinner" aria-hidden="true" />
-              正在连接 NAS 记忆中枢…
+              {t("boot.connecting")}
             </p>
           )}
         </div>

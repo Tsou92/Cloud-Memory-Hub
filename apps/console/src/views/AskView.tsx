@@ -30,16 +30,18 @@ import {
   layerMeta,
 } from "../components/ui";
 import { useHub } from "../context/HubContext";
+import { useI18n } from "../i18n/I18nContext";
 import { GovernanceModal } from "./GovernanceModal";
 
-const SUGGESTIONS = [
-  "总结这个项目目前已经确定的技术方案和架构约束",
-  "最近几次任务交接里还留有哪些待办或未解决的问题？",
-  "我们在测试和部署流程上有哪些明确约定？",
+const SUGGESTION_KEYS = [
+  "ask.suggestion1",
+  "ask.suggestion2",
+  "ask.suggestion3",
 ];
 
 export function AskView({ project }: { project: HubProject }) {
   const { bootstrap, select } = useHub();
+  const { t } = useI18n();
   const instance = bootstrap.instance_id;
   const scope = project.scope_id;
   const enabled = bootstrap.features.includes("scoped_console_ask");
@@ -184,9 +186,9 @@ export function AskView({ project }: { project: HubProject }) {
 
   const modeBadge = answer
     ? {
-        generated: { label: "模型综合回答", tone: "indigo" as const },
-        extractive: { label: "记忆摘录（未启用生成模型）", tone: "blue" as const },
-        empty: { label: "未命中相关记忆", tone: "neutral" as const },
+        generated: { label: t("ask.modeGenerated"), tone: "indigo" as const },
+        extractive: { label: t("ask.modeExtractive"), tone: "blue" as const },
+        empty: { label: t("ask.modeEmpty"), tone: "neutral" as const },
       }[answer.mode]
     : null;
 
@@ -197,14 +199,12 @@ export function AskView({ project }: { project: HubProject }) {
       <header className="cmh-page-header">
         <div>
           <div className="cmh-page-header__title-row">
-            <h1>问记忆</h1>
+            <h1>{t("ask.title")}</h1>
             <Badge tone={isGlobal ? "blue" : "indigo"}>
-              范围：{project.display_name}
+              {t("ask.scopeBadge", { name: project.display_name })}
             </Badge>
           </div>
-          <p>
-            仅检索当前选定范围的记忆并附带可核查引用。项目之间严格隔离；若需查询跨项目通用习惯，可切换至「全局偏好」。
-          </p>
+          <p>{t("ask.subtitle")}</p>
         </div>
         {!isGlobal ? (
           <div className="cmh-page-header__actions">
@@ -214,7 +214,7 @@ export function AskView({ project }: { project: HubProject }) {
               onClick={() => select("global")}
             >
               <Globe2 size={14} />
-              切换到全局偏好提问
+              {t("ask.switchGlobal")}
             </Button>
           </div>
         ) : null}
@@ -222,22 +222,22 @@ export function AskView({ project }: { project: HubProject }) {
 
       {!enabled ? (
         <EmptyState
-          title="当前服务尚未开放网页问答"
-          description="请升级 Hub 镜像后刷新页面；在此之前仍可在「记忆库」与「历史原文」中检索浏览。"
+          title={t("ask.disabledTitle")}
+          description={t("ask.disabledDesc")}
         />
       ) : (
         <div className="cmh-ask-workbench">
           <form className="cmh-ask-composer" onSubmit={handleSubmit}>
             <label htmlFor="cmh-ask-input" className="cmh-sr-only">
-              你的问题
+              {t("ask.inputLabel")}
             </label>
             <textarea
               id="cmh-ask-input"
-              aria-label="你的问题"
+              aria-label={t("ask.inputLabel")}
               className="cmh-ask-composer__textarea"
               rows={3}
               maxLength={4096}
-              placeholder={`向「${project.display_name}」提问，按 Cmd/Ctrl + Enter 发送…`}
+              placeholder={t("ask.placeholder", { name: project.display_name })}
               value={question}
               disabled={busy}
               onChange={(event) => setQuestion(event.target.value)}
@@ -249,9 +249,7 @@ export function AskView({ project }: { project: HubProject }) {
               }}
             />
             <div className="cmh-ask-composer__bar">
-              <span className="cmh-muted">
-                已启用模型时生成归纳回答；未启用模型时直接返回匹配的记忆摘录。
-              </span>
+              <span className="cmh-muted">{t("ask.composerHint")}</span>
               <div className="cmh-inline-actions">
                 {busy ? (
                   <Button
@@ -263,7 +261,7 @@ export function AskView({ project }: { project: HubProject }) {
                       setStage("idle");
                     }}
                   >
-                    <Square size={13} /> 停止
+                    <Square size={13} /> {t("ask.stop")}
                   </Button>
                 ) : null}
                 <Button
@@ -272,30 +270,33 @@ export function AskView({ project }: { project: HubProject }) {
                   loading={busy}
                   disabled={!question.trim()}
                 >
-                  <Send size={14} /> 提问
+                  <Send size={14} /> {t("ask.submit")}
                 </Button>
               </div>
             </div>
           </form>
 
           {!busy && !answer && !error ? (
-            <section className="cmh-ask-suggestions" aria-label="快捷提问示例">
-              <span className="cmh-ask-suggestions__label">试试这样问：</span>
+            <section className="cmh-ask-suggestions" aria-label={t("ask.suggestAria")}>
+              <span className="cmh-ask-suggestions__label">{t("ask.suggestLabel")}</span>
               <div className="cmh-ask-suggestions__list">
-                {SUGGESTIONS.map((item) => (
-                  <button
-                    key={item}
-                    type="button"
-                    className="cmh-suggestion-pill"
-                    onClick={() => {
-                      setQuestion(item);
-                      void runQuestion(item);
-                    }}
-                  >
-                    <Sparkles size={13} />
-                    <span>{item}</span>
-                  </button>
-                ))}
+                {SUGGESTION_KEYS.map((key) => {
+                  const item = t(key);
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      className="cmh-suggestion-pill"
+                      onClick={() => {
+                        setQuestion(item);
+                        void runQuestion(item);
+                      }}
+                    >
+                      <Sparkles size={13} />
+                      <span>{item}</span>
+                    </button>
+                  );
+                })}
               </div>
             </section>
           ) : null}
@@ -307,15 +308,17 @@ export function AskView({ project }: { project: HubProject }) {
           ) : null}
 
           {busy || answer ? (
-            <section className="cmh-panel cmh-answer-card" aria-label="问答结果">
+            <section className="cmh-panel cmh-answer-card" aria-label={t("ask.resultAria")}>
               <header className="cmh-answer-card__head">
                 <div>
-                  <span className="cmh-panel__eyebrow">提问内容</span>
+                  <span className="cmh-panel__eyebrow">{t("ask.questionEyebrow")}</span>
                   <h2>{submittedQuestion}</h2>
                 </div>
                 {busy ? (
                   <Badge tone="indigo" dot>
-                    {stage === "recalling" ? "正在召回相关记忆…" : "正在生成回答…"}
+                    {stage === "recalling"
+                      ? t("ask.stageRecalling")
+                      : t("ask.stageStreaming")}
                   </Badge>
                 ) : modeBadge ? (
                   <Badge tone={modeBadge.tone}>{modeBadge.label}</Badge>
@@ -329,7 +332,7 @@ export function AskView({ project }: { project: HubProject }) {
                   <p className="cmh-prose">{partialText}</p>
                 ) : (
                   <p role="status" className="cmh-muted">
-                    正在当前范围检索匹配记忆…
+                    {t("ask.searching")}
                   </p>
                 )}
               </div>
@@ -337,9 +340,7 @@ export function AskView({ project }: { project: HubProject }) {
               <footer className="cmh-answer-card__citations">
                 <div className="cmh-answer-card__cite-title">
                   <BookOpen size={15} />
-                  <span>
-                    引用记忆依据（{citations.length} 条）— 点击卡片在右侧抽屉查看详情或追溯原文
-                  </span>
+                  <span>{t("ask.citationsTitle", { count: citations.length })}</span>
                 </div>
                 {citations.length > 0 ? (
                   <ul className="cmh-citation-grid">
@@ -359,7 +360,7 @@ export function AskView({ project }: { project: HubProject }) {
                     ))}
                   </ul>
                 ) : !busy ? (
-                  <p className="cmh-muted">本次回答没有命中可引用的长期记忆条目。</p>
+                  <p className="cmh-muted">{t("ask.noCitations")}</p>
                 ) : null}
               </footer>
             </section>
@@ -370,8 +371,8 @@ export function AskView({ project }: { project: HubProject }) {
       {/* Citation Detail Drawer */}
       <Drawer
         open={Boolean(citationId)}
-        title="引用记忆详情"
-        subtitle={citationId ? `记忆编号：${citationId}` : undefined}
+        title={t("ask.drawerTitle")}
+        subtitle={citationId ? t("ask.drawerSubtitle", { id: citationId }) : undefined}
         onClose={() => setCitationId(null)}
         actions={
           citationDetail && !editingCitation ? (
@@ -384,21 +385,21 @@ export function AskView({ project }: { project: HubProject }) {
                   setEditingCitation(true);
                 }}
               >
-                <Edit3 size={13} /> 纠正
+                <Edit3 size={13} /> {t("ask.correct")}
               </Button>
               <Button
                 variant="danger"
                 size="sm"
                 onClick={() => setGovernanceId(citationDetail.record_id)}
               >
-                <Trash2 size={13} /> 忘记 / 删除
+                <Trash2 size={13} /> {t("ask.forgetDelete")}
               </Button>
             </div>
           ) : undefined
         }
       >
         {citationLoading ? (
-          <p className="cmh-muted">正在读取引用记忆…</p>
+          <p className="cmh-muted">{t("ask.loadingCitation")}</p>
         ) : citationError ? (
           <p role="alert" className="cmh-alert cmh-alert--danger">
             {citationError}
@@ -430,14 +431,14 @@ export function AskView({ project }: { project: HubProject }) {
                     }
                     onClick={() => void saveCitationCorrection()}
                   >
-                    保存修改
+                    {t("ask.save")}
                   </Button>
                   <Button
                     variant="ghost"
                     disabled={savingCitation}
                     onClick={() => setEditingCitation(false)}
                   >
-                    取消
+                    {t("ask.cancel")}
                   </Button>
                 </div>
               </div>
@@ -446,7 +447,7 @@ export function AskView({ project }: { project: HubProject }) {
             )}
 
             <div className="cmh-provenance-box">
-              <h4>追溯底层来源原文</h4>
+              <h4>{t("ask.provenanceTitle")}</h4>
               {citationDetail.source_raw_ids.filter(Boolean).length > 0 ? (
                 <div className="cmh-chip-list">
                   {citationDetail.source_raw_ids.filter(Boolean).map((rawId, i) => (
@@ -457,13 +458,13 @@ export function AskView({ project }: { project: HubProject }) {
                       onClick={() => setSourceId(rawId)}
                     >
                       <FileText size={13} />
-                      <span>打开来源原文 #{i + 1}</span>
+                      <span>{t("ask.openSource", { index: i + 1 })}</span>
                       <code className="cmh-mono">{rawId.slice(0, 14)}…</code>
                     </button>
                   ))}
                 </div>
               ) : (
-                <p className="cmh-muted">该记忆无关联的原始记录 ID。</p>
+                <p className="cmh-muted">{t("ask.noSources")}</p>
               )}
             </div>
           </div>

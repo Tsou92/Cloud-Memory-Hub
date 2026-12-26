@@ -192,3 +192,5 @@ Linux CI 随后暴露本地来源根目录 inode 复用。继续复用固定 Cor
 2026-12-26 内部备份静态加密评估与校验／演练状态展示（#84）继续复用既有 `backup_store`、`backup_crypto`、`backup_runtime`、`backup_maintenance`、`backup_restore` 与 `backup_api`（无上游改动、不新建数据库或密钥服务）；新增 `<backup_root>/verification.json` 元数据状态并在 `/hub/v1/backups/status` 与控制台分开展示三类保护及下一步指引，设计与取舍见 [ADR-0089](../adr/0089-internal-backup-encryption-and-verification-status.md)。
 
 2026-12-26 四宿主历史导入适配器（#83，FR-02、FR-08）继续复用固定上游 `b7d9f0e` 的 `one_memory.imports.sources.{workbuddy,opencode,hermes}`、`JsonlSourceAdapter`、`open_sqlite_readonly`、`read_jsonl` 与可见正文清洗原语，不新增上游补丁。Hub 层仅补齐 `opencode`／`hermes` 的 `read_listed`、WAL 变更检查、解析前 `WorkspaceMismatchSkip`、ADR-0086 媒体隔离与 `state.db` 锚点，以及上游缺失的独立 `antigravity` 转写解析器（优先 `transcript_full.jsonl`、排除 `thinking`、缺失工作区 fail-closed），详见 [ADR-0090](../adr/0090-four-host-history-import.md)。
+
+2026-12-26 控制台、安装向导与核心安装排障文档中英文支持（#85，FR-12、ENG-01）在 Hub 服务端渲染页、安装向导 CLI、控制台 SPA 与双语核心文档间采用轻量零依赖翻译目录与 `cmh_lang` 偏好（`explicit -> persisted -> Accept-Language -> zh-CN -> key`），不修改固定上游 `b7d9f0e` 源码、不新增第三方 i18n 依赖，详见 [ADR-0091](../adr/0091-bilingual-console-wizard-and-docs.md)。

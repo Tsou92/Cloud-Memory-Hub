@@ -6,6 +6,7 @@
 
 ## 未发布
 
+- 为管理控制台（`apps/console`）、服务端渲染的登录／初始化／连接页（`/hub/login`、`/hub/setup`、`/hub/connect`）、安装向导 `scripts/setup_wizard.py`（`--lang` / `CMH_LANG`）及核心文档（`AGENT_INSTALL.en.md` 与 `docs/en/{nas-installation,client-installation,proxy-and-network,troubleshooting}.md`）补齐中英文（`zh-CN` / `en`）双语支持，默认保持 `zh-CN` 与既有安全及命令一致性边界，见 [ADR-0091](docs/adr/0091-bilingual-console-wizard-and-docs.md)。
 - 补齐 `opencode`、`workbuddy`、`hermes` 与独立 `antigravity` 四个宿主的显式授权历史导入与增量采集适配器（复用固定上游原语，支持媒体隔离、可选本地文档抽取、SQLite WAL 增量续传与独立 Antigravity `transcript_full.jsonl` 优先／排除 `thinking`），同步更新控制台能力文案与历史导入弹窗说明，见 [ADR-0090](docs/adr/0090-four-host-history-import.md)。
 - 补充内部 `/backups` 静态加密与密钥托管／轮换／兼容／回退评估 [ADR-0089](docs/adr/0089-internal-backup-encryption-and-verification-status.md)；新增脱敏 `verification.json` 持久记录最近导出与校验／演练结果，控制台「设置 → 备份与恢复」分开展示内部备份、加密导出、最近校验／演练状态及下一步操作建议。
 - 用量与费用估算新增初次历史导入／日常运行／未知旧记录三分类拆账，并纳入网页「问记忆」流式审计（覆盖正常完成、取消、重试与缺失用量，不保存问题或回答正文），更新内置模型官方价格表与来源说明至 `2026-12-26`，见 [ADR-0088](docs/adr/0088-usage-cost-split-and-ask-audit.md)。

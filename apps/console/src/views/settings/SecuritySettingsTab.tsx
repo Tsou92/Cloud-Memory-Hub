@@ -8,6 +8,7 @@ import {
 } from "../../api/hub-admin-credential";
 import { Button } from "../../components/ui";
 import { useHub } from "../../context/HubContext";
+import { useI18n } from "../../i18n/I18nContext";
 
 export function SecuritySettingsTab({
   onCredentialChanged = () => window.location.assign("/hub/login"),
@@ -15,6 +16,7 @@ export function SecuritySettingsTab({
   onCredentialChanged?(): void;
 }) {
   const { bootstrap } = useHub();
+  const { t } = useI18n();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [confirmation, setConfirmation] = useState("");
@@ -39,19 +41,19 @@ export function SecuritySettingsTab({
       setConfirmation(generated);
       setVisible(true);
       setError("");
-      setMessage("已生成 64 位高熵安全凭证，请立即复制保存到密码管理器。");
+      setMessage(t("security.genOk"));
     } catch {
-      setError("当前浏览器环境不支持加密随机数生成，请手动输入新凭证。");
+      setError(t("security.genErr"));
     }
   }
 
   async function handleCopy() {
     try {
       await navigator.clipboard.writeText(next);
-      setMessage("已复制新凭证至剪贴板，请妥善保存到密码管理器。");
+      setMessage(t("security.copyOk"));
     } catch {
       setVisible(true);
-      setMessage("未能自动写入剪贴板，已展开明文供手动复制。");
+      setMessage(t("security.copyFallback"));
     }
   }
 
@@ -61,19 +63,19 @@ export function SecuritySettingsTab({
     setError("");
     setMessage("");
     if (!current) {
-      setError("请输入当前管理员密码。");
+      setError(t("security.errCur"));
       return;
     }
     if (!next) {
-      setError("请输入新管理员密码。");
+      setError(t("security.errNext"));
       return;
     }
     if (next !== confirmation) {
-      setError("两次输入的新密码不一致。");
+      setError(t("security.errMismatch"));
       return;
     }
     if (!saved) {
-      setError("请先备份新密码并勾选下方确认框。");
+      setError(t("security.errConfirm"));
       return;
     }
     setPending(true);
@@ -99,13 +101,11 @@ export function SecuritySettingsTab({
   return (
     <div className="cmh-two-col">
       {/* Admin Password Rotation */}
-      <section className="cmh-panel cmh-stack" aria-label="修改管理员凭证">
+      <section className="cmh-panel cmh-stack" aria-label={t("security.cardAria")}>
         <div className="cmh-panel__header">
           <div>
-            <h2>修改管理员登录密码</h2>
-            <p>
-              更新成功后当前所有浏览器后台会话立即失效需重新登录；已配对的电脑与 Agent 设备连接不受影响。
-            </p>
+            <h2>{t("security.title")}</h2>
+            <p>{t("security.subtitle")}</p>
           </div>
           <KeyRound size={18} className="cmh-muted" />
         </div>
@@ -116,7 +116,7 @@ export function SecuritySettingsTab({
           onSubmit={(e) => void handleSubmit(e)}
         >
           <div className="cmh-field">
-            <label htmlFor="cmh-cur-pwd">当前管理员密码</label>
+            <label htmlFor="cmh-cur-pwd">{t("security.currentLabel")}</label>
             <input
               id="cmh-cur-pwd"
               type="password"
@@ -130,7 +130,7 @@ export function SecuritySettingsTab({
 
           <div className="cmh-field">
             <div className="cmh-field__row">
-              <label htmlFor="cmh-new-pwd">新管理员密码</label>
+              <label htmlFor="cmh-new-pwd">{t("security.newLabel")}</label>
               <div className="cmh-inline-actions">
                 <Button
                   variant="ghost"
@@ -138,7 +138,7 @@ export function SecuritySettingsTab({
                   disabled={pending || unknown}
                   onClick={handleGenerate}
                 >
-                  <Wand2 size={13} /> 生成强密码
+                  <Wand2 size={13} /> {t("security.generateBtn")}
                 </Button>
                 <Button
                   variant="ghost"
@@ -147,7 +147,7 @@ export function SecuritySettingsTab({
                   onClick={() => setVisible((v) => !v)}
                 >
                   {visible ? <EyeOff size={13} /> : <Eye size={13} />}
-                  {visible ? "隐藏" : "显示"}
+                  {visible ? t("security.hide") : t("security.show")}
                 </Button>
                 <Button
                   variant="ghost"
@@ -155,7 +155,7 @@ export function SecuritySettingsTab({
                   disabled={!next || pending}
                   onClick={() => void handleCopy()}
                 >
-                  复制新密码
+                  {t("security.copyBtn")}
                 </Button>
               </div>
             </div>
@@ -171,7 +171,7 @@ export function SecuritySettingsTab({
           </div>
 
           <div className="cmh-field">
-            <label htmlFor="cmh-confirm-pwd">再次输入新密码</label>
+            <label htmlFor="cmh-confirm-pwd">{t("security.confirmLabel")}</label>
             <input
               id="cmh-confirm-pwd"
               type={visible ? "text" : "password"}
@@ -191,10 +191,10 @@ export function SecuritySettingsTab({
               aria-describedby="cmh-bearer-help"
               onChange={(e) => setDisableBearer(e.target.checked)}
             />
-            <span>改密时停用旧版管理员 Bearer，今后仅用网页登录</span>
+            <span>{t("security.disableBearer")}</span>
           </label>
           <p id="cmh-bearer-help" className="cmh-prose-sm cmh-muted">
-            请先将旧脚本迁移到设备凭证。未勾选会保留当前认证方式。停用后请从网页配对新设备，恢复兼容需要停服重置。
+            {t("security.bearerHelp")}
           </p>
 
           <label className="cmh-checkbox">
@@ -204,7 +204,7 @@ export function SecuritySettingsTab({
               disabled={pending || unknown}
               onChange={(e) => setSaved(e.target.checked)}
             />
-            <span>我已妥善保存新管理员密码</span>
+            <span>{t("security.savedCheck")}</span>
           </label>
 
           {message ? (
@@ -225,11 +225,11 @@ export function SecuritySettingsTab({
               loading={pending}
               disabled={unknown}
             >
-              保存密码并重新登录
+              {t("security.submitBtn")}
             </Button>
             {unknown ? (
               <a className="cmh-btn cmh-btn--secondary" href="/hub/login">
-                前往登录页验证
+                {t("security.goVerifyLogin")}
               </a>
             ) : null}
           </div>
@@ -238,23 +238,25 @@ export function SecuritySettingsTab({
 
       {/* Privacy & Instance Information */}
       <div className="cmh-stack">
-        <section className="cmh-panel cmh-stack" aria-label="隐私保护与服务信息">
+        <section className="cmh-panel cmh-stack" aria-label={t("security.privacyAria")}>
           <div className="cmh-panel__header">
             <div>
-              <h2>隐私过滤与存储边界</h2>
-              <p>数据控制权完全留在你部署的运行环境中</p>
+              <h2>{t("security.privacyTitle")}</h2>
+              <p>{t("security.privacySub")}</p>
             </div>
             <ShieldCheck size={18} className="cmh-muted" />
           </div>
 
           <ul className="cmh-bullet-list cmh-prose-sm">
             <li>
-              <strong>入站与出站双重过滤：</strong>常见私钥、API Token、Cookie 以及当前 Hub 自身的管理员密码与加密密钥均会在接纳阶段拦截，避免落库或送入外部模型。
+              <strong>{t("security.filterTitle")}</strong>
+              {t("security.filterBody")}
             </li>
             <li>
-              <strong>离线重置密码：</strong>若遗忘后台密码，可在宿主机停止容器后执行{" "}
+              <strong>{t("security.resetTitle")}</strong>
+              {t("security.resetBodyBefore")}{" "}
               <code className="cmh-mono">reset-admin-password --writers-stopped</code>{" "}
-              重设，不影响任何已存记忆与设备配对。
+              {t("security.resetBodyAfter")}
             </li>
           </ul>
 
@@ -265,7 +267,7 @@ export function SecuritySettingsTab({
               target="_blank"
               rel="noreferrer"
             >
-              《数据会去到哪里》 <ArrowUpRight size={14} />
+              {t("security.privacyLink")} <ArrowUpRight size={14} />
             </a>
             <a
               className="cmh-link-inline"
@@ -273,35 +275,35 @@ export function SecuritySettingsTab({
               target="_blank"
               rel="noreferrer"
             >
-              《运维与密码重置指南》 <ArrowUpRight size={14} />
+              {t("security.opsLink")} <ArrowUpRight size={14} />
             </a>
           </div>
         </section>
 
-        <section className="cmh-panel cmh-stack" aria-label="实例与构建版本">
-          <h2>服务版本与实例标识</h2>
+        <section className="cmh-panel cmh-stack" aria-label={t("security.versionAria")}>
+          <h2>{t("security.versionTitle")}</h2>
           <div className="cmh-meta-grid">
             <div>
-              <span>产品版本</span>
+              <span>{t("security.productVer")}</span>
               <strong className="cmh-mono">
                 {bootstrap.version ?? "development"}
               </strong>
             </div>
             <div>
-              <span>构建提交</span>
+              <span>{t("security.buildRev")}</span>
               <strong className="cmh-mono">
                 {bootstrap.build_revision
                   ? bootstrap.build_revision.slice(0, 12)
-                  : "未绑定"}
+                  : t("security.unbound")}
               </strong>
             </div>
             <div>
-              <span>实例 UUID</span>
+              <span>{t("security.instanceUuid")}</span>
               <strong className="cmh-mono">{bootstrap.instance_id}</strong>
             </div>
             <div>
-              <span>开源许可</span>
-              <strong>Apache-2.0（核心复用 Hy-Memory / MemHub）</strong>
+              <span>{t("security.license")}</span>
+              <strong>{t("security.licenseVal")}</strong>
             </div>
           </div>
         </section>

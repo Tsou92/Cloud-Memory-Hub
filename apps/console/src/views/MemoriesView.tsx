@@ -32,6 +32,7 @@ import {
   Modal,
 } from "../components/ui";
 import { useHub } from "../context/HubContext";
+import { useI18n } from "../i18n/I18nContext";
 import type { ConsoleView, MemoriesSection, SettingsTab } from "../router";
 import { GovernanceModal } from "./GovernanceModal";
 
@@ -49,6 +50,7 @@ export function MemoriesView({
   ): void;
 }) {
   const { bootstrap } = useHub();
+  const { t } = useI18n();
   const instance = bootstrap.instance_id;
   const scope = project.scope_id;
   const supportsConflicts = bootstrap.features.includes("decision_conflicts");
@@ -227,7 +229,7 @@ export function MemoriesView({
       setDetail(updated);
       setDraft(saved.content);
       setEditing(false);
-      setNotice("记忆内容已纠正保存。");
+      setNotice(t("memories.corrected"));
       setItems((rows) =>
         rows.map((r) =>
           r.record_id === saved.record_id ? { ...r, content: saved.content } : r,
@@ -247,8 +249,8 @@ export function MemoriesView({
     <div className="cmh-page">
       <header className="cmh-page-header">
         <div>
-          <h1>记忆库</h1>
-          <p>浏览由模型从原文中提炼出的结构化长期记忆，支持语义检索、原地纠正与遗忘治理。</p>
+          <h1>{t("memories.title")}</h1>
+          <p>{t("memories.subtitle")}</p>
         </div>
         <div className="cmh-page-header__actions">
           <Button
@@ -257,7 +259,7 @@ export function MemoriesView({
             onClick={() => setGuideOpen(true)}
           >
             <HelpCircle size={15} />
-            如何验证首次共享？
+            {t("memories.guideBtn")}
           </Button>
           <Button
             variant="secondary"
@@ -266,13 +268,13 @@ export function MemoriesView({
             onClick={() => void loadList(offset, activeSearch)}
           >
             <RefreshCw size={14} className={loading ? "cmh-spin" : ""} />
-            刷新列表
+            {t("memories.refreshList")}
           </Button>
         </div>
       </header>
 
       {supportsConflicts ? (
-        <div className="cmh-segmented" role="tablist" aria-label="记忆库视图切换">
+        <div className="cmh-segmented" role="tablist" aria-label={t("memories.viewSwitchAria")}>
           <button
             type="button"
             role="tab"
@@ -283,7 +285,7 @@ export function MemoriesView({
               onNavigate("memories", undefined, "memories");
             }}
           >
-            <Database size={14} /> 长期记忆
+            <Database size={14} /> {t("memories.tabMemories")}
           </button>
           <button
             type="button"
@@ -295,7 +297,7 @@ export function MemoriesView({
               onNavigate("memories", undefined, "conflicts");
             }}
           >
-            <AlertTriangle size={14} /> 决定冲突
+            <AlertTriangle size={14} /> {t("memories.tabConflicts")}
             {pendingConflicts > 0 ? (
               <Badge tone="amber">{pendingConflicts}</Badge>
             ) : null}
@@ -318,7 +320,7 @@ export function MemoriesView({
           <button
             type="button"
             className="cmh-icon-btn"
-            aria-label="关闭提示"
+            aria-label={t("memories.dismissNotice")}
             onClick={() => setNotice("")}
           >
             <X size={15} />
@@ -327,10 +329,10 @@ export function MemoriesView({
       ) : null}
 
       {retainedSources.length > 0 ? (
-        <aside className="cmh-callout" aria-label="忘记后保留的来源">
+        <aside className="cmh-callout" aria-label={t("memories.retainedAria")}>
           <div className="cmh-callout__body">
-            <strong>相关记忆已停止自动召回，原始历史仍保留。</strong>
-            <p>仅在点击下方按钮时按记录编号主动读取，原文不会重新进入自动召回。</p>
+            <strong>{t("memories.retainedTitle")}</strong>
+            <p>{t("memories.retainedDesc")}</p>
           </div>
           <div className="cmh-inline-actions">
             {retainedSources.map((id, idx) => (
@@ -340,7 +342,8 @@ export function MemoriesView({
                 size="sm"
                 onClick={() => setSourceId(id)}
               >
-                查看保留来源{retainedSources.length > 1 ? ` ${idx + 1}` : ""}
+                {t("memories.viewRetained")}
+                {retainedSources.length > 1 ? ` ${idx + 1}` : ""}
               </Button>
             ))}
             <Button
@@ -348,7 +351,7 @@ export function MemoriesView({
               size="sm"
               onClick={() => setRetainedSources([])}
             >
-              收起
+              {t("memories.collapse")}
             </Button>
           </div>
         </aside>
@@ -360,8 +363,8 @@ export function MemoriesView({
           <Search size={16} className="cmh-search-icon" />
           <input
             className="cmh-input cmh-search-input"
-            aria-label="语义搜索当前项目记忆"
-            placeholder="输入问题或关键词，在当前范围语义检索记忆…"
+            aria-label={t("memories.searchLabel")}
+            placeholder={t("memories.searchPlaceholder")}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
@@ -369,7 +372,7 @@ export function MemoriesView({
             <button
               type="button"
               className="cmh-icon-btn cmh-search-clear"
-              aria-label="清除搜索"
+              aria-label={t("memories.clearSearch")}
               onClick={clearSearch}
             >
               <X size={15} />
@@ -377,10 +380,12 @@ export function MemoriesView({
           ) : null}
         </div>
         <Button type="submit" variant="primary" disabled={loading || !query.trim()}>
-          搜索
+          {t("memories.searchBtn")}
         </Button>
         {activeSearch ? (
-          <Badge tone="indigo">搜索中：{activeSearch}</Badge>
+          <Badge tone="indigo">
+            {t("memories.searchingBadge", { query: activeSearch })}
+          </Badge>
         ) : null}
       </form>
 
@@ -394,36 +399,36 @@ export function MemoriesView({
         activeSearch ? (
           <EmptyState
             icon={<Search size={24} />}
-            title="没有匹配的记忆条目"
-            description="尝试更换关键词，或清除搜索条件查看当前项目的全部记忆。"
+            title={t("memories.emptySearchTitle")}
+            description={t("memories.emptySearchDesc")}
             actions={
               <Button variant="secondary" onClick={clearSearch}>
-                清除搜索返回完整列表
+                {t("memories.emptySearchAction")}
               </Button>
             }
           />
         ) : (
           <EmptyState
             icon={<Database size={24} />}
-            title="记忆库还是空的"
-            description="这并不等于连接失败。这里显示的是已由模型提炼进长期记忆的条目；刚上传的内容会先进入「历史原文」。"
+            title={t("memories.emptyTitle")}
+            description={t("memories.emptyDesc")}
             actions={
               <>
                 <Button variant="secondary" onClick={() => onNavigate("history")}>
-                  查看历史原文
+                  {t("memories.viewHistory")}
                 </Button>
                 <Button
                   variant="primary"
                   onClick={() => onNavigate("settings", "model")}
                 >
-                  配置记忆整理模型
+                  {t("memories.configModel")}
                 </Button>
               </>
             }
           >
             <ul className="cmh-empty__tips">
-              <li>尚未配置并启用模型：原文与任务交接可正常使用，但不会自动提炼长期记忆。</li>
-              <li>刚发送的内容：后台队列提炼需要数秒到数十秒，稍后点击刷新查看。</li>
+              <li>{t("memories.emptyTip1")}</li>
+              <li>{t("memories.emptyTip2")}</li>
             </ul>
           </EmptyState>
         )
@@ -432,13 +437,17 @@ export function MemoriesView({
           {/* Master List */}
           <div className="cmh-master-pane">
             <div className="cmh-master-pane__meta">
-              <span>{loading ? "正在加载…" : `当前展示 ${items.length} 条`}</span>
+              <span>
+                {loading
+                  ? t("memories.loadingList")
+                  : t("memories.listCount", { count: items.length })}
+              </span>
               {!activeSearch ? (
-                <span className="cmh-mono">偏移 #{offset}</span>
+                <span className="cmh-mono">{t("memories.offset", { offset })}</span>
               ) : null}
             </div>
 
-            <ul className="cmh-record-list" aria-label="记忆列表">
+            <ul className="cmh-record-list" aria-label={t("memories.listAria")}>
               {items.map((item) => {
                 const meta = layerMeta(item.layer);
                 const selected = item.record_id === selectedId;
@@ -456,7 +465,9 @@ export function MemoriesView({
                         <Badge tone={meta.tone}>{meta.label}</Badge>
                         {item.source_raw_ids.length > 0 ? (
                           <span className="cmh-record-item__sources">
-                            {item.source_raw_ids.length} 条来源
+                            {t("memories.sourceCount", {
+                              count: item.source_raw_ids.length,
+                            })}
                           </span>
                         ) : null}
                       </div>
@@ -468,14 +479,14 @@ export function MemoriesView({
             </ul>
 
             {!activeSearch && (offset > 0 || nextOffset !== null) ? (
-              <nav className="cmh-pagination" aria-label="记忆列表分页">
+              <nav className="cmh-pagination" aria-label={t("memories.paginationAria")}>
                 <Button
                   variant="secondary"
                   size="sm"
                   disabled={loading || offset === 0}
                   onClick={() => setOffset(Math.max(0, offset - 10))}
                 >
-                  <ChevronLeft size={15} /> 上一页
+                  <ChevronLeft size={15} /> {t("memories.prev")}
                 </Button>
                 <Button
                   variant="secondary"
@@ -485,16 +496,16 @@ export function MemoriesView({
                     if (nextOffset !== null) setOffset(nextOffset);
                   }}
                 >
-                  下一页 <ChevronRight size={15} />
+                  {t("memories.next")} <ChevronRight size={15} />
                 </Button>
               </nav>
             ) : null}
           </div>
 
           {/* Detail & Inline Correction Pane */}
-          <section className="cmh-detail-pane" aria-label="记忆详情">
+          <section className="cmh-detail-pane" aria-label={t("memories.detailAria")}>
             {detailLoading && !activeDetail ? (
-              <p className="cmh-muted">正在读取记忆详情…</p>
+              <p className="cmh-muted">{t("memories.loadingDetail")}</p>
             ) : !activeDetail && detailError && selectedId ? (
               <div className="cmh-stack">
                 <p role="alert" className="cmh-alert cmh-alert--danger">
@@ -506,12 +517,12 @@ export function MemoriesView({
                     size="sm"
                     onClick={() => void loadDetail(selectedId)}
                   >
-                    <RefreshCw size={14} /> 重试
+                    <RefreshCw size={14} /> {t("memories.retry")}
                   </Button>
                 </div>
               </div>
             ) : !activeDetail ? (
-              <p className="cmh-muted">在左侧选择一条记忆查看完整正文、来源依据或执行修改。</p>
+              <p className="cmh-muted">{t("memories.selectHint")}</p>
             ) : (
               <div className="cmh-stack">
                 <header className="cmh-detail-pane__header">
@@ -531,7 +542,7 @@ export function MemoriesView({
                         disabled={activeDetail.next_content_offset !== null}
                         title={
                           activeDetail.next_content_offset !== null
-                            ? "请先加载完整正文后再编辑"
+                            ? t("memories.loadFullFirst")
                             : undefined
                         }
                         onClick={() => {
@@ -539,7 +550,7 @@ export function MemoriesView({
                           setEditing(true);
                         }}
                       >
-                        <Edit3 size={14} /> 纠正内容
+                        <Edit3 size={14} /> {t("memories.correctBtn")}
                       </Button>
                     ) : null}
                     <Button
@@ -554,7 +565,7 @@ export function MemoriesView({
                         setGovernanceId(activeDetail.record_id);
                       }}
                     >
-                      <Trash2 size={14} /> 忘记 / 删除
+                      <Trash2 size={14} /> {t("memories.govBtn")}
                     </Button>
                   </div>
                 </header>
@@ -568,7 +579,7 @@ export function MemoriesView({
                 {editing ? (
                   <div className="cmh-stack">
                     <div className="cmh-field">
-                      <label htmlFor="cmh-memory-editor">编辑记忆正文</label>
+                      <label htmlFor="cmh-memory-editor">{t("memories.editorLabel")}</label>
                       <textarea
                         id="cmh-memory-editor"
                         className="cmh-textarea"
@@ -585,7 +596,7 @@ export function MemoriesView({
                         disabled={!draft.trim() || draft === activeDetail.content}
                         onClick={() => void saveCorrection()}
                       >
-                        保存修改
+                        {t("memories.saveBtn")}
                       </Button>
                       <Button
                         variant="ghost"
@@ -595,7 +606,7 @@ export function MemoriesView({
                           setEditing(false);
                         }}
                       >
-                        取消
+                        {t("memories.cancelBtn")}
                       </Button>
                     </div>
                   </div>
@@ -609,7 +620,7 @@ export function MemoriesView({
                         loading={detailLoading}
                         onClick={() => void loadMoreContent()}
                       >
-                        加载后续完整正文
+                        {t("memories.loadMore")}
                       </Button>
                     ) : null}
                   </div>
@@ -617,12 +628,12 @@ export function MemoriesView({
 
                 <div className="cmh-detail-meta">
                   <div>
-                    <span>记忆 ID</span>
+                    <span>{t("memories.idLabel")}</span>
                     <code className="cmh-mono">{activeDetail.record_id}</code>
                   </div>
                   {activeDetail.agent_id ? (
                     <div>
-                      <span>产出标识</span>
+                      <span>{t("memories.agentLabel")}</span>
                       <code className="cmh-mono">{activeDetail.agent_id}</code>
                     </div>
                   ) : null}
@@ -630,7 +641,7 @@ export function MemoriesView({
 
                 {/* Source Provenance Chips */}
                 <div className="cmh-provenance-box">
-                  <h4>来源依据追溯</h4>
+                  <h4>{t("memories.provenanceTitle")}</h4>
                   {activeDetail.source_raw_ids.filter(Boolean).length > 0 ? (
                     <div className="cmh-chip-list">
                       {activeDetail.source_raw_ids.filter(Boolean).map((rawId, idx) => (
@@ -641,18 +652,16 @@ export function MemoriesView({
                           onClick={() => setSourceId(rawId)}
                         >
                           <FileText size={13} />
-                          <span>来源原文 #{idx + 1}</span>
+                          <span>{t("memories.sourceChip", { index: idx + 1 })}</span>
                           <code className="cmh-mono">{rawId.slice(0, 14)}…</code>
                         </button>
                       ))}
                     </div>
                   ) : (
-                    <p className="cmh-muted">该记忆条目未附带可打开的原始记录引用。</p>
+                    <p className="cmh-muted">{t("memories.noProvenance")}</p>
                   )}
                   {activeDetail.references_truncated ? (
-                    <small className="cmh-muted">
-                      仅展示前段关联引用，完整影响范围可在「忘记 / 删除」预览中查看。
-                    </small>
+                    <small className="cmh-muted">{t("memories.refsTruncated")}</small>
                   ) : null}
                 </div>
               </div>
@@ -679,8 +688,8 @@ export function MemoriesView({
         onCompleted={(_result, completedAction) => {
           setNotice(
             completedAction === "purge"
-              ? "彻底删除已完成，相关正文已在证明范围内清除。"
-              : "忘记已完成。相关内容已停止自动使用，原始历史仍保留。",
+              ? t("memories.noticePurged")
+              : t("memories.noticeForgotten"),
           );
           setRetainedSources(
             completedAction === "forget" && governanceId ? pendingSources : [],
@@ -693,22 +702,18 @@ export function MemoriesView({
 
       <Modal
         open={guideOpen}
-        title="第一次共享怎么验证？"
-        subtitle="按真实读写链路确认连接，不只看状态指示灯"
+        title={t("memories.guideTitle")}
+        subtitle={t("memories.guideSub")}
         onClose={() => setGuideOpen(false)}
       >
         <div className="cmh-stack cmh-prose-sm">
-          <p>1. 在已连接当前项目的第一台设备 Agent 中发送下面这句话：</p>
+          <p>{t("memories.guideStep1")}</p>
           <CopyBlock
-            label="测试指令"
-            code="请用 Cloud Memory Hub 记住：这是我的第一次共享测试。"
+            label={t("memories.guideCmdLabel")}
+            code={t("memories.guideCmdCode")}
           />
-          <p>
-            2. 打开本后台的「历史原文」，找到刚才这句话，即可确认 NAS 已持久接纳。
-          </p>
-          <p>
-            3. 在连接同一项目的另一台设备上，让 Agent 读取刚才保存的测试内容；配置并启用整理模型后，提炼结果也会出现在「记忆库」中。
-          </p>
+          <p>{t("memories.guideStep2")}</p>
+          <p>{t("memories.guideStep3")}</p>
         </div>
       </Modal>
         </>

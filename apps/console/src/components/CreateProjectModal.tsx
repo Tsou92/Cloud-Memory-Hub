@@ -6,6 +6,7 @@ import {
   rejectedBeforeWrite,
   validLabel,
 } from "../api/hub-pairing";
+import { useI18n } from "../i18n/I18nContext";
 import { Button, Modal } from "./ui";
 
 export function CreateProjectModal({
@@ -23,6 +24,7 @@ export function CreateProjectModal({
   onCreated(project: HubProject): void;
   onRefreshProjects(): void;
 }) {
+  const { t } = useI18n();
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -99,23 +101,23 @@ export function CreateProjectModal({
   return (
     <Modal
       open={open}
-      title="新建共享项目"
-      subtitle="同一项目的不同设备与 Agent 共享记忆与会话接续；不同项目默认隔离。"
+      title={t("project.createTitle")}
+      subtitle={t("project.createSub")}
       busy={busy}
       onClose={onClose}
     >
       {storageError ? (
         <p role="alert" className="cmh-alert cmh-alert--danger">
-          当前浏览器无法使用会话存储记录创建状态，为避免重复建项目，暂不发起请求。请恢复站点存储权限后重试。
+          {t("project.storageError")}
         </p>
       ) : unknown ? (
         <div className="cmh-stack">
           <p role="status" className="cmh-alert cmh-alert--amber">
-            上一次项目创建请求结果尚未确认。请先刷新项目列表查看是否已创建成功，系统不会自动重复提交。
+            {t("project.unknownNotice")}
           </p>
           <div className="cmh-inline-actions">
             <Button onClick={onRefreshProjects} disabled={busy}>
-              刷新项目列表核对
+              {t("project.refreshCheck")}
             </Button>
             {currentProject && currentProject.scope_id !== "global" ? (
               <Button
@@ -126,7 +128,7 @@ export function CreateProjectModal({
                   onClose();
                 }}
               >
-                使用当前已选项目（{currentProject.display_name}）
+                {t("project.alreadyCurrent", { name: currentProject.display_name })}
               </Button>
             ) : null}
           </div>
@@ -137,7 +139,7 @@ export function CreateProjectModal({
               disabled={busy}
               onChange={(event) => setEndConfirmed(event.target.checked)}
             />
-            <span>我已刷新核对过项目列表，确认结束本次未知创建记录。</span>
+            <span>{t("project.confirmChecked")}</span>
           </label>
           <div className="cmh-inline-actions">
             <Button
@@ -145,7 +147,7 @@ export function CreateProjectModal({
               disabled={busy || !endConfirmed}
               onClick={clearUnknown}
             >
-              结束核对并重新填写
+              {t("project.clearAndRetry")}
             </Button>
           </div>
         </div>
@@ -158,16 +160,16 @@ export function CreateProjectModal({
           }}
         >
           <div className="cmh-field">
-            <label htmlFor="cmh-new-project-name">项目名称</label>
+            <label htmlFor="cmh-new-project-name">{t("project.nameLabel")}</label>
             <input
               id="cmh-new-project-name"
               className="cmh-input"
               value={name}
-              placeholder="例如：Memory Hub 开发、个人知识库"
+              placeholder={t("project.namePlaceholder")}
               disabled={busy}
               onChange={(event) => setName(event.target.value)}
             />
-            <small>建议使用清晰的工作主题名称（最多 80 个字符）。</small>
+            <small>{t("project.nameHint")}</small>
           </div>
           {error ? (
             <p role="alert" className="cmh-alert cmh-alert--danger">
@@ -176,7 +178,7 @@ export function CreateProjectModal({
           ) : null}
           <div className="cmh-modal__inline-footer">
             <Button variant="ghost" onClick={onClose} disabled={busy}>
-              取消
+              {t("project.cancel")}
             </Button>
             <Button
               type="submit"
@@ -184,7 +186,7 @@ export function CreateProjectModal({
               loading={busy}
               disabled={!name.trim()}
             >
-              创建并进入项目
+              {t("project.submit")}
             </Button>
           </div>
         </form>

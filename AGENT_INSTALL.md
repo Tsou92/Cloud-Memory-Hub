@@ -1,3 +1,5 @@
+[English](AGENT_INSTALL.en.md) · **简体中文**
+
 # 交给 AI Agent 一键部署与接入指南
 
 > 本文档面向 **Claude Code / Codex / OpenCode / Antigravity / DeepSeek Harness / WorkBuddy / Hermes** 等具备终端能力的 AI Agent。用户只需把本仓库地址或本文件交给 Agent，即可按以下标准流程完成环境探测、一次确认、服务端部署与本机接入。

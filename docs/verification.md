@@ -1,5 +1,13 @@
 # 验证计划与需求追踪
 
+2026-12-26，管理后台、安装向导与核心文档中英文双语支持 [#85](https://github.com/Tsou92/Cloud-Memory-Hub/issues/85)（FR-12、ENG-01）。按 [ADR-0091](adr/0091-bilingual-console-wizard-and-docs.md) 落地零外部依赖的中英文（`zh-CN` / `en`）本地化：覆盖控制台全部共享组件／主视图／5 个设置页签与错误映射（通过 `localStorage["cmh_console_locale"]` 与 `cmh_lang` Cookie 同步持久化，不嗅探 `navigator.language`）、服务端 `/hub/login`（保持零 `<script>`）、`/hub/setup`（动态 CSP 哈希与 `#proof=` 保留）与 `/hub/connect`（仅内存切换、无 Cookie／存储／网络外联、动态 CSP 哈希准确）、安装向导 `scripts/setup_wizard.py`（`--lang` / `CMH_LANG`），以及 `AGENT_INSTALL.en.md` 与 `docs/en/{nas-installation,client-installation,proxy-and-network,troubleshooting}.md`（附互链切换栏，安装引导命令与中文文档逐字节一致）。
+
+- **实际执行结果**：
+  - 控制台 Vitest **15 文件 / 55 项通过**（含新增 `i18n.test.tsx` 7 项：词典键与 `{placeholder}` 对等、回退链、`localStorage` 与 `cmh_lang` Cookie 持久化、键盘切换、全视图与 5 个设置页签英文渲染、历史导入弹窗 8 项 `adapter_id` 保持原样、双语错误映射与窄屏抽屉／弹窗 `Escape`）及 `tsc -b && vite build` 生产构建通过。
+  - Hub 针对性 pytest **16 项通过**（`test_web_i18n.py`、`test_boundary.py`、`test_initial_admin_web.py`、`test_login_recovery.py`、`test_onboarding_api.py`）。
+  - `make check` 全量门禁通过：`ruff format/check` 375 文件、`unittest` **220 项通过、32 项因 Windows/PowerShell 平台或专用环境条件跳过**（覆盖 `test_bilingual_docs.py`、`test_setup_wizard.py`、`test_onboarding_commands.py` 含英文复制命令一致性校验）、`check_repository` 与 `check_secrets` 通过。
+- **未执行项**：未在真实浏览器执行人工视觉点击验收，未在 Windows 实体机执行 PowerShell 引导测试（已跳过项未计为通过）。
+
 2026-12-26，补齐 OpenCode、WorkBuddy、Hermes 与独立 Antigravity 历史导入 [#83](https://github.com/Tsou92/Cloud-Memory-Hub/issues/83)（FR-02、FR-08、FR-07、FR-10、FR-15）。按 [ADR-0090](adr/0090-four-host-history-import.md) 复用固定上游 `b7d9f0e` 解析、SQLite 只读访问、JSONL 断点与可见正文清洗原语（零上游补丁），新增 `host_sources.py` 并注册至 `source_capture.py`，共享 `media_text.py` 媒体检测与多宿主抽取，同步更新控制台能力文案与导入弹窗。全部验证仅使用 `tmp_path` 隔离合成样本，**未自动扫描或读取任何用户真实历史目录**：
 
 - **历史导入（`history_import`）与安全边界**：`workbuddy`、`opencode`、`hermes`（`state.db` 与 `sessions/**/*.jsonl`）及独立 `antigravity`（优先 `transcript_full.jsonl`，无完整文件回退 `transcript.jsonl`，绝不采集 `thinking`，跳过 `tool_calls`、非 `DONE` 与截断记录）均通过显式授权、敏感目录／软链／未初始化／绑定不匹配拒绝、凭证脱敏（`<redacted-secret>` 且明文未落盘）、`max_messages=1` 重开续传、清游标幂等去重、跨项目隔离（含无关项目媒体不阻断）、ADR-0086 混合媒体隔离与可选文档抽取重放，以及忘记后同源修订（`409 governance_source_suppressed`）和新来源同正文（`409 governance_content_suppressed`）防复活验证。

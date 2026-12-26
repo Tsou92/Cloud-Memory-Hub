@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { HubError, hubErrorCodeMessage } from "./hub-api";
 
 export interface AskCitation {
@@ -54,10 +55,10 @@ export async function askHubStream(
   ) {
     throw new HubError(
       response.status === 404
-        ? "网页问答尚未接通，请升级 Hub 后重试。"
+        ? t("errors.ask.not_found")
         : response.status === 401 || response.status === 403
-          ? "登录已失效，请重新登录管理网页。"
-          : "问答请求未完成，请检查登录状态和模型设置后重试。",
+          ? t("errors.hub.administrator_required")
+          : t("errors.ask.request_failed"),
     );
   }
   const reader = response.body.getReader();
@@ -73,7 +74,7 @@ export async function askHubStream(
         "\n",
       );
       if (buffer.length > 256_000)
-        throw new HubError("问答内容超过显示上限，请缩短问题后重试。");
+        throw new HubError(t("errors.ask.too_large"));
       const frames = buffer.split("\n\n");
       buffer = frames.pop() ?? "";
       for (const frame of frames) {
@@ -88,7 +89,7 @@ export async function askHubStream(
           throw new HubError(
             hubErrorCodeMessage(
               event.code,
-              "问答未完成，请检查模型设置或稍后重试。已有记忆仍可在记忆库查看。",
+              t("errors.hub.memory_answer_failed"),
             ),
           );
         }
@@ -111,7 +112,7 @@ export async function askHubStream(
             ) ||
             !validCitations(event.memories)
           ) {
-            throw new HubError("问答返回的数据无法确认，请重试。");
+            throw new HubError(t("errors.ask.invalid_response"));
           }
           finalAnswer = {
             schema_version: 2,
@@ -120,13 +121,13 @@ export async function askHubStream(
             memories: event.memories,
           };
         } else {
-          throw new HubError("问答返回的数据无法确认，请重试。");
+          throw new HubError(t("errors.ask.invalid_response"));
         }
       }
       if (done) break;
     }
     if (!finalAnswer || buffer.trim())
-      throw new HubError("问答连接提前结束，请重试。");
+      throw new HubError(t("errors.ask.stream_ended"));
     return finalAnswer;
   } finally {
     await reader.cancel();

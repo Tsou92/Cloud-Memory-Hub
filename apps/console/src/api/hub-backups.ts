@@ -83,6 +83,8 @@ export interface BackupVersion {
   total_bytes: number;
 }
 
+import { t } from "../i18n";
+
 export class BackupControlError extends Error {
   constructor(
     readonly code: string,
@@ -94,23 +96,21 @@ export class BackupControlError extends Error {
 
 export function backupErrorMessage(error: unknown): string {
   if (error instanceof BackupControlError) {
-    if (error.code === "unauthorized") return "管理员登录已失效，请重新登录。";
-    if (error.code === "backup_request_pending")
-      return "已有备份请求在等待处理，请刷新状态核对。";
-    if (error.code === "invalid_request")
-      return "请核对周期和保留版本数量后重试。";
-    if (error.code === "unsupported")
-      return "当前 Hub 尚不支持备份管理，请升级服务后重试。";
-    if (error.code === "backup_storage_in_use")
-      return "备份目录正在使用，请稍后刷新版本列表。";
-    if (error.code === "backup_catalog_limit")
-      return "备份清单超出网页读取上限，请通过 NAS 维护工具检查。";
-    if (error.code === "backup_catalog_timeout")
-      return "读取备份清单超时，请稍后刷新；本次未更新版本列表。";
-    if (error.code === "backup_catalog_invalid")
-      return "备份清单格式无法确认，列表未更新；请在 NAS 检查。";
+    const known = [
+      "unauthorized",
+      "backup_request_pending",
+      "invalid_request",
+      "unsupported",
+      "backup_storage_in_use",
+      "backup_catalog_limit",
+      "backup_catalog_timeout",
+      "backup_catalog_invalid",
+    ];
+    if (known.includes(error.code)) {
+      return t(`errors.backup.${error.code}`);
+    }
   }
-  return "暂时无法确认服务状态。备份期间服务可能短暂停止，请稍后刷新；仍保留上次确认的信息。";
+  return t("errors.backup.fallback");
 }
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -122,34 +122,34 @@ export function backupMaintenanceErrorMessage(
 ): string {
   switch (code) {
     case "backup_passphrase_required":
-      return "缺少加密口令文件或环境变量，请准备好 0600 口令文件后重试。";
+      return t("errors.backup_maint.backup_passphrase_required");
     case "backup_passphrase_file_invalid":
     case "backup_passphrase_invalid":
-      return "口令文件权限、格式或长度不符合要求（须为 0600 私有普通文件）。";
+      return t("errors.backup_maint.backup_passphrase_file_invalid");
     case "backup_archive_passphrase_invalid":
-      return "解密失败：口令不匹配或归档文件已损坏，请核对口令后重试。";
+      return t("errors.backup_maint.backup_archive_passphrase_invalid");
     case "backup_archive_encrypted_invalid":
     case "backup_archive_invalid":
-      return "归档文件格式或校验失败，请保留现场并重新从完整版本导出。";
+      return t("errors.backup_maint.backup_archive_encrypted_invalid");
     case "backup_archive_encryption_unsupported":
-      return "当前维护工具不支持该加密归档版本，请升级后再试。";
+      return t("errors.backup_maint.backup_archive_encryption_unsupported");
     case "backup_archive_too_large":
-      return "归档解压体积超过上限，请检查 --max-bytes 设置和剩余磁盘空间。";
+      return t("errors.backup_maint.backup_archive_too_large");
     case "backup_restore_write_uncertain":
-      return "检测到未决写入状态，暂不允许恢复；请先排查队列与准入日志。";
+      return t("errors.backup_maint.backup_restore_write_uncertain");
     case "restore_incomplete":
     case "backup_restore_incomplete":
-      return "检测到未完成的恢复现场，请保留恢复标记并按指南用保护版本恢复。";
+      return t("errors.backup_maint.restore_incomplete");
     case "backup_drill_cleanup_failed":
-      return "演练临时副本清理失败，请手动检查并保护备份目录中的 .restore-drill-* 目录。";
+      return t("errors.backup_maint.backup_drill_cleanup_failed");
     case "backup_drill_failed":
-      return "隔离恢复演练未通过，请勿继续正式回滚，先在维护终端核对报错。";
+      return t("errors.backup_maint.backup_drill_failed");
     case "backup_storage_in_use":
-      return "备份目录正在被其他备份或演练任务占用，请稍后重试。";
+      return t("errors.backup_maint.backup_storage_in_use");
     case "backup_id_invalid":
-      return "所选备份版本编号格式无效，请刷新列表重新选择。";
+      return t("errors.backup_maint.backup_id_invalid");
     default:
-      return "操作未通过校验，请在 NAS 维护终端核对错误原因（勿将口令写入日志）。";
+      return t("errors.backup_maint.fallback");
   }
 }
 
@@ -541,7 +541,7 @@ const online = `docker compose exec -T hub ${python} ${maintenance}`;
 const passphrase = "--passphrase-file /backups/private-passphrase";
 
 function requireVersion(id: string) {
-  if (!versionId.test(id)) throw new Error("无效的备份版本编号");
+  if (!versionId.test(id)) throw new Error(t("errors.backup.invalid_version_id"));
 }
 
 function archivePath(id: string, encrypted: boolean) {

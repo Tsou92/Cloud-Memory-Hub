@@ -1,3 +1,5 @@
+[English](en/nas-installation.md) · **简体中文**
+
 # 在 NAS 安装 Cloud Memory Hub
 
 <a id="从干净电脑启动安装向导预览"></a>

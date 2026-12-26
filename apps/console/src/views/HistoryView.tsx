@@ -26,6 +26,7 @@ import {
   Modal,
 } from "../components/ui";
 import { useHub } from "../context/HubContext";
+import { useI18n } from "../i18n/I18nContext";
 
 const IMPORT_COMMAND =
   "cloud-memory-connector capture-init --state-dir /path/to/private-state \\\n" +
@@ -37,6 +38,7 @@ const IMPORT_COMMAND =
 
 export function HistoryView({ project }: { project: HubProject }) {
   const { bootstrap } = useHub();
+  const { t } = useI18n();
   const instance = bootstrap.instance_id;
   const scope = project.scope_id;
 
@@ -100,10 +102,8 @@ export function HistoryView({ project }: { project: HubProject }) {
     <div className="cmh-page">
       <header className="cmh-page-header">
         <div>
-          <h1>历史原文</h1>
-          <p>
-            按 Hub 接纳归档展示原始对话、任务交接单与显式记忆；已忘记或彻底删除的内容不会出现在列表与搜索中。
-          </p>
+          <h1>{t("history.title")}</h1>
+          <p>{t("history.subtitle")}</p>
         </div>
         <div className="cmh-page-header__actions">
           <Button
@@ -112,7 +112,7 @@ export function HistoryView({ project }: { project: HubProject }) {
             onClick={() => setImportModalOpen(true)}
           >
             <FolderInput size={15} />
-            导入本机已有会话
+            {t("history.importBtn")}
           </Button>
           <Button
             variant="secondary"
@@ -121,7 +121,7 @@ export function HistoryView({ project }: { project: HubProject }) {
             onClick={() => void load(offset, activeSearch)}
           >
             <RefreshCw size={14} className={loading ? "cmh-spin" : ""} />
-            刷新
+            {t("history.refresh")}
           </Button>
         </div>
       </header>
@@ -131,8 +131,8 @@ export function HistoryView({ project }: { project: HubProject }) {
           <Search size={16} className="cmh-search-icon" />
           <input
             className="cmh-input cmh-search-input"
-            aria-label="搜索历史原文"
-            placeholder="在当前项目已接纳的原始对话与交接单中搜索关键词…"
+            aria-label={t("history.searchLabel")}
+            placeholder={t("history.searchPlaceholder")}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
@@ -140,7 +140,7 @@ export function HistoryView({ project }: { project: HubProject }) {
             <button
               type="button"
               className="cmh-icon-btn cmh-search-clear"
-              aria-label="清除搜索"
+              aria-label={t("history.clearSearch")}
               onClick={clearSearch}
             >
               <X size={15} />
@@ -148,10 +148,10 @@ export function HistoryView({ project }: { project: HubProject }) {
           ) : null}
         </div>
         <Button type="submit" variant="primary" disabled={loading || !query.trim()}>
-          检索原文
+          {t("history.searchBtn")}
         </Button>
         {activeSearch ? (
-          <Badge tone="indigo">关键词：{activeSearch}</Badge>
+          <Badge tone="indigo">{t("history.keywordBadge", { query: activeSearch })}</Badge>
         ) : null}
       </form>
 
@@ -163,7 +163,7 @@ export function HistoryView({ project }: { project: HubProject }) {
             size="sm"
             onClick={() => void load(offset, activeSearch)}
           >
-            重试
+            {t("history.retry")}
           </Button>
         </div>
       ) : null}
@@ -171,36 +171,36 @@ export function HistoryView({ project }: { project: HubProject }) {
       {!loading && !error && items.length === 0 ? (
         <EmptyState
           icon={<MessageSquareText size={24} />}
-          title={activeSearch ? "未检索到匹配的原始记录" : "当前范围还没有历史原文"}
+          title={activeSearch ? t("history.emptySearchTitle") : t("history.emptyTitle")}
           description={
-            activeSearch
-              ? "尝试精简搜索词，或清除搜索条件查看最新接纳的时间线记录。"
-              : "当已连接的设备上传对话轮次、提交显式记忆或发起任务交接后，原始记录会立即归档在这里。"
+            activeSearch ? t("history.emptySearchDesc") : t("history.emptyDesc")
           }
           actions={
             activeSearch ? (
               <Button variant="secondary" onClick={clearSearch}>
-                返回全部原文
+                {t("history.backAll")}
               </Button>
             ) : (
               <Button
                 variant="secondary"
                 onClick={() => setImportModalOpen(true)}
               >
-                了解如何导入电脑旧会话
+                {t("history.learnImport")}
               </Button>
             )
           }
         />
       ) : (
-        <section className="cmh-panel" aria-label="历史原文时间线">
+        <section className="cmh-panel" aria-label={t("history.timelineAria")}>
           <div className="cmh-timeline-meta">
             <span>
               {loading
-                ? "正在读取归档记录…"
-                : `${activeSearch ? "搜索命中" : "当前页"} ${items.length} 条记录`}
+                ? t("history.loadingList")
+                : activeSearch
+                  ? t("history.hitCount", { count: items.length })
+                  : t("history.pageCount", { count: items.length })}
             </span>
-            <span className="cmh-mono">点击条目打开右侧结构化阅读与原始信封</span>
+            <span className="cmh-mono">{t("history.clickHint")}</span>
           </div>
 
           <ul className="cmh-timeline-list">
@@ -223,7 +223,7 @@ export function HistoryView({ project }: { project: HubProject }) {
                           {summary.kindLabel}
                         </Badge>
                         {item.next_content_offset !== null ? (
-                          <Badge tone="amber">超长分段</Badge>
+                          <Badge tone="amber">{t("history.truncated")}</Badge>
                         ) : null}
                       </div>
                       <span className="cmh-mono cmh-timeline-card__time">
@@ -240,7 +240,7 @@ export function HistoryView({ project }: { project: HubProject }) {
                     <div className="cmh-timeline-card__foot cmh-mono">
                       <span>ID: {item.record_id}</span>
                       {item.session_id ? (
-                        <span>会话: {item.session_id}</span>
+                        <span>{t("history.sessionLabel", { id: item.session_id })}</span>
                       ) : null}
                     </div>
                   </button>
@@ -250,16 +250,18 @@ export function HistoryView({ project }: { project: HubProject }) {
           </ul>
 
           {offset > 0 || nextOffset !== null ? (
-            <nav className="cmh-pagination" aria-label="历史原文分页">
+            <nav className="cmh-pagination" aria-label={t("history.paginationAria")}>
               <Button
                 variant="secondary"
                 size="sm"
                 disabled={loading || offset === 0}
                 onClick={() => setOffset(Math.max(0, offset - 10))}
               >
-                <ChevronLeft size={15} /> 上一页
+                <ChevronLeft size={15} /> {t("history.prev")}
               </Button>
-              <span className="cmh-mono cmh-muted">偏移 #{offset}</span>
+              <span className="cmh-mono cmh-muted">
+                {t("history.offset", { offset })}
+              </span>
               <Button
                 variant="secondary"
                 size="sm"
@@ -268,7 +270,7 @@ export function HistoryView({ project }: { project: HubProject }) {
                   if (nextOffset !== null) setOffset(nextOffset);
                 }}
               >
-                下一页 <ChevronRight size={15} />
+                {t("history.next")} <ChevronRight size={15} />
               </Button>
             </nav>
           ) : null}
@@ -286,8 +288,8 @@ export function HistoryView({ project }: { project: HubProject }) {
       <Modal
         open={importModalOpen}
         width="lg"
-        title="导入本机已有历史会话"
-        subtitle="历史会话文件保存在每台电脑本地，NAS 服务端不会越权扫描电脑磁盘，需由已配对电脑上的连接器执行过滤上传"
+        title={t("history.importTitle")}
+        subtitle={t("history.importSubtitle")}
         onClose={() => setImportModalOpen(false)}
         footer={
           <div className="cmh-inline-actions">
@@ -297,10 +299,10 @@ export function HistoryView({ project }: { project: HubProject }) {
               target="_blank"
               rel="noreferrer"
             >
-              查看完整来源采集文档 <ArrowUpRight size={14} />
+              {t("history.importDocLink")} <ArrowUpRight size={14} />
             </a>
             <Button variant="primary" onClick={() => setImportModalOpen(false)}>
-              关闭
+              {t("history.close")}
             </Button>
           </div>
         }
@@ -308,37 +310,27 @@ export function HistoryView({ project }: { project: HubProject }) {
         <div className="cmh-stack cmh-prose-sm">
           <ol className="cmh-numbered-steps">
             <li>
-              在「设备与接入」为目标电脑登记一个{" "}
-              <code className="cmh-mono">claude-code</code>、{" "}
-              <code className="cmh-mono">codex</code>、{" "}
-              <code className="cmh-mono">deepseek-harness</code>、{" "}
-              <code className="cmh-mono">t3-code</code>、{" "}
-              <code className="cmh-mono">opencode</code>、{" "}
-              <code className="cmh-mono">workbuddy</code>、{" "}
-              <code className="cmh-mono">hermes</code> 或{" "}
-              <code className="cmh-mono">antigravity</code> 来源，记录来源 UUID 与当前项目 UUID（
-              <code className="cmh-mono">{scope}</code>）。
+              {t("history.importStep1Before")}{" "}
+              <code className="cmh-mono">claude-code</code>,{" "}
+              <code className="cmh-mono">codex</code>,{" "}
+              <code className="cmh-mono">deepseek-harness</code>,{" "}
+              <code className="cmh-mono">t3-code</code>,{" "}
+              <code className="cmh-mono">opencode</code>,{" "}
+              <code className="cmh-mono">workbuddy</code>,{" "}
+              <code className="cmh-mono">hermes</code>{" "}
+              {t("history.importStep1Or")}{" "}
+              <code className="cmh-mono">antigravity</code>{" "}
+              {t("history.importStep1After", { scope })}
             </li>
-            <li>
-              在电脑本地创建权限为 <code className="cmh-mono">0600</code> 的{" "}
-              <code className="cmh-mono">source.json</code>，将{" "}
-              <code className="cmh-mono">source_root</code> 指向会话目录，且{" "}
-              <code className="cmh-mono">workspace</code> 与原生记录中的项目工作目录精确一致。
-            </li>
-            <li>
-              在目标电脑运行以下命令分批扫描并过滤凭证入队，重复运行{" "}
-              <code className="cmh-mono">collect</code> 直至输出{" "}
-              <code className="cmh-mono">queued=0</code>：
-            </li>
+            <li>{t("history.importStep2")}</li>
+            <li>{t("history.importStep3")}</li>
           </ol>
           <CopyBlock
-            label="客户端历史采集命令"
+            label={t("history.importCmdLabel")}
             code={IMPORT_COMMAND}
-            copyLabel="复制导入命令"
+            copyLabel={t("history.importCopy")}
           />
-          <p className="cmh-muted">
-            注：导入的是过滤后的原文，不代表立即完成长期记忆提炼；已忘记或彻底删除的内容在重导入时同样会被自动拦截拒绝。
-          </p>
+          <p className="cmh-muted">{t("history.importNote")}</p>
         </div>
       </Modal>
     </div>

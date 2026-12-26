@@ -17,32 +17,36 @@ import {
   listDecisionConflicts,
   resolveDecisionConflict,
 } from "../api/hub-conflicts";
+import { useI18n } from "../i18n/I18nContext";
 import { OriginalDrawer } from "./OriginalDrawer";
 import { Badge, Button, EmptyState, formatFullTimestamp } from "./ui";
 
-const ACTION_LABELS: Record<DecisionConflictAction, string> = {
-  adopt: "已采纳",
-  correct: "已更正",
-  ignore: "已忽略",
+const ACTION_KEYS: Record<DecisionConflictAction, string> = {
+  adopt: "conflicts.action.adopt",
+  correct: "conflicts.action.correct",
+  ignore: "conflicts.action.ignore",
 };
 
-function statusBadge(item: DecisionConflictItem): {
+function statusBadge(
+  item: DecisionConflictItem,
+  t: (key: string) => string,
+): {
   tone: "amber" | "emerald" | "blue" | "neutral";
   label: string;
 } {
   if (item.status === "reopened") {
-    return { tone: "amber", label: "有新分歧 · 待复审" };
+    return { tone: "amber", label: t("conflicts.status.reopened") };
   }
   if (item.status === "pending") {
-    return { tone: "amber", label: "待确认冲突" };
+    return { tone: "amber", label: t("conflicts.status.pending") };
   }
   if (item.resolution?.action === "adopt") {
-    return { tone: "emerald", label: "已采纳" };
+    return { tone: "emerald", label: t("conflicts.badgeAdopted") };
   }
   if (item.resolution?.action === "correct") {
-    return { tone: "blue", label: "已更正" };
+    return { tone: "blue", label: t("conflicts.badgeCorrected") };
   }
-  return { tone: "neutral", label: "已忽略" };
+  return { tone: "neutral", label: t("conflicts.badgeIgnored") };
 }
 
 function ConflictCard({
@@ -58,6 +62,7 @@ function ConflictCard({
   onResolved(message: string): Promise<void>;
   onStateStale(): Promise<void>;
 }) {
+  const { t } = useI18n();
   const [rationale, setRationale] = useState("");
   const [correctionDraft, setCorrectionDraft] = useState(
     item.resolution?.action === "correct" && item.resolution.resolved_value
@@ -95,10 +100,13 @@ function ConflictCard({
       setShowCorrectForm(false);
       const summary =
         action === "adopt"
-          ? `已采纳「${item.topic}」的选定决定，后续召回将采用该结论。`
+          ? t("conflicts.adoptedMsg", { topic: item.topic })
           : action === "correct"
-            ? `已更正「${item.topic}」为「${opts?.resolvedValue}」，后续召回将优先返回更正结论。`
-            : `已忽略「${item.topic}」当前分歧，新证据到来前不再提示冲突。`;
+            ? t("conflicts.correctedMsg", {
+                topic: item.topic,
+                value: opts?.resolvedValue ?? "",
+              })
+            : t("conflicts.ignoredMsg", { topic: item.topic });
       await onResolved(summary);
     } catch (caught) {
       const msg = conflictErrorMessage(caught);
@@ -111,36 +119,40 @@ function ConflictCard({
     }
   }
 
-  const badge = statusBadge(item);
+  const badge = statusBadge(item, t);
 
   return (
     <article
       className="cmh-conflict-card"
-      aria-label={`决定冲突：${item.topic}`}
+      aria-label={t("conflicts.aria", { topic: item.topic })}
     >
       <header className="cmh-conflict-card__header">
         <div className="cmh-conflict-card__title-row">
           <h3>{item.topic}</h3>
           <Badge tone={badge.tone}>{badge.label}</Badge>
           {item.revision > 0 ? (
-            <span className="cmh-mono cmh-muted">修订 #{item.revision}</span>
+            <span className="cmh-mono cmh-muted">
+              {t("conflicts.revision", { rev: item.revision })}
+            </span>
           ) : null}
         </div>
         <span className="cmh-muted">
-          当前可见候选 {item.candidates.length} 条 · 原文历史不改写
+          {t("conflicts.candidates", { count: item.candidates.length })}
         </span>
       </header>
 
       {item.resolution ? (
         <div className="cmh-conflict-active-banner" role="status">
           <strong>
-            当前生效裁决：{ACTION_LABELS[item.resolution.action]}
+            {t("conflicts.activeBanner", { action: t(ACTION_KEYS[item.resolution.action]) })}
             {item.resolution.resolved_value
               ? ` · ${item.topic} = ${item.resolution.resolved_value}`
               : ""}
           </strong>
           {item.resolution.rationale ? (
-            <p className="cmh-muted">依据：{item.resolution.rationale}</p>
+            <p className="cmh-muted">
+              {t("conflicts.rationalePrefix", { text: item.resolution.rationale })}
+            </p>
           ) : null}
         </div>
       ) : null}
@@ -152,7 +164,10 @@ function ConflictCard({
       ) : null}
 
       {/* Side-by-side visible candidate originals */}
-      <div className="cmh-conflict-grid" aria-label={`${item.topic} 候选原文对比`}>
+      <div
+        className="cmh-conflict-grid"
+        aria-label={t("conflicts.compareAria", { topic: item.topic })}
+      >
         {item.candidates.map((cand) => {
           const isAdopted =
             item.resolution?.action === "adopt" &&
@@ -168,9 +183,11 @@ function ConflictCard({
                 </strong>
                 <div className="cmh-inline-actions">
                   <Badge tone={cand.is_correction ? "indigo" : "neutral"}>
-                    {cand.is_correction ? "明确更正" : "普通决定"}
+                    {cand.is_correction
+                      ? t("conflicts.tagCorrection")
+                      : t("conflicts.tagDecision")}
                   </Badge>
-                  {isAdopted ? <Badge tone="emerald">当前采纳</Badge> : null}
+                  {isAdopted ? <Badge tone="emerald">{t("conflicts.tagCurrent")}</Badge> : null}
                 </div>
               </div>
 
@@ -179,7 +196,7 @@ function ConflictCard({
               </blockquote>
               {cand.assistant_excerpt ? (
                 <p className="cmh-conflict-candidate__reply cmh-muted">
-                  同轮回复：{cand.assistant_excerpt}
+                  {t("conflicts.replyPrefix", { text: cand.assistant_excerpt })}
                 </p>
               ) : null}
 
@@ -189,7 +206,9 @@ function ConflictCard({
                   {cand.adapter_id}）
                 </span>
                 <span className="cmh-mono">
-                  {cand.accepted_at ? formatFullTimestamp(cand.accepted_at) : "时间未知"}
+                  {cand.accepted_at
+                    ? formatFullTimestamp(cand.accepted_at)
+                    : t("conflicts.timeUnknown")}
                 </span>
               </div>
 
@@ -199,7 +218,7 @@ function ConflictCard({
                   size="sm"
                   onClick={() => onOpenOriginal(cand.record_id)}
                 >
-                  <FileText size={13} /> 查看原文
+                  <FileText size={13} /> {t("conflicts.viewOriginal")}
                 </Button>
                 <Button
                   variant={isAdopted ? "secondary" : "primary"}
@@ -209,7 +228,8 @@ function ConflictCard({
                     void submit("adopt", { selectedRecordId: cand.record_id })
                   }
                 >
-                  <CheckCircle2 size={13} /> {isAdopted ? "已采纳此项" : "采纳此项"}
+                  <CheckCircle2 size={13} />{" "}
+                  {isAdopted ? t("conflicts.adoptedThis") : t("conflicts.adoptThis")}
                 </Button>
               </div>
             </section>
@@ -221,14 +241,14 @@ function ConflictCard({
       <div className="cmh-conflict-controls">
         <div className="cmh-field">
           <label htmlFor={`cmh-rationale-${item.topic}`}>
-            裁决依据（可选，写入变更历史）
+            {t("conflicts.rationaleLabel")}
           </label>
           <input
             id={`cmh-rationale-${item.topic}`}
             className="cmh-input"
             maxLength={500}
             disabled={submitting}
-            placeholder="例如：与架构评审结论一致，或按最新生产约束确认…"
+            placeholder={t("conflicts.rationalePlaceholder")}
             value={rationale}
             onChange={(e) => setRationale(e.target.value)}
           />
@@ -241,7 +261,7 @@ function ConflictCard({
             disabled={submitting}
             onClick={() => setShowCorrectForm((prev) => !prev)}
           >
-            <Edit3 size={14} /> 更正为新结论
+            <Edit3 size={14} /> {t("conflicts.correctBtn")}
           </Button>
           <Button
             variant="ghost"
@@ -249,7 +269,7 @@ function ConflictCard({
             disabled={submitting || item.resolution?.action === "ignore"}
             onClick={() => void submit("ignore")}
           >
-            <EyeOff size={14} /> 忽略分歧
+            <EyeOff size={14} /> {t("conflicts.ignoreBtn")}
           </Button>
         </div>
 
@@ -257,14 +277,14 @@ function ConflictCard({
           <div className="cmh-conflict-correct-box">
             <div className="cmh-field">
               <label htmlFor={`cmh-correct-${item.topic}`}>
-                更正后的确认结论（不改写原会话记录）
+                {t("conflicts.correctLabel")}
               </label>
               <input
                 id={`cmh-correct-${item.topic}`}
                 className="cmh-input"
                 maxLength={200}
                 disabled={submitting}
-                placeholder="输入最终确认的取值，例如 DuckDB"
+                placeholder={t("conflicts.correctPlaceholder")}
                 value={correctionDraft}
                 onChange={(e) => setCorrectionDraft(e.target.value)}
               />
@@ -281,7 +301,7 @@ function ConflictCard({
                   })
                 }
               >
-                确认更正
+                {t("conflicts.confirmCorrect")}
               </Button>
               <Button
                 variant="ghost"
@@ -289,7 +309,7 @@ function ConflictCard({
                 disabled={submitting}
                 onClick={() => setShowCorrectForm(false)}
               >
-                取消
+                {t("conflicts.cancel")}
               </Button>
             </div>
           </div>
@@ -300,30 +320,31 @@ function ConflictCard({
       {item.history.length > 0 ? (
         <details className="cmh-conflict-history" open={item.status === "reopened"}>
           <summary>
-            <History size={14} /> 变更历史（{item.history.length} 条）
+            <History size={14} />{" "}
+            {t("conflicts.historySummary", { count: item.history.length })}
           </summary>
           <ul className="cmh-conflict-history__list">
             {item.history.map((entry) => (
               <li key={entry.history_id} className="cmh-conflict-history__item">
                 <div className="cmh-conflict-history__row">
                   <Badge tone="neutral">#{entry.revision}</Badge>
-                  <strong>{ACTION_LABELS[entry.action]}</strong>
+                  <strong>{t(ACTION_KEYS[entry.action])}</strong>
                   {entry.resolved_value ? (
                     <span className="cmh-mono">{entry.resolved_value}</span>
                   ) : entry.evidence_redacted ? (
-                    <span className="cmh-muted">（原依据已忘记或删除，已隐藏）</span>
+                    <span className="cmh-muted">{t("conflicts.evidenceRedacted")}</span>
                   ) : null}
                   <span className="cmh-mono cmh-muted">
                     {entry.recorded_at}
                   </span>
                 </div>
                 {entry.rationale ? (
-                  <p className="cmh-muted">依据：{entry.rationale}</p>
+                  <p className="cmh-muted">
+                    {t("conflicts.rationalePrefix", { text: entry.rationale })}
+                  </p>
                 ) : null}
                 {entry.evidence_redacted ? (
-                  <p className="cmh-muted">
-                    部分历史依据已被忘记或彻底删除，界面不展示被治理记录。
-                  </p>
+                  <p className="cmh-muted">{t("conflicts.evidenceRedactedNote")}</p>
                 ) : null}
               </li>
             ))}
@@ -343,6 +364,7 @@ export function DecisionConflictsPanel({
   scope: string;
   onPendingCountChange?(count: number): void;
 }) {
+  const { t } = useI18n();
   const [data, setData] = useState<DecisionConflictList | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -371,18 +393,17 @@ export function DecisionConflictsPanel({
   }, [load]);
 
   return (
-    <section className="cmh-stack" aria-label="项目决定冲突审阅">
+    <section className="cmh-stack" aria-label={t("conflicts.panelAria")}>
       <div className="cmh-conflict-toolbar">
-        <p className="cmh-muted">
-          基于 ADR-0083 当前项目可见候选窗口检测互相竞争的用户决定。未裁决的分歧在召回时仍保持待确认状态，已忘记或删除的记录会自动隐藏。
-        </p>
+        <p className="cmh-muted">{t("conflicts.panelDesc")}</p>
         <Button
           variant="secondary"
           size="sm"
           disabled={loading}
           onClick={() => void load()}
         >
-          <RefreshCw size={14} className={loading ? "cmh-spin" : ""} /> 刷新冲突
+          <RefreshCw size={14} className={loading ? "cmh-spin" : ""} />{" "}
+          {t("conflicts.refresh")}
         </Button>
       </div>
 
@@ -399,19 +420,19 @@ export function DecisionConflictsPanel({
       ) : null}
 
       {loading && !data ? (
-        <p className="cmh-muted">正在检查当前项目的决定冲突…</p>
+        <p className="cmh-muted">{t("conflicts.loading")}</p>
       ) : data && data.conflicts.length === 0 && data.resolved.length === 0 ? (
         <EmptyState
           icon={<AlertTriangle size={24} />}
-          title="当前项目没有待确认的决定冲突"
-          description="当跨设备或不同会话对同一事项给出互相竞争的决定或更正时，这里会并排呈现原文与来源供你裁决。"
+          title={t("conflicts.emptyTitle")}
+          description={t("conflicts.emptyDesc")}
         />
       ) : data ? (
         <div className="cmh-stack">
           {data.conflicts.length > 0 ? (
             <div className="cmh-stack">
               <h2 className="cmh-section-heading">
-                待确认冲突（{data.conflicts.length}）
+                {t("conflicts.pendingHeading", { count: data.conflicts.length })}
               </h2>
               {data.conflicts.map((item) => (
                 <ConflictCard
@@ -432,7 +453,7 @@ export function DecisionConflictsPanel({
           {data.resolved.length > 0 ? (
             <div className="cmh-stack">
               <h2 className="cmh-section-heading">
-                已裁决记录（{data.resolved.length}）
+                {t("conflicts.resolvedHeading", { count: data.resolved.length })}
               </h2>
               {data.resolved.map((item) => (
                 <ConflictCard

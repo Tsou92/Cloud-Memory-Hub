@@ -1,3 +1,5 @@
+import { t } from "../i18n";
+
 /** Hub credential changes never persist form values or include them in errors. */
 export class CredentialChangeError extends Error {
   constructor(
@@ -79,19 +81,18 @@ export async function changeAdminCredential(
 
 export function credentialChangeMessage(error: unknown): string {
   if (error instanceof CredentialChangeError) {
-    if (error.outcomeUnknown)
-      return "无法确认是否修改成功。请先保存新凭证，再用新凭证重新登录；若不通过，再使用原凭证。";
-    if (error.code === "current_credential_incorrect")
-      return "当前凭证不正确，请重新输入。";
-    if (error.code === "authentication_required")
-      return "管理员登录已失效，请重新登录。";
-    if (error.code === "invalid_new_credential")
-      return "请填写不同于当前凭证的新凭证。";
-    if (error.code === "request_too_large")
-      return "输入内容过长，请缩短后重试。";
-    if (error.code === "rate_limited") return "尝试次数过多，请等待一分钟再试。";
-    if (error.code === "service_unavailable")
-      return "暂时无法修改凭证，请稍后再试。";
+    if (error.outcomeUnknown) return t("errors.credential.outcome_unknown");
+    const known = [
+      "current_credential_incorrect",
+      "authentication_required",
+      "invalid_new_credential",
+      "request_too_large",
+      "rate_limited",
+      "service_unavailable",
+    ];
+    if (known.includes(error.code)) {
+      return t(`errors.credential.${error.code}`);
+    }
   }
-  return "请求未通过，请重新登录后再试。";
+  return t("errors.credential.fallback");
 }

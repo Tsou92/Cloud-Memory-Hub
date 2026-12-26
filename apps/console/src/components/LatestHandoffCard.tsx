@@ -1,5 +1,6 @@
 import { ArrowRight, ChevronDown } from "lucide-react";
 import type { LatestHandoff } from "../api/hub-api";
+import { useI18n } from "../i18n/I18nContext";
 import { Button, formatTimestamp } from "./ui";
 
 type HandoffGroup = {
@@ -19,11 +20,12 @@ export function LatestHandoffCard({
   loading: boolean;
   onOpen(recordId: string): void;
 }) {
+  const { t } = useI18n();
   const groups: HandoffGroup[] = data
     ? [
-        { kind: "next", label: "下一步", entries: data.document.next_steps },
-        { kind: "blocker", label: "当前阻塞", entries: data.document.blockers },
-        { kind: "decision", label: "已做决定", entries: data.document.decisions },
+        { kind: "next", label: t("handoff.next"), entries: data.document.next_steps },
+        { kind: "blocker", label: t("handoff.blocker"), entries: data.document.blockers },
+        { kind: "decision", label: t("handoff.decision"), entries: data.document.decisions },
       ]
     : [];
   const remainingGroups = groups.map((group) => ({
@@ -45,7 +47,7 @@ export function LatestHandoffCard({
     >
       <header className="cmh-latest-handoff__header">
         <div className="cmh-latest-handoff__heading">
-          <h2 id="cmh-latest-handoff">继续上次任务</h2>
+          <h2 id="cmh-latest-handoff">{t("handoff.title")}</h2>
           {data && data.accepted_at !== null ? (
             <span className="cmh-latest-handoff__timestamp">
               {formatTimestamp(data.accepted_at)}
@@ -54,7 +56,7 @@ export function LatestHandoffCard({
         </div>
         {data ? (
           <Button size="sm" variant="secondary" onClick={openOriginal}>
-            查看原文
+            {t("handoff.viewOriginal")}
             <ArrowRight size={13} aria-hidden="true" />
           </Button>
         ) : null}
@@ -62,7 +64,7 @@ export function LatestHandoffCard({
 
       {loading ? (
         <p className="cmh-latest-handoff__status" role="status">
-          正在读取任务交接…
+          {t("handoff.loading")}
         </p>
       ) : null}
       {error ? (
@@ -71,7 +73,7 @@ export function LatestHandoffCard({
         </p>
       ) : null}
       {!loading && !error && !data ? (
-        <p className="cmh-latest-handoff__status">当前项目还没有任务交接。</p>
+        <p className="cmh-latest-handoff__status">{t("handoff.empty")}</p>
       ) : null}
 
       {data ? (
@@ -83,10 +85,10 @@ export function LatestHandoffCard({
             <details className="cmh-latest-handoff__details">
               <summary>
                 <span className="cmh-latest-handoff__expand">
-                  展开其余 {remainingCount} 项
+                  {t("handoff.expand", { count: remainingCount })}
                 </span>
                 <span className="cmh-latest-handoff__collapse">
-                  收起其余 {remainingCount} 项
+                  {t("handoff.collapse", { count: remainingCount })}
                 </span>
                 <ChevronDown size={14} aria-hidden="true" />
               </summary>
@@ -108,6 +110,7 @@ function HandoffRows({
   preview?: boolean;
   onOpen(): void;
 }) {
+  const { t } = useI18n();
   const visibleGroups = groups.filter((group) => group.entries.length > 0);
   if (visibleGroups.length === 0) return null;
   const className = preview
@@ -128,7 +131,7 @@ function HandoffRows({
                   <button
                     className="cmh-latest-handoff__entry"
                     type="button"
-                    title="查看原文"
+                    title={t("handoff.viewOriginal")}
                     onClick={onOpen}
                   >
                     <span>{entry}</span>

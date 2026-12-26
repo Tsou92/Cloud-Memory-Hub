@@ -1,5 +1,6 @@
 /** Administrator console transport. Never falls back to Core's local namespace. */
 import { isHandoffDocument, type HandoffDocument } from "./history-display";
+import { t, translate } from "../i18n";
 
 export interface HubProject {
   scope_id: string;
@@ -123,56 +124,52 @@ export interface HubPage {
 
 export class HubError extends Error {}
 
-const errors: Record<string, string> = {
-  administrator_required: "登录已失效，请重新登录管理网页。",
-  authentication_required: "登录已失效，请重新登录管理网页。",
-  console_scope_not_found: "这个项目已不存在，请刷新项目列表后重新选择。",
-  console_handoff_busy: "任务交接暂时无法读取，请稍后刷新。",
-  record_not_found: "这条内容已不可读取，请刷新当前项目。",
-  read_busy: "记忆服务正在处理其他请求，请稍后重试。",
-  read_unavailable: "记忆服务暂时不可用，请稍后重试。",
-  query_requires_refiltering: "问题中含有需要保护的内容，请移除凭证后重试。",
-  memory_answer_provider_unsupported:
-    "当前模型尚不支持网页问答，请检查模型配置。",
-  memory_answer_model_unavailable: "无法连接问答模型，请检查模型设置后重试。",
-  memory_answer_model_failed: "问答模型未能完成请求，请检查模型设置或额度后重试。",
-  memory_answer_model_secret_unavailable:
-    "无法读取当前模型的 API 密钥，请在「系统设置」重新保存模型配置后重试。",
-  memory_answer_invalid_model_output:
-    "问答模型返回格式不符合要求，请检查模型配置或更换支持 JSON 输出的模型后重试。",
-  memory_answer_invalid_citation:
-    "模型引用的记忆编号与当前项目不一致，未展示该回答，请重试。",
-  memory_answer_context_changed: "当前项目的记忆刚刚发生变化，请重新提问。",
-  memory_answer_generation_not_authorized:
-    "模型配置或权限刚刚发生变化，请刷新后重试。",
-  memory_answer_failed:
-    "问答未完成，请检查模型设置或稍后重试。已有记忆仍可在记忆库查看。",
-  memory_not_editable: "这条记录属于只读投影或原始记录，不支持直接编辑。",
-  invalid_request: "提交的内容不符合格式或长度要求，请检查后重试。",
+const errorKeys: Record<string, string> = {
+  administrator_required: "errors.hub.administrator_required",
+  authentication_required: "errors.hub.authentication_required",
+  console_scope_not_found: "errors.hub.console_scope_not_found",
+  console_handoff_busy: "errors.hub.console_handoff_busy",
+  record_not_found: "errors.hub.record_not_found",
+  read_busy: "errors.hub.read_busy",
+  read_unavailable: "errors.hub.read_unavailable",
+  query_requires_refiltering: "errors.hub.query_requires_refiltering",
+  memory_answer_provider_unsupported: "errors.hub.memory_answer_provider_unsupported",
+  memory_answer_model_unavailable: "errors.hub.memory_answer_model_unavailable",
+  memory_answer_model_failed: "errors.hub.memory_answer_model_failed",
+  memory_answer_model_secret_unavailable: "errors.hub.memory_answer_model_secret_unavailable", // pragma: allowlist secret
+  memory_answer_invalid_model_output: "errors.hub.memory_answer_invalid_model_output",
+  memory_answer_invalid_citation: "errors.hub.memory_answer_invalid_citation",
+  memory_answer_context_changed: "errors.hub.memory_answer_context_changed",
+  memory_answer_generation_not_authorized: "errors.hub.memory_answer_generation_not_authorized",
+  memory_answer_failed: "errors.hub.memory_answer_failed",
+  memory_not_editable: "errors.hub.memory_not_editable",
+  invalid_request: "errors.hub.invalid_request",
 };
 
 export function hubErrorCodeMessage(code: unknown, fallback: string): string {
-  return typeof code === "string" && Object.hasOwn(errors, code)
-    ? errors[code]
+  return typeof code === "string" && Object.hasOwn(errorKeys, code)
+    ? t(errorKeys[code])
     : fallback;
 }
 
 export function hubErrorMessage(error: unknown): string {
-  return error instanceof HubError
-    ? error.message
-    : "读取未完成，请检查连接后重试。";
+  return error instanceof HubError ? error.message : t("errors.hub.read_failed");
 }
 
 export function isAuthExpiredError(message: string): boolean {
-  return (
-    message === "登录已失效，请重新登录管理网页。" ||
-    message === "当前请求未获授权，请重新登录后重试。" ||
-    message === "管理员登录已失效，请重新登录。"
+  const keys = [
+    "errors.hub.administrator_required",
+    "errors.hub.unauthorized",
+    "errors.credential.authentication_required",
+  ];
+  return keys.some(
+    (key) =>
+      message === translate("zh-CN", key) || message === translate("en", key),
   );
 }
 
 function invalid(): never {
-  throw new HubError("服务返回的数据与当前项目不一致，请刷新后重试。");
+  throw new HubError(t("errors.hub.invalid_response"));
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -217,13 +214,14 @@ async function request(
       /* Never echo a server body. */
     }
     throw new HubError(
-      typeof code === "string" && errors[code]
-        ? errors[code]
-        : response.status === 404
-          ? "当前服务尚不支持这个网页接口，请升级 Hub 后重试。"
+      hubErrorCodeMessage(
+        code,
+        response.status === 404
+          ? t("errors.hub.endpoint_unsupported")
           : response.status === 401 || response.status === 403
-            ? "当前请求未获授权，请重新登录后重试。"
-            : "读取未完成，请检查服务状态后重试。",
+            ? t("errors.hub.unauthorized")
+            : t("errors.hub.request_failed"),
+      ),
     );
   }
   try {
@@ -525,5 +523,5 @@ export async function getAllHubSources(
     if (page.next_offset <= offset) invalid();
     offset = page.next_offset;
   }
-  throw new HubError("当前项目来源数量超出控制台分页预算，请通过命令行检查。");
+  throw new HubError(t("errors.hub.sources_limit"));
 }

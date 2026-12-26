@@ -82,22 +82,40 @@ export class ConflictApiError extends Error {
   }
 }
 
-const MESSAGES: Record<string, string> = {
-  administrator_required: "登录已失效，请重新登录管理网页。",
-  authentication_required: "登录已失效，请重新登录管理网页。",
-  conflict_state_changed:
-    "冲突内容或裁决状态刚刚发生变化，已为您刷新最新依据，请核对后重试。",
-  session_changed: "原始会话刚刚发生变化，请刷新后重试。",
-  conflict_not_found: "该冲突已不在当前待审阅候选范围内，请刷新列表。",
-  invalid_selected_candidate: "所选候选记录已不可用，请重新选择。",
+import { t } from "../i18n";
+
+const CONFLICT_MESSAGE_KEYS: Record<string, string> = {
+  administrator_required: "errors.conflict.administrator_required",
+  authentication_required: "errors.conflict.authentication_required",
+  conflict_state_changed: "errors.conflict.conflict_state_changed",
+  session_changed: "errors.conflict.session_changed",
+  conflict_not_found: "errors.conflict.conflict_not_found",
+  invalid_selected_candidate: "errors.conflict.invalid_selected_candidate",
   decision_resolution_requires_refiltering:
-    "裁决结论或依据中包含疑似凭证内容，请移除敏感信息后重试。",
-  invalid_request: "提交的裁决参数不符合格式要求，请检查后重试。",
+    "errors.conflict.decision_resolution_requires_refiltering",
+  invalid_request: "errors.conflict.invalid_request",
 };
 
+const MESSAGES = new Proxy({} as Record<string, string>, {
+  get(_target, prop) {
+    if (typeof prop === "string" && Object.hasOwn(CONFLICT_MESSAGE_KEYS, prop)) {
+      return t(CONFLICT_MESSAGE_KEYS[prop]);
+    }
+    return undefined;
+  },
+});
+
 export function conflictErrorMessage(error: unknown): string {
-  if (error instanceof ConflictApiError) return error.message;
-  return "无法读取或保存决定冲突，请检查连接后重试。";
+  if (error instanceof ConflictApiError) {
+    if (Object.hasOwn(CONFLICT_MESSAGE_KEYS, error.code)) {
+      return t(CONFLICT_MESSAGE_KEYS[error.code]);
+    }
+    if (error.code === "invalid_response") {
+      return t("errors.conflict.invalid_response");
+    }
+    return error.message;
+  }
+  return t("errors.conflict.fallback");
 }
 
 function asObject(value: unknown): Record<string, unknown> {
@@ -105,7 +123,7 @@ function asObject(value: unknown): Record<string, unknown> {
     throw new ConflictApiError(
       "invalid_response",
       500,
-      "服务返回的数据格式与预期不符，请刷新后重试。",
+      t("errors.conflict.invalid_response"),
     );
   }
   return value as Record<string, unknown>;
@@ -135,10 +153,10 @@ async function postConflictApi(
     const message =
       MESSAGES[code] ??
       (response.status === 404
-        ? "当前 Hub 版本尚不支持决定冲突裁决，请升级后重试。"
+        ? t("errors.conflict.endpoint_unsupported")
         : response.status === 401 || response.status === 403
-          ? "当前请求未获授权，请重新登录后重试。"
-          : "操作未完成，请检查服务状态后重试。");
+          ? t("errors.conflict.unauthorized")
+          : t("errors.conflict.request_failed"));
     throw new ConflictApiError(code, response.status, message);
   }
   return asObject(await response.json());
@@ -164,7 +182,7 @@ export async function listDecisionConflicts(
     throw new ConflictApiError(
       "invalid_response",
       500,
-      "服务返回的数据与当前项目不一致，请刷新后重试。",
+      t("errors.conflict.data_mismatch"),
     );
   }
   return value as unknown as DecisionConflictList;
