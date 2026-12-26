@@ -140,8 +140,14 @@ def _check_content_size(text: str) -> None:
 
 
 def _prepare_opencode_parts(
-    raw_parts: object, *, media_text_extraction: bool
+    raw_parts: object, *, media_text_extraction: bool, media_options=None
 ) -> list[dict[str, object]]:
+    active = media_text_extraction or (media_options is not None and media_options.any_enabled)
+    phase2 = media_options is not None and (
+        media_options.ocr_enabled
+        or media_options.design_enabled
+        or media_options.vision_handler is not None
+    )
     if raw_parts is None:
         return []
     if not isinstance(raw_parts, str):
@@ -161,14 +167,14 @@ def _prepare_opencode_parts(
             raise _InvalidPartPayload()
         part_type = data.get("type")
         if part_type == "document":
-            if not media_text_extraction:
+            if not active:
                 raise MediaTextError("source_media_not_supported")
-            extracted = extract_document_text(data)
+            extracted = extract_document_text(data, options=media_options)
             if extracted is None:
                 raise MediaTextError("source_media_not_supported")
             data = {"type": "text", "text": extracted}
-        elif part_type == "file":
-            if not media_text_extraction:
+        elif part_type == "file" or (phase2 and part_type in {"image", "input_image"}):
+            if not active:
                 raise MediaTextError("source_media_not_supported")
             url = data.get("url")
             if isinstance(url, str) and url.startswith("data:"):
@@ -185,7 +191,14 @@ def _prepare_opencode_parts(
                     or None
                 )
                 name = data.get("filename") or data.get("name") or "attachment"
-                extracted = extract_raw_document(raw, name=name, media_type=mime)
+                extracted = extract_raw_document(
+                    raw, name=name, media_type=mime, options=media_options
+                )
+                data = {"type": "text", "text": extracted}
+            elif phase2 and isinstance(data.get("source"), dict):
+                extracted = extract_document_text(data, options=media_options)
+                if extracted is None:
+                    raise MediaTextError("source_media_not_supported")
                 data = {"type": "text", "text": extracted}
             elif isinstance(url, str) and url.startswith(("http://", "https://", "file://")):
                 raise MediaTextError("media_source_unsupported")
@@ -210,6 +223,7 @@ class OpenCodeHistoryAdapter:
         source_version: str | None = None,
         media_text_extraction: bool = False,
         workspace: str | None = None,
+        media_options=None,
     ) -> None:
         if grant.source_id != OPENCODE_DESCRIPTOR.source_id:
             raise ValueError("OpenCode grant must use the opencode source ID")
@@ -217,6 +231,7 @@ class OpenCodeHistoryAdapter:
         self.source_version = source_version
         self.media_text_extraction = media_text_extraction
         self.workspace = workspace
+        self.media_options = media_options
 
     @staticmethod
     def file_predicate(source_file: AuthorizedSourceFile) -> bool:
@@ -407,6 +422,7 @@ class OpenCodeHistoryAdapter:
                     clean_parts = _prepare_opencode_parts(
                         row["parts"],
                         media_text_extraction=self.media_text_extraction,
+                        media_options=self.media_options,
                     )
                 except _InvalidPartPayload:
                     yield ScanFailure(
@@ -488,12 +504,14 @@ def create_opencode_history_adapter(
     source_version: str | None = None,
     media_text_extraction: bool = False,
     workspace: str | None = None,
+    media_options=None,
 ) -> OpenCodeHistoryAdapter:
     return OpenCodeHistoryAdapter(
         grant=grant,
         source_version=source_version,
         media_text_extraction=media_text_extraction,
         workspace=workspace,
+        media_options=media_options,
     )
 
 
@@ -513,6 +531,7 @@ class HermesHistoryAdapter:
         source_version: str | None = None,
         media_text_extraction: bool = False,
         workspace: str | None = None,
+        media_options=None,
     ) -> None:
         if grant.source_id != HERMES_DESCRIPTOR.source_id:
             raise ValueError("Hermes grant must use the hermes source ID")
@@ -520,6 +539,7 @@ class HermesHistoryAdapter:
         self.source_version = source_version
         self.media_text_extraction = media_text_extraction
         self.workspace = workspace
+        self.media_options = media_options
 
     @staticmethod
     def file_predicate(source_file: AuthorizedSourceFile) -> bool:
@@ -644,8 +664,10 @@ class HermesHistoryAdapter:
                 yield ScanFailure(cursor=cursor, reason_code=_map_read_failure(raw.reason_code))
                 return
             try:
-                if self.media_text_extraction:
-                    rewrite_record_media(raw.value, adapter_id="hermes")
+                if self.media_text_extraction or (
+                    self.media_options is not None and self.media_options.any_enabled
+                ):
+                    rewrite_record_media(raw.value, adapter_id="hermes", options=self.media_options)
                 reject_unsupported_media(raw.value)
             except MediaTextError as error:
                 if error.code in UNSUPPORTED_MEDIA:
@@ -799,9 +821,15 @@ class HermesHistoryAdapter:
                         parsed_json = None
                     if isinstance(parsed_json, (list, dict)):
                         try:
-                            if self.media_text_extraction and isinstance(parsed_json, list):
+                            if (
+                                self.media_text_extraction
+                                or (
+                                    self.media_options is not None
+                                    and self.media_options.any_enabled
+                                )
+                            ) and isinstance(parsed_json, list):
                                 for index, block in enumerate(parsed_json):
-                                    text = extract_document_text(block)
+                                    text = extract_document_text(block, options=self.media_options)
                                     if text is not None:
                                         parsed_json[index] = {"type": "text", "text": text}
                             reject_unsupported_media(parsed_json)
@@ -910,12 +938,14 @@ def create_hermes_history_adapter(
     source_version: str | None = None,
     media_text_extraction: bool = False,
     workspace: str | None = None,
+    media_options=None,
 ) -> HermesHistoryAdapter:
     return HermesHistoryAdapter(
         grant=grant,
         source_version=source_version,
         media_text_extraction=media_text_extraction,
         workspace=workspace,
+        media_options=media_options,
     )
 
 

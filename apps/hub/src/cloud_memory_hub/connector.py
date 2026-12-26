@@ -7,11 +7,13 @@ import os
 import sys
 from pathlib import Path
 
-from cloud_memory_hub.capture_store import CaptureError
+from cloud_memory_hub.capture_store import CaptureError, read_capture_file
 from cloud_memory_hub.claude_hook import run_hook_process
 from cloud_memory_hub.config import read_private_file
 from cloud_memory_hub.events import EventError
 from cloud_memory_hub.local_outbox import LocalOutbox, OutboxError
+from cloud_memory_hub.media_text import MAX_MEDIA_BYTES, MediaTextError
+from cloud_memory_hub.media_vision import VisionGrantStore
 from cloud_memory_hub.privacy import MAX_CONTENT_BYTES, CredentialFilter, PrivacyError, parse_json
 from cloud_memory_hub.read_contract import READ_OPERATIONS
 from cloud_memory_hub.source_capture import SourceConfiguration, collect_source, initialize_capture
@@ -83,6 +85,9 @@ def main() -> int:
             "collect",
             "collect-watch",
             "claude-hook",
+            "vision-grant",
+            "vision-revoke",
+            "vision-list",
             *READ_OPERATIONS,
         ],
     )
@@ -93,6 +98,15 @@ def main() -> int:
     parser.add_argument("--known-credentials-file", type=Path)
     parser.add_argument("--source-file", type=Path)
     parser.add_argument("--backup-file", type=Path)
+    parser.add_argument("--file", type=Path)
+    parser.add_argument("--scope-id")
+    parser.add_argument("--source-id")
+    parser.add_argument("--provider-origin")
+    parser.add_argument("--model")
+    parser.add_argument("--grant-id")
+    parser.add_argument("--file-sha256")
+    parser.add_argument("--ttl-seconds", type=int, default=3600)
+    parser.add_argument("--reusable", action="store_true")
     parser.add_argument("--include-global", action="store_true")
     parser.add_argument(
         "--from-now",
@@ -107,6 +121,42 @@ def main() -> int:
     if args.command == "claude-hook":
         return run_hook_process(args, open_configuration)
     try:
+        if args.command in {"vision-grant", "vision-revoke", "vision-list"}:
+            if args.state_dir is None:
+                raise TransportError("state_directory_required")
+            ledger = args.state_dir / "vision-grants.sqlite3"
+            store = VisionGrantStore(ledger, initialize=args.command == "vision-grant")
+            if args.command == "vision-grant":
+                if (
+                    args.file is None
+                    or args.scope_id is None
+                    or args.source_id is None
+                    or args.provider_origin is None
+                    or args.model is None
+                ):
+                    raise MediaTextError("media_vision_grant_arguments_required")
+                raw = read_capture_file(args.file, limit=MAX_MEDIA_BYTES)
+                grant = store.grant_file(
+                    raw,
+                    scope_id=args.scope_id,
+                    source_id=args.source_id,
+                    provider_origin=args.provider_origin,
+                    model=args.model,
+                    single_use=not args.reusable,
+                    ttl_seconds=args.ttl_seconds if args.ttl_seconds > 0 else None,
+                )
+                print(json.dumps(grant.to_public_dict()))
+            elif args.command == "vision-revoke":
+                count = store.revoke(
+                    grant_id=args.grant_id,
+                    file_sha256=args.file_sha256,
+                    scope_id=args.scope_id,
+                )
+                print(json.dumps({"revoked": count}))
+            else:
+                grants = store.list_grants(scope_id=args.scope_id)
+                print(json.dumps({"grants": [item.to_public_dict() for item in grants]}))
+            return 0
         if args.command == "upgrade-outbox":
             _, options = open_configuration(args)
             if args.state_dir is None:
@@ -185,8 +235,9 @@ def main() -> int:
     except TransportError as error:
         print(json.dumps({"error": error.code, "retryable": error.retryable}), file=sys.stderr)
         return 3 if error.retryable else 2
-    except (PrivacyError, EventError, OutboxError, CaptureError) as error:
-        print(json.dumps({"error": str(error)}), file=sys.stderr)
+    except (PrivacyError, EventError, OutboxError, CaptureError, MediaTextError) as error:
+        code = error.code if isinstance(error, MediaTextError) else str(error)
+        print(json.dumps({"error": code}), file=sys.stderr)
         return 2
     except (OSError, ValueError):
         print('{"error":"local_configuration_unavailable"}', file=sys.stderr)

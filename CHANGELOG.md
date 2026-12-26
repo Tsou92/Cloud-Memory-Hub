@@ -6,6 +6,8 @@
 
 ## 未发布
 
+- 验收多模态附件完整生命周期（导入、脱敏、提炼、检索、追溯、忘记、彻底删除、防重放与旧备份恢复防复活），并按 [ADR-0092](docs/adr/0092-local-ocr-design-specs-and-opt-in-vision.md) 在零新增依赖与零上游补丁前提下新增附件级 PII 与凭证强制过滤（`media_privacy.py`）、默认关闭的本地设计稿解析与离线 OCR（`media_ocr.py`，macOS 原生 `Vision`/`PDFKit`，其他平台支持本地 `tesseract`/`pdftoppm`）以及逐文件明确授权的可选外部视觉提炼账本（`media_vision.py` 与 `connector.py` 的 `vision-grant` / `vision-revoke` / `vision-list`）；同步修复彻底删除首轮空对话快照时 `Purger._verify` 将固定空信封误判为跨库残留的 `governance_purge_residue` 缺陷（[#86](https://github.com/Tsou92/Cloud-Memory-Hub/issues/86)、FR-07、FR-15）。
+
 - 抽取共享 `EvidenceArchive`（支持动态字节上限、自定义编解码器与可选校验）、项目权限常量与判定辅助函数（保留看板任一权限与传输／自动记忆／配对全三项语义，保持独立安装客户端零包依赖）以及 `HubConfig.for_offline`，收敛 `reconcile_evidence`/`input_context`、三处权限三元组与五处离线配置构造重复实现，不改变既有协议、存储结构或行为（[#77](https://github.com/Tsou92/Cloud-Memory-Hub/issues/77)、ENG-01）。
 
 - 为管理控制台（`apps/console`）、服务端渲染的登录／初始化／连接页（`/hub/login`、`/hub/setup`、`/hub/connect`）、安装向导 `scripts/setup_wizard.py`（`--lang` / `CMH_LANG`）及核心文档（`AGENT_INSTALL.en.md` 与 `docs/en/{nas-installation,client-installation,proxy-and-network,troubleshooting}.md`）补齐中英文（`zh-CN` / `en`）双语支持，默认保持 `zh-CN` 与既有安全及命令一致性边界，见 [ADR-0091](docs/adr/0091-bilingual-console-wizard-and-docs.md)。

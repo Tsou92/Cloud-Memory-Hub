@@ -9,6 +9,11 @@ import base64
 import binascii
 import hashlib
 import io
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from cloud_memory_hub.media_privacy import AttachmentPrivacyFilter, scrub_filename
+from cloud_memory_hub.privacy import PrivacyError
 
 MAX_MEDIA_BYTES = 20 * 1024 * 1024
 MAX_PDF_PAGES = 50
@@ -29,8 +34,35 @@ UNSUPPORTED_MEDIA = frozenset(
         "media_type_unsupported",
         "media_pdf_encrypted",
         "media_pdf_no_text",
+        "media_ocr_no_text",
+        "media_design_no_text",
+        "media_vision_consent_required",
+        "media_vision_revoked",
+        "media_vision_expired",
+        "media_vision_grant_mismatch",
+        "media_vision_grant_consumed",
     }
 )
+
+
+@dataclass(frozen=True)
+class MediaExtractionOptions:
+    text_enabled: bool = False
+    ocr_enabled: bool = False
+    design_enabled: bool = False
+    ocr_backend: object | None = None
+    pdf_rasterizer: Callable[[bytes], list[bytes]] | None = None
+    privacy_filter: AttachmentPrivacyFilter | None = None
+    vision_handler: Callable[..., str] | None = None
+
+    @property
+    def any_enabled(self) -> bool:
+        return bool(
+            self.text_enabled
+            or self.ocr_enabled
+            or self.design_enabled
+            or self.vision_handler is not None
+        )
 
 
 class MediaTextError(Exception):
@@ -167,19 +199,51 @@ def _pdf_text(raw):
     return text, pages, f"pypdf/{pypdf.__version__}"
 
 
-def _format_document(raw, *, name, media_type, pages, extractor, text):
+def _format_document(
+    raw,
+    *,
+    name,
+    media_type,
+    pages,
+    extractor,
+    text,
+    privacy_filter=None,
+    already_scrubbed=False,
+):
     if len(text) > MAX_EXTRACTED_CHARS:
         raise MediaTextError("media_text_too_large")
+    scrubber = privacy_filter or AttachmentPrivacyFilter()
+    body = text.strip()
+    if not already_scrubbed:
+        try:
+            body = scrubber.scrub_text(body).text.strip()
+        except PrivacyError:
+            raise MediaTextError("media_source_invalid") from None
+        if len(body) > MAX_EXTRACTED_CHARS:
+            raise MediaTextError("media_text_too_large")
     digest = hashlib.sha256(raw).hexdigest()
-    clean = _clean_name(name) if isinstance(name, str) and name.strip() else "attachment"
+    raw_name = _clean_name(name) if isinstance(name, str) and name.strip() else "attachment"
+    clean = scrub_filename(raw_name, scrubber)
     header = (
         f"[附件 {clean} | {media_type} | {pages} 页 | "
         f"{len(raw)} bytes | sha256:{digest[:16]} | {extractor}]"
     )
-    return header + "\n" + text.strip()
+    return header + "\n" + body
 
 
-def extract_raw_document(raw, *, name=None, media_type=None):
+def _is_raster_candidate(raw, *, name, normalized_mime):
+    from cloud_memory_hub.media_ocr import OCR_IMAGE_MIMES, OCR_IMAGE_SUFFIXES, _sniff_raster_mime
+
+    if _sniff_raster_mime(raw) is not None:
+        return True
+    if normalized_mime in OCR_IMAGE_MIMES or normalized_mime == "image/jpg":
+        return True
+    if isinstance(name, str) and name.lower().endswith(OCR_IMAGE_SUFFIXES):
+        return True
+    return False
+
+
+def extract_raw_document(raw, *, name=None, media_type=None, options=None):
     """Extract formatted derived text from already-read local document bytes."""
     if not isinstance(raw, (bytes, bytearray)) or len(raw) > MAX_MEDIA_BYTES:
         raise MediaTextError("media_too_large")
@@ -188,10 +252,76 @@ def extract_raw_document(raw, *, name=None, media_type=None):
     normalized_mime = (
         media_type.split(";", 1)[0].strip().lower() if isinstance(media_type, str) else None
     )
+    privacy_filter = options.privacy_filter if options is not None else None
+    if options is not None and options.design_enabled:
+        from cloud_memory_hub.media_ocr import extract_design_spec, is_design_spec
+
+        if is_design_spec(clean, media_type):
+            scrubbed, canonical_mime, pages, extractor = extract_design_spec(
+                raw, name=clean, media_type=media_type, privacy_filter=privacy_filter
+            )
+            return _format_document(
+                raw,
+                name=clean,
+                media_type=canonical_mime,
+                pages=pages,
+                extractor=extractor,
+                text=scrubbed,
+                privacy_filter=privacy_filter,
+                already_scrubbed=True,
+            )
+    if options is not None and _is_raster_candidate(
+        raw, name=clean, normalized_mime=normalized_mime
+    ):
+        if options.vision_handler is not None:
+            return options.vision_handler(raw, name=clean, media_type=media_type)
+        if options.ocr_enabled:
+            from cloud_memory_hub.media_ocr import extract_ocr_image
+
+            scrubbed, canonical_mime, pages, extractor = extract_ocr_image(
+                raw,
+                name=clean,
+                media_type=media_type,
+                backend=options.ocr_backend,
+                privacy_filter=privacy_filter,
+            )
+            return _format_document(
+                raw,
+                name=clean,
+                media_type=canonical_mime,
+                pages=pages,
+                extractor=extractor,
+                text=scrubbed,
+                privacy_filter=privacy_filter,
+                already_scrubbed=True,
+            )
     if normalized_mime == "application/pdf" or (
         normalized_mime in {None, "application/octet-stream"} and clean.lower().endswith(".pdf")
     ):
-        text, pages, extractor = _pdf_text(raw)
+        try:
+            text, pages, extractor = _pdf_text(raw)
+        except MediaTextError as error:
+            if error.code == "media_pdf_no_text" and options is not None and options.ocr_enabled:
+                from cloud_memory_hub.media_ocr import extract_scanned_pdf_ocr
+
+                scrubbed, pages, extractor = extract_scanned_pdf_ocr(
+                    raw,
+                    name=clean,
+                    backend=options.ocr_backend,
+                    rasterizer=options.pdf_rasterizer,
+                    privacy_filter=privacy_filter,
+                )
+                return _format_document(
+                    raw,
+                    name=clean,
+                    media_type="application/pdf",
+                    pages=pages,
+                    extractor=extractor,
+                    text=scrubbed,
+                    privacy_filter=privacy_filter,
+                    already_scrubbed=True,
+                )
+            raise
         normalized_mime = "application/pdf"
     else:
         normalized_mime = _text_media_type(media_type, clean)
@@ -209,10 +339,11 @@ def extract_raw_document(raw, *, name=None, media_type=None):
         pages=pages,
         extractor=extractor,
         text=text,
+        privacy_filter=privacy_filter,
     )
 
 
-def _document_text(block):
+def _document_text(block, *, options=None):
     source = block.get("source")
     if not isinstance(source, dict):
         raise MediaTextError("media_source_invalid")
@@ -224,11 +355,29 @@ def _document_text(block):
         raise MediaTextError("media_source_unsupported")
     media_type = source.get("media_type") or block.get("media_type")
     name = _filename(block, source)
+    privacy_filter = options.privacy_filter if options is not None else None
     if source_type == "text":
         value = source.get("data")
         if not isinstance(value, str):
             raise MediaTextError("media_source_invalid")
         raw = value.encode("utf-8")
+        if options is not None and options.design_enabled:
+            from cloud_memory_hub.media_ocr import extract_design_spec, is_design_spec
+
+            if is_design_spec(name, media_type):
+                scrubbed, canonical_mime, pages, extractor = extract_design_spec(
+                    raw, name=name, media_type=media_type, privacy_filter=privacy_filter
+                )
+                return _format_document(
+                    raw,
+                    name=name,
+                    media_type=canonical_mime,
+                    pages=pages,
+                    extractor=extractor,
+                    text=scrubbed,
+                    privacy_filter=privacy_filter,
+                    already_scrubbed=True,
+                )
         normalized = _text_media_type(media_type, name)
         if normalized is None:
             raise MediaTextError("media_type_unsupported")
@@ -239,19 +388,49 @@ def _document_text(block):
             pages=1,
             extractor="text",
             text=value,
+            privacy_filter=privacy_filter,
         )
     raw = _decode_base64(source.get("data"))
-    return extract_raw_document(raw, name=name, media_type=media_type)
+    return extract_raw_document(raw, name=name, media_type=media_type, options=options)
 
 
-def extract_document_text(block):
+def extract_document_text(block, *, options=None):
     """Return derived text for a supported document block, or None."""
-    if not isinstance(block, dict) or block.get("type") not in _DOCUMENT_BLOCK_TYPES:
+    if not isinstance(block, dict):
         return None
-    return _document_text(block)
+    kind = block.get("type")
+    if kind in _DOCUMENT_BLOCK_TYPES:
+        return _document_text(block, options=options)
+    if options is None or not (
+        options.ocr_enabled or options.design_enabled or options.vision_handler is not None
+    ):
+        return None
+    if kind in {"image", "input_image", "file", "input_file"}:
+        source = block.get("source")
+        if isinstance(source, dict) and source.get("type") in {"base64", "text"}:
+            return _document_text(block, options=options)
+        for field_name in ("image_url", "file_data", "url"):
+            candidate = block.get(field_name)
+            if isinstance(candidate, dict):
+                candidate = candidate.get("url")
+            if isinstance(candidate, str) and candidate.startswith("data:"):
+                header, sep, body = candidate.partition(",")
+                if not sep or ";base64" not in header.lower():
+                    raise MediaTextError("media_source_invalid")
+                raw = _decode_base64(body)
+                mime = (
+                    block.get("media_type")
+                    or block.get("mime")
+                    or header[5:].split(";", 1)[0]
+                    or None
+                )
+                return extract_raw_document(
+                    raw, name=_filename(block, {}), media_type=mime, options=options
+                )
+    return None
 
 
-def rewrite_record_media(record, *, adapter_id):
+def rewrite_record_media(record, *, adapter_id, options=None):
     """Replace supported document blocks with derived text blocks in place.
 
     Unknown media is left untouched so the existing guard still fails closed.
@@ -302,7 +481,7 @@ def rewrite_record_media(record, *, adapter_id):
     replaced = 0
     for blocks in lists:
         for index, block in enumerate(blocks):
-            text = extract_document_text(block)
+            text = extract_document_text(block, options=options)
             if text is None:
                 continue
             blocks[index] = {"type": text_type, "text": text}
