@@ -2,12 +2,22 @@
 
 import asyncio
 import json
+import logging
 import unicodedata
 from types import SimpleNamespace
+from uuid import uuid4
 
+import httpx
 from one_memory.api import _model_profile_store, _secret_store, _sse
 from one_memory.hy_memory_bridge import HySdkMemoryRecord
 from one_memory.memory_qa import MemoryAnswerError
+from one_memory.model_request_audit import (
+    _empty_usage,
+    _non_negative_int,
+    _request_kind,
+    _request_model,
+    _response_usage,
+)
 from one_memory.sdk_memory_qa import SdkAskMemory, SdkMemoryAnswerer
 from pydantic import Field, field_validator
 from starlette.concurrency import run_in_threadpool
@@ -23,6 +33,9 @@ from cloud_memory_hub.read_contract import (
 )
 from cloud_memory_hub.remote_access import AccessError
 from cloud_memory_hub.remote_api import read_body, require_admin, response
+
+logger = logging.getLogger(__name__)
+_MAX_SSE_LINE_BYTES = 65_536
 
 
 class AskRequest(ScopeRequest):
@@ -45,6 +58,353 @@ def _normalize_text(value):
     if isinstance(value, dict):
         return {key: _normalize_text(item) for key, item in value.items()}
     return value
+
+
+def _request_is_stream(content: bytes) -> bool:
+    try:
+        body = json.loads(content)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return False
+    return isinstance(body, dict) and body.get("stream") is True
+
+
+def _extract_sse_usage_update(line: str, state: dict) -> None:
+    """Extract only usage counters and request id from one SSE data line.
+
+    Content/text/delta fields are never inspected or stored.
+    """
+    if not line.startswith("data:"):
+        return
+    raw = line[5:].strip()
+    if not raw or raw == "[DONE]":
+        return
+    try:
+        payload = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return
+    if not isinstance(payload, dict):
+        return
+    usage = state["usage"]
+    event_type = payload.get("type")
+    if event_type == "message_start":
+        message = payload.get("message")
+        if isinstance(message, dict):
+            msg_id = message.get("id")
+            if isinstance(msg_id, str) and msg_id:
+                usage["provider_request_id"] = msg_id
+            msg_usage = message.get("usage")
+            if isinstance(msg_usage, dict):
+                input_tokens = _non_negative_int(msg_usage.get("input_tokens"))
+                cache_read = _non_negative_int(msg_usage.get("cache_read_input_tokens"))
+                cache_created = _non_negative_int(msg_usage.get("cache_creation_input_tokens"))
+                output_tokens = _non_negative_int(msg_usage.get("output_tokens"))
+                if input_tokens is not None:
+                    state["anthropic_input"] = input_tokens
+                if cache_read is not None:
+                    state["anthropic_cache_read"] = cache_read
+                    usage["cached_prompt_tokens"] = cache_read
+                if cache_created is not None:
+                    state["anthropic_cache_created"] = cache_created
+                if output_tokens is not None:
+                    usage["completion_tokens"] = output_tokens
+                _finalize_anthropic_totals(state)
+        return
+    if event_type == "message_delta":
+        delta_usage = payload.get("usage")
+        if isinstance(delta_usage, dict):
+            output_tokens = _non_negative_int(delta_usage.get("output_tokens"))
+            if output_tokens is not None:
+                usage["completion_tokens"] = output_tokens
+            input_tokens = _non_negative_int(delta_usage.get("input_tokens"))
+            if input_tokens is not None:
+                state["anthropic_input"] = input_tokens
+            cache_read = _non_negative_int(delta_usage.get("cache_read_input_tokens"))
+            if cache_read is not None:
+                state["anthropic_cache_read"] = cache_read
+                usage["cached_prompt_tokens"] = cache_read
+            cache_created = _non_negative_int(delta_usage.get("cache_creation_input_tokens"))
+            if cache_created is not None:
+                state["anthropic_cache_created"] = cache_created
+            _finalize_anthropic_totals(state)
+        return
+    # OpenAI-compatible SSE chunk with optional trailing usage object.
+    chunk_id = payload.get("id")
+    if isinstance(chunk_id, str) and chunk_id and usage["provider_request_id"] is None:
+        usage["provider_request_id"] = chunk_id
+    chunk_usage = payload.get("usage")
+    if not isinstance(chunk_usage, dict):
+        return
+    prompt_details = chunk_usage.get("prompt_tokens_details")
+    completion_details = chunk_usage.get("completion_tokens_details")
+    cached = (
+        prompt_details.get("cached_tokens")
+        if isinstance(prompt_details, dict)
+        else chunk_usage.get("prompt_cache_hit_tokens")
+    )
+    reasoning = (
+        completion_details.get("reasoning_tokens") if isinstance(completion_details, dict) else None
+    )
+    prompt_tokens = _non_negative_int(chunk_usage.get("prompt_tokens"))
+    completion_tokens = _non_negative_int(chunk_usage.get("completion_tokens"))
+    total_tokens = _non_negative_int(chunk_usage.get("total_tokens"))
+    if prompt_tokens is not None:
+        usage["prompt_tokens"] = prompt_tokens
+    if completion_tokens is not None:
+        usage["completion_tokens"] = completion_tokens
+    if total_tokens is not None:
+        usage["total_tokens"] = total_tokens
+    elif prompt_tokens is not None and completion_tokens is not None:
+        usage["total_tokens"] = prompt_tokens + completion_tokens
+    cached_int = _non_negative_int(cached)
+    if cached_int is not None:
+        usage["cached_prompt_tokens"] = cached_int
+    reasoning_int = _non_negative_int(reasoning)
+    if reasoning_int is not None:
+        usage["reasoning_tokens"] = reasoning_int
+
+
+def _finalize_anthropic_totals(state: dict) -> None:
+    input_tokens = state.get("anthropic_input")
+    if input_tokens is None:
+        return
+    cache_read = state.get("anthropic_cache_read") or 0
+    cache_created = state.get("anthropic_cache_created") or 0
+    prompt_tokens = input_tokens + cache_read + cache_created
+    usage = state["usage"]
+    usage["prompt_tokens"] = prompt_tokens
+    completion_tokens = usage.get("completion_tokens")
+    if completion_tokens is not None:
+        usage["total_tokens"] = prompt_tokens + completion_tokens
+
+
+class _AuditedSseStream(httpx.AsyncByteStream):
+    """Pass through SSE bytes while recording content-free usage once."""
+
+    def __init__(self, inner, *, status_code, is_success, finish_sync, finish_async):
+        self._inner = inner
+        self._status_code = status_code
+        self._is_success = is_success
+        self._finish_sync = finish_sync
+        self._finish_async = finish_async
+        self._buffer = bytearray()
+        self._overflow = False
+        self._state = {"usage": _empty_usage()}
+
+    def _consume_line(self, raw_line: bytes) -> None:
+        try:
+            text = raw_line.decode("utf-8", errors="ignore").rstrip("\r")
+        except Exception:
+            return
+        _extract_sse_usage_update(text, self._state)
+
+    def _feed(self, chunk: bytes) -> None:
+        for part in chunk.splitlines(keepends=True):
+            ends_line = part.endswith(b"\n")
+            if self._overflow:
+                if ends_line:
+                    self._overflow = False
+                continue
+            if len(self._buffer) + len(part) > _MAX_SSE_LINE_BYTES:
+                self._buffer.clear()
+                if not ends_line:
+                    self._overflow = True
+                continue
+            self._buffer.extend(part)
+            if ends_line:
+                self._consume_line(bytes(self._buffer))
+                self._buffer.clear()
+
+    def _flush(self) -> None:
+        if self._buffer and not self._overflow:
+            self._consume_line(bytes(self._buffer))
+        self._buffer.clear()
+        self._overflow = False
+
+    async def __aiter__(self):
+        try:
+            async for chunk in self._inner:
+                if chunk:
+                    self._feed(chunk)
+                yield chunk
+        except asyncio.CancelledError:
+            self._flush()
+            self._finish_sync(
+                outcome="failed",
+                http_status=self._status_code,
+                error_type="cancelled",
+                usage=self._state["usage"],
+            )
+            raise
+        except BaseException as error:
+            self._flush()
+            self._finish_sync(
+                outcome="failed",
+                http_status=self._status_code,
+                error_type=type(error).__name__,
+                usage=self._state["usage"],
+            )
+            raise
+        self._flush()
+        await self._finish_async(
+            outcome="succeeded" if self._is_success else "failed",
+            http_status=self._status_code,
+            error_type=None if self._is_success else f"http_{self._status_code}",
+            usage=self._state["usage"],
+        )
+
+    async def aclose(self) -> None:
+        try:
+            await self._inner.aclose()
+        finally:
+            self._flush()
+            self._finish_sync(
+                outcome="failed",
+                http_status=self._status_code,
+                error_type="cancelled",
+                usage=self._state["usage"],
+            )
+
+
+class AuditedAskTransport(httpx.AsyncBaseTransport):
+    """Record one content-free audit row per physical Ask Memory HTTP attempt."""
+
+    def __init__(
+        self,
+        store,
+        *,
+        request_id: str,
+        profile_provider,
+        inner: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.store = store
+        self.request_id = request_id
+        self.profile_provider = profile_provider
+        self._owns_inner = inner is None
+        self.inner = inner or httpx.AsyncHTTPTransport(retries=0, trust_env=False)
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        content = await request.aread()
+        profile = self.profile_provider()
+        provider_kind = getattr(getattr(profile, "provider_kind", None), "value", None) or str(
+            getattr(profile, "provider_kind", None) or "unknown"
+        )
+        fallback_model = str(getattr(profile, "model", None) or "unknown")
+        audit_id = await asyncio.to_thread(
+            self.store.start,
+            request_id=self.request_id,
+            profile_id=str(getattr(profile, "profile_id", None) or "unknown"),
+            profile_revision=int(getattr(profile, "revision", None) or 0),
+            provider_kind=provider_kind,
+            model=_request_model(content, fallback_model),
+            request_kind=_request_kind(request),
+            prompt_stage="ask_memory",
+        )
+        finished = False
+
+        def finish_sync(*, outcome, http_status, error_type=None, usage=None):
+            nonlocal finished
+            if finished:
+                return
+            finished = True
+            fields = usage if usage is not None else _empty_usage()
+            try:
+                self.store.finish(
+                    audit_id,
+                    outcome=outcome,
+                    http_status=http_status,
+                    error_type=error_type,
+                    **fields,
+                )
+            except Exception:
+                logger.exception("ask_memory_audit_finish_failed audit_id=%s", audit_id)
+
+        async def finish_async(*, outcome, http_status, error_type=None, usage=None):
+            nonlocal finished
+            if finished:
+                return
+            finished = True
+            fields = usage if usage is not None else _empty_usage()
+            try:
+                await asyncio.to_thread(
+                    self.store.finish,
+                    audit_id,
+                    outcome=outcome,
+                    http_status=http_status,
+                    error_type=error_type,
+                    **fields,
+                )
+            except asyncio.CancelledError:
+                try:
+                    self.store.finish(
+                        audit_id,
+                        outcome="failed",
+                        http_status=http_status,
+                        error_type="cancelled",
+                        **fields,
+                    )
+                except Exception:
+                    logger.exception("ask_memory_audit_finish_failed audit_id=%s", audit_id)
+                raise
+            except Exception:
+                logger.exception("ask_memory_audit_finish_failed audit_id=%s", audit_id)
+
+        try:
+            response = await self.inner.handle_async_request(request)
+        except asyncio.CancelledError:
+            finish_sync(outcome="failed", http_status=None, error_type="cancelled")
+            raise
+        except BaseException as error:
+            finish_sync(outcome="failed", http_status=None, error_type=type(error).__name__)
+            raise
+
+        content_type = (response.headers.get("content-type") or "").lower()
+        is_sse = "text/event-stream" in content_type or (
+            _request_is_stream(content) and response.is_success
+        )
+        if is_sse:
+            wrapped = _AuditedSseStream(
+                response.stream,
+                status_code=response.status_code,
+                is_success=response.is_success,
+                finish_sync=finish_sync,
+                finish_async=finish_async,
+            )
+            return httpx.Response(
+                status_code=response.status_code,
+                headers=response.headers,
+                stream=wrapped,
+                extensions=response.extensions,
+            )
+
+        try:
+            body = await response.aread()
+        except asyncio.CancelledError:
+            finish_sync(
+                outcome="failed",
+                http_status=response.status_code,
+                error_type="cancelled",
+            )
+            raise
+        except BaseException as error:
+            finish_sync(
+                outcome="failed",
+                http_status=response.status_code,
+                error_type=type(error).__name__,
+            )
+            raise
+
+        usage = _response_usage(body)
+        await finish_async(
+            outcome="succeeded" if response.is_success else "failed",
+            http_status=response.status_code,
+            error_type=None if response.is_success else f"http_{response.status_code}",
+            usage=usage,
+        )
+        return response
+
+    async def aclose(self) -> None:
+        if self._owns_inner:
+            await self.inner.aclose()
 
 
 class ScopedAnswerBridge:
@@ -138,8 +498,11 @@ class ConsoleQuestions:
     async def _answer(self, request, cookie, privacy):
         bridge = ScopedAnswerBridge(self.console, request.scope_id, cookie)
         profiles = _model_profile_store(self.core)
+        active_profile = {"profile": None}
 
         async def authorize(profile, question, grounding):
+            active_profile["profile"] = profile
+
             async def recheck():
                 await self.console.require_scope(request.scope_id)
                 await run_in_threadpool(self.core.state.cmh_governance.require_ready)
@@ -165,12 +528,23 @@ class ConsoleQuestions:
             await recheck()
             return recheck
 
+        audit_store = getattr(self.core.state, "model_request_audit_store", None)
+        transport = (
+            AuditedAskTransport(
+                audit_store,
+                request_id=f"cmh:ask:{uuid4()}",
+                profile_provider=lambda: active_profile["profile"],
+                inner=self.transport,
+            )
+            if audit_store is not None
+            else self.transport
+        )
         answerer = SdkMemoryAnswerer(
             bridge=bridge,
             profiles=profiles,
             secrets=_secret_store(self.core),
             authorize_generation=authorize,
-            transport=self.transport,
+            transport=transport,
         )
         result = await answerer.answer(request.question, user_id=bridge.namespace)
         value = result.model_dump(mode="json")

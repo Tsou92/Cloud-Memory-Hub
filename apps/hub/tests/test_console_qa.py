@@ -569,3 +569,299 @@ def test_console_qa_skips_legacy_blank_memory_hit_instead_of_read_unavailable(
             assert blank_events[-1]["memories"] == []
 
     asyncio.run(scenario())
+
+
+def _audit_rows_for_ask(app):
+    report = app.core.state.model_request_audit_store.report(limit=50)
+    return [row for row in report["requests"] if row["prompt_stage"] == "ask_memory"]
+
+
+def test_ask_memory_audits_completion_missing_usage_retry_and_cancel_without_body(
+    tmp_path, monkeypatch
+):
+    from cloud_memory_hub.cost_report import build_cost_report
+
+    config = config_for(tmp_path)
+
+    async def scenario():
+        async with fixture(config) as (app, web):
+            _, _, _, _, event, _ = await produce(app, web, config, monkeypatch)
+            activate_model(app)
+            admin = {"Authorization": "Bearer " + config.admin_token}
+            question_marker = "UNIQUE_SYNTHETIC_QUESTION_MARKER_98123"
+            answer_marker = "UNIQUE_SYNTHETIC_ANSWER_MARKER_77451"
+
+            def ok_with_usage(request):
+                identity = model_input(request)["memories"][0]["memory_id"]
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "msg_ask_ok_1",
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(
+                                    {"answer": answer_marker, "citations": [identity]}
+                                ),
+                            }
+                        ],
+                        "stop_reason": "end_turn",
+                        "usage": {"input_tokens": 120, "output_tokens": 30},
+                    },
+                )
+
+            # 1) Normal /ask and /ask-stream completion (2 distinct audited rows, zero text stored).
+            app.core.state.cmh_questions.transport = httpx.MockTransport(ok_with_usage)
+            r1 = await ask(web, admin, event["scope_id"], path=ASK, question=question_marker)
+            assert r1.status_code == 200 and r1.json()["mode"] == "generated"
+            r2 = await ask(web, admin, event["scope_id"], path=STREAM, question=question_marker)
+            assert sse_events(r2)[-1]["mode"] == "generated"
+
+            rows = _audit_rows_for_ask(app)
+            assert len(rows) == 2
+            assert all(row["outcome"] == "succeeded" for row in rows)
+            assert all(
+                row["prompt_tokens"] == 120 and row["completion_tokens"] == 30 for row in rows
+            )
+            assert all(row["total_tokens"] == 150 for row in rows)
+            assert all(row["request_id"].startswith("cmh:ask:") for row in rows)
+            serialized = json.dumps(rows, ensure_ascii=False)
+            assert question_marker not in serialized and answer_marker not in serialized
+
+            # 2) Missing usage payload: succeeded with None token fields.
+            def ok_missing_usage(request):
+                identity = model_input(request)["memories"][0]["memory_id"]
+                return httpx.Response(
+                    200,
+                    json={
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(
+                                    {"answer": "无用量合成回答", "citations": [identity]}
+                                ),
+                            }
+                        ],
+                        "stop_reason": "end_turn",
+                    },
+                )
+
+            app.core.state.cmh_questions.transport = httpx.MockTransport(ok_missing_usage)
+            r3 = await ask(web, admin, event["scope_id"], path=ASK)
+            # Anthropic's upstream parser rejects missing usage with 503 invalid_model_output,
+            # while the audit still truthfully records the HTTP 200 call with None token usage.
+            assert r3.status_code == 503
+            assert r3.json() == {"detail": "memory_answer_invalid_model_output"}
+
+            # 3) Retry across 2 physical HTTP calls (first fails 500, second succeeds).
+            attempts = {"count": 0}
+
+            def fail_then_ok(request):
+                attempts["count"] += 1
+                if attempts["count"] == 1:
+                    return httpx.Response(500, json={"error": {"message": "temporary"}})
+                return ok_with_usage(request)
+
+            app.core.state.cmh_questions.transport = httpx.MockTransport(fail_then_ok)
+            r_fail = await ask(web, admin, event["scope_id"], path=ASK)
+            assert r_fail.status_code == 503
+            r_retry = await ask(web, admin, event["scope_id"], path=ASK)
+            assert r_retry.status_code == 200 and attempts["count"] == 2
+
+            # 4) In-flight task cancellation records outcome=failed, error_type=cancelled once.
+            started = asyncio.Event()
+
+            async def hang(request):
+                started.set()
+                await asyncio.sleep(30)
+                return ok_with_usage(request)
+
+            from cloud_memory_hub.console_qa import AskRequest
+
+            app.core.state.cmh_questions.transport = httpx.MockTransport(hang)
+            task = asyncio.create_task(
+                app.core.state.cmh_questions.answer(
+                    AskRequest(scope_id=event["scope_id"], question=question_marker),
+                    "",
+                )
+            )
+            await asyncio.wait_for(started.wait(), timeout=15)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+            final_rows = _audit_rows_for_ask(app)
+            assert len(final_rows) == 6
+            assert len({row["audit_id"] for row in final_rows}) == 6
+            outcomes = sorted((row["outcome"], row["error_type"]) for row in final_rows)
+            assert outcomes == [
+                ("failed", "cancelled"),
+                ("failed", "http_500"),
+                ("succeeded", None),
+                ("succeeded", None),
+                ("succeeded", None),
+                ("succeeded", None),
+            ]
+            # Confirm DB file itself never contains question or answer text.
+            db_bytes = app.core.state.model_request_audit_store.database.read_bytes()
+            assert question_marker.encode() not in db_bytes
+            assert answer_marker.encode() not in db_bytes
+
+            cost = build_cost_report(config.data_dir)
+            ask_bucket = cost["ask_memory"]
+            assert ask_bucket["requests"] == 6
+            assert ask_bucket["succeeded"] == 4
+            assert ask_bucket["failed"] == 2
+            assert ask_bucket["cancelled"] == 1
+            assert ask_bucket["missing_usage_requests"] == 1
+            assert ask_bucket["prompt_tokens"] == 360
+            assert ask_bucket["completion_tokens"] == 90
+            assert ask_bucket["total_tokens"] == 450
+
+    asyncio.run(scenario())
+
+
+def test_audited_ask_transport_handles_openai_and_anthropic_sse_streams(tmp_path):
+    from types import SimpleNamespace
+
+    from cloud_memory_hub.console_qa import AuditedAskTransport
+    from one_memory.model_request_audit import ModelRequestAuditStore
+
+    store = ModelRequestAuditStore(tmp_path / "one-memory.sqlite3")
+    profile = SimpleNamespace(
+        profile_id="prof-1",
+        revision=2,
+        provider_kind="openai_compatible",
+        model="gpt-6",
+    )
+
+    class _ChunkStream(httpx.AsyncByteStream):
+        def __init__(self, chunks, *, fail_after=None):
+            self._chunks = chunks
+            self._fail_after = fail_after
+
+        async def __aiter__(self):
+            for idx, chunk in enumerate(self._chunks):
+                if self._fail_after is not None and idx == self._fail_after:
+                    raise asyncio.CancelledError()
+                yield chunk
+
+    async def scenario():
+        # OpenAI SSE with trailing usage chunk (body text must never be persisted).
+        openai_usage = {
+            "id": "chatcmpl-1",
+            "usage": {
+                "prompt_tokens": 40,
+                "completion_tokens": 15,
+                "total_tokens": 55,
+                "prompt_tokens_details": {"cached_tokens": 10},
+            },
+        }
+        openai_chunks = [
+            b'data: {"id":"chatcmpl-1","choices":[{"delta":{"content":"SECRET_OPENAI"}}]}\n\n',
+            f"data: {json.dumps(openai_usage)}\n\n".encode(),
+            b"data: [DONE]\n\n",
+        ]
+        # Anthropic SSE with message_start + message_delta.
+        anthropic_start = {
+            "type": "message_start",
+            "message": {
+                "id": "msg_sse_1",
+                "usage": {
+                    "input_tokens": 80,
+                    "cache_read_input_tokens": 20,
+                    "cache_creation_input_tokens": 5,
+                    "output_tokens": 1,
+                },
+            },
+        }
+        anthropic_chunks = [
+            f"data: {json.dumps(anthropic_start)}\n\n".encode(),
+            b'data: {"type":"content_block_delta","delta":{"text":"SECRET_ANTHROPIC"}}\n\n',
+            b'data: {"type":"message_delta","usage":{"output_tokens":25}}\n\n',
+        ]
+        # Interrupted SSE stream (cancelled midway after first data frame).
+        cancelled_chunks = [
+            b'data: {"id":"chatcmpl-2","choices":[{"delta":{"content":"PARTIAL"}}]}\n\n',
+            b'data: {"id":"chatcmpl-2","choices":[{"delta":{"content":"NEVER_READ"}}]}\n\n',
+        ]
+
+        responses = [
+            httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=_ChunkStream(openai_chunks),
+            ),
+            httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=_ChunkStream(anthropic_chunks),
+            ),
+            httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=_ChunkStream(cancelled_chunks, fail_after=1),
+            ),
+            httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=_ChunkStream([b"data: [DONE]\n\n"]),
+            ),
+        ]
+        idx = {"n": 0}
+
+        def handler(request):
+            resp = responses[idx["n"]]
+            idx["n"] += 1
+            return resp
+
+        shared_inner = httpx.MockTransport(handler)
+        transport = AuditedAskTransport(
+            store,
+            request_id="cmh:ask:sse-test",
+            profile_provider=lambda: profile,
+            inner=shared_inner,
+        )
+        async with httpx.AsyncClient(transport=transport) as client:
+            async with client.stream(
+                "POST", "https://synthetic.invalid/v1/chat/completions", json={"stream": True}
+            ) as r1:
+                await r1.aread()
+            async with client.stream(
+                "POST", "https://synthetic.invalid/v1/messages", json={"stream": True}
+            ) as r2:
+                await r2.aread()
+            with pytest.raises(asyncio.CancelledError):
+                async with client.stream(
+                    "POST", "https://synthetic.invalid/v1/chat/completions", json={"stream": True}
+                ) as r3:
+                    await r3.aread()
+            async with client.stream(
+                "POST", "https://synthetic.invalid/v1/chat/completions", json={"stream": True}
+            ) as r4:
+                await r4.aread()
+
+        rows = sorted(store.report(limit=20)["requests"], key=lambda r: r["started_at"])
+        assert len(rows) == 4
+        assert rows[0]["outcome"] == "succeeded"
+        assert rows[0]["prompt_tokens"] == 40
+        assert rows[0]["completion_tokens"] == 15
+        assert rows[0]["cached_prompt_tokens"] == 10
+        assert rows[0]["total_tokens"] == 55
+        assert rows[1]["outcome"] == "succeeded"
+        assert rows[1]["prompt_tokens"] == 105
+        assert rows[1]["completion_tokens"] == 25
+        assert rows[1]["cached_prompt_tokens"] == 20
+        assert rows[1]["total_tokens"] == 130
+        assert rows[2]["outcome"] == "failed" and rows[2]["error_type"] == "cancelled"
+        assert rows[3]["outcome"] == "succeeded" and rows[3]["total_tokens"] is None
+        raw = store.database.read_bytes()
+        assert (
+            b"SECRET_OPENAI" not in raw and b"SECRET_ANTHROPIC" not in raw and b"PARTIAL" not in raw
+        )
+
+    asyncio.run(scenario())

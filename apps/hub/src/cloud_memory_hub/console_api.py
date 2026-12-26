@@ -42,8 +42,11 @@ def usage_routes(core):
             summary = {}
         settings = getattr(core.state, "settings", None)
         data_dir = getattr(settings, "data_dir", None)
+        ingest = getattr(core.state, "cmh_ingest", None)
+        access = getattr(ingest, "access", None)
+        access_db = getattr(access, "path", None)
         cost = (
-            await run_in_threadpool(build_cost_report, data_dir)
+            await run_in_threadpool(build_cost_report, data_dir, access_db=access_db)
             if data_dir is not None
             else {"schema_version": 1, "available": False, "reason": "settings_missing"}
         )

@@ -260,8 +260,18 @@ class CaptureStore:
         # Filter before computing any persistent digest. Raw native identities
         # (including upstream's text-derived fallback) only enter a keyed MAC.
         filtered = self.privacy.protect(content).value
+        # Exclude billing-only capture_kind so existing devices do not emit
+        # duplicate revisions when re-scanning after upgrading.
+        digest_content = filtered
+        if isinstance(filtered, dict) and isinstance(filtered.get("metadata"), dict):
+            metadata = filtered["metadata"]
+            if "capture_kind" in metadata:
+                digest_content = {
+                    **filtered,
+                    "metadata": {k: v for k, v in metadata.items() if k != "capture_kind"},
+                }
         semantic = {
-            "content": filtered,
+            "content": digest_content,
             "occurred_at": evidence.created_at.isoformat() if evidence.created_at else None,
         }
         digest = hashlib.sha256(

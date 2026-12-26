@@ -2742,6 +2742,70 @@ a:hover {
   margin-bottom: 8px;
 }
 
+.cmh-usage-subhead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.cmh-usage-subhead h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.cmh-usage-cat-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cmh-usage-cat-label span {
+  font-size: 12px;
+}
+
+.cmh-usage-ask-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.cmh-usage-ask-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.cmh-usage-ask-stat strong {
+  font-size: 16px;
+}
+
+.cmh-usage-sources {
+  margin-top: 8px;
+}
+
+.cmh-usage-sources summary {
+  cursor: pointer;
+  color: var(--cmh-text-primary);
+}
+
+.cmh-usage-sources__list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+@media (max-width: 900px) {
+  .cmh-usage-ask-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 /* Tables */
 .cmh-table-wrap {
   overflow-x: auto;
