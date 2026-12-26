@@ -2806,6 +2806,30 @@ a:hover {
   }
 }
 
+.cmh-backup-protection-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.cmh-backup-protection-card {
+  padding: 15px 17px;
+  border-radius: var(--cmh-radius-control);
+  background: var(--cmh-surface-inset);
+  border: 1px solid var(--cmh-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 900px) {
+  .cmh-backup-protection-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Tables */
 .cmh-table-wrap {
   overflow-x: auto;

@@ -20,6 +20,37 @@ export type BackupState =
   | "failed"
   | "interrupted";
 
+export interface StorageProtection {
+  schema_version: 1;
+  internal_backup_encryption: "host_volume_only";
+  export_encryption_supported: boolean;
+  export_encryption_format: "scrypt-aes-256-gcm-v1";
+  export_recommended: boolean;
+}
+
+export interface BackupExportRecord {
+  recorded_at: string;
+  backup_id: string;
+  encrypted: boolean;
+  encryption_format: "scrypt-aes-256-gcm-v1" | null;
+  outcome: "succeeded" | "failed";
+  error: string | null;
+  bytes: number | null;
+}
+
+export interface BackupVerificationRecord {
+  recorded_at: string;
+  operation: "inspect" | "drill";
+  source_kind: "version" | "archive";
+  encrypted: boolean | null;
+  backup_id: string | null;
+  outcome: "succeeded" | "failed";
+  state: "verified" | "isolated_import_verified" | null;
+  error: string | null;
+  file_count: number | null;
+  total_bytes: number | null;
+}
+
 export interface BackupStatus {
   schedule: BackupSchedule;
   execution: {
@@ -38,6 +69,9 @@ export interface BackupStatus {
   next_due_at: string | null;
   pending_request: string | null;
   supervisor_running: "not_checked";
+  storage_protection?: StorageProtection;
+  last_export?: BackupExportRecord | null;
+  last_verification?: BackupVerificationRecord | null;
 }
 
 export interface BackupVersion {
@@ -81,6 +115,142 @@ export function backupErrorMessage(error: unknown): string {
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const versionId = /^cmh-backup-\d{8}T\d{12}Z-[0-9a-f]{32}$/;
+const safeCode = /^[a-z0-9_]{1,64}$/;
+
+export function backupMaintenanceErrorMessage(
+  code: string | null | undefined,
+): string {
+  switch (code) {
+    case "backup_passphrase_required":
+      return "缺少加密口令文件或环境变量，请准备好 0600 口令文件后重试。";
+    case "backup_passphrase_file_invalid":
+    case "backup_passphrase_invalid":
+      return "口令文件权限、格式或长度不符合要求（须为 0600 私有普通文件）。";
+    case "backup_archive_passphrase_invalid":
+      return "解密失败：口令不匹配或归档文件已损坏，请核对口令后重试。";
+    case "backup_archive_encrypted_invalid":
+    case "backup_archive_invalid":
+      return "归档文件格式或校验失败，请保留现场并重新从完整版本导出。";
+    case "backup_archive_encryption_unsupported":
+      return "当前维护工具不支持该加密归档版本，请升级后再试。";
+    case "backup_archive_too_large":
+      return "归档解压体积超过上限，请检查 --max-bytes 设置和剩余磁盘空间。";
+    case "backup_restore_write_uncertain":
+      return "检测到未决写入状态，暂不允许恢复；请先排查队列与准入日志。";
+    case "restore_incomplete":
+    case "backup_restore_incomplete":
+      return "检测到未完成的恢复现场，请保留恢复标记并按指南用保护版本恢复。";
+    case "backup_drill_cleanup_failed":
+      return "演练临时副本清理失败，请手动检查并保护备份目录中的 .restore-drill-* 目录。";
+    case "backup_drill_failed":
+      return "隔离恢复演练未通过，请勿继续正式回滚，先在维护终端核对报错。";
+    case "backup_storage_in_use":
+      return "备份目录正在被其他备份或演练任务占用，请稍后重试。";
+    case "backup_id_invalid":
+      return "所选备份版本编号格式无效，请刷新列表重新选择。";
+    default:
+      return "操作未通过校验，请在 NAS 维护终端核对错误原因（勿将口令写入日志）。";
+  }
+}
+
+function parseProtection(value: unknown): StorageProtection | undefined {
+  if (value === undefined) return undefined;
+  const row = object(value);
+  if (
+    row.schema_version !== 1 ||
+    row.internal_backup_encryption !== "host_volume_only" ||
+    typeof row.export_encryption_supported !== "boolean" ||
+    row.export_encryption_format !== "scrypt-aes-256-gcm-v1" ||
+    typeof row.export_recommended !== "boolean"
+  )
+    invalid();
+  return {
+    schema_version: 1,
+    internal_backup_encryption: "host_volume_only",
+    export_encryption_supported: row.export_encryption_supported,
+    export_encryption_format: "scrypt-aes-256-gcm-v1",
+    export_recommended: row.export_recommended,
+  };
+}
+
+function parseExportRecord(
+  value: unknown,
+): BackupExportRecord | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const row = object(value);
+  if (
+    !time(row.recorded_at) ||
+    typeof row.backup_id !== "string" ||
+    !versionId.test(row.backup_id) ||
+    typeof row.encrypted !== "boolean" ||
+    !(
+      row.encryption_format === null ||
+      row.encryption_format === "scrypt-aes-256-gcm-v1"
+    ) ||
+    (row.encrypted && row.encryption_format !== "scrypt-aes-256-gcm-v1") ||
+    (!row.encrypted && row.encryption_format !== null) ||
+    !(row.outcome === "succeeded" || row.outcome === "failed") ||
+    !(
+      row.error === null ||
+      (typeof row.error === "string" && safeCode.test(row.error))
+    ) ||
+    !(row.bytes === null || integer(row.bytes))
+  )
+    invalid();
+  return {
+    recorded_at: row.recorded_at,
+    backup_id: row.backup_id,
+    encrypted: row.encrypted,
+    encryption_format: row.encryption_format as "scrypt-aes-256-gcm-v1" | null,
+    outcome: row.outcome,
+    error: row.error as string | null,
+    bytes: row.bytes as number | null,
+  };
+}
+
+function parseVerificationRecord(
+  value: unknown,
+): BackupVerificationRecord | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const row = object(value);
+  if (
+    !time(row.recorded_at) ||
+    !(row.operation === "inspect" || row.operation === "drill") ||
+    !(row.source_kind === "version" || row.source_kind === "archive") ||
+    !(row.encrypted === null || typeof row.encrypted === "boolean") ||
+    !(
+      row.backup_id === null ||
+      (typeof row.backup_id === "string" && versionId.test(row.backup_id))
+    ) ||
+    !(row.outcome === "succeeded" || row.outcome === "failed") ||
+    !(
+      row.state === null ||
+      row.state === "verified" ||
+      row.state === "isolated_import_verified"
+    ) ||
+    !(
+      row.error === null ||
+      (typeof row.error === "string" && safeCode.test(row.error))
+    ) ||
+    !(row.file_count === null || integer(row.file_count)) ||
+    !(row.total_bytes === null || integer(row.total_bytes))
+  )
+    invalid();
+  return {
+    recorded_at: row.recorded_at,
+    operation: row.operation,
+    source_kind: row.source_kind,
+    encrypted: row.encrypted as boolean | null,
+    backup_id: row.backup_id as string | null,
+    outcome: row.outcome,
+    state: row.state as "verified" | "isolated_import_verified" | null,
+    error: row.error as string | null,
+    file_count: row.file_count as number | null,
+    total_bytes: row.total_bytes as number | null,
+  };
+}
 
 function invalid(): never {
   throw new BackupControlError("invalid_response");
@@ -266,13 +436,21 @@ export async function getBackupStatus(
       safe[key] = execution[key] as string | null;
     }
   }
-  return {
+  const result: BackupStatus = {
     schedule: schedule(row.schedule),
     execution: safe,
     next_due_at: row.next_due_at,
     pending_request: row.pending_request,
     supervisor_running: "not_checked",
   };
+  const protection = parseProtection(row.storage_protection);
+  if (protection !== undefined) result.storage_protection = protection;
+  const lastExport = parseExportRecord(row.last_export);
+  if (lastExport !== undefined) result.last_export = lastExport;
+  const lastVerification = parseVerificationRecord(row.last_verification);
+  if (lastVerification !== undefined)
+    result.last_verification = lastVerification;
+  return result;
 }
 
 export async function getBackupVersions(

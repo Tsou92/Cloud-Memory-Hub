@@ -316,3 +316,60 @@ def test_drill_does_not_accept_overlapping_live_volume(layout):
     result = invoke((config, config.data_dir), "drill", "--version", manifest["backup_id"])
     assert result.returncode == 2 and not result.stdout
     assert not list(config.data_dir.glob(".restore-drill-*"))
+
+
+def test_encrypted_export_drill_failure_recovery_and_revocation_guard(layout, tmp_path):
+    from cloud_memory_hub import backup_runtime
+
+    config, root = layout
+    access, issued, _ingest, _source = provision(config)
+    revoked = access.create_device(NamedResource(display_name="Revoked after snapshot"))
+    manifest = create_backup(config, root, revision="synthetic-e2e-guard")
+    version = manifest["backup_id"]
+    phrase_file = tmp_path / "phrase"
+    phrase_marker = "SYNTHETIC_E2E_BACKUP_PHRASE_512"
+    private_file(phrase_file, (phrase_marker + "\n").encode())
+    archive = root / "guard.cmh.tar.enc"
+
+    exp = invoke(
+        layout,
+        "export",
+        "--version",
+        version,
+        "--output",
+        str(archive),
+        "--encrypt",
+        "--passphrase-file",
+        str(phrase_file),
+    )
+    assert exp.returncode == 0, exp.stderr
+    assert phrase_marker not in exp.stdout + exp.stderr
+
+    wrong_file = tmp_path / "wrong"
+    private_file(wrong_file, b"WRONG_PHRASE_812\n")
+    bad = invoke(layout, "drill", "--archive", str(archive), "--passphrase-file", str(wrong_file))
+    assert bad.returncode == 2
+    state_after_bad = backup_runtime.status(root)
+    assert state_after_bad["last_verification"]["outcome"] == "failed"
+    assert state_after_bad["last_verification"]["error"] == "backup_archive_passphrase_invalid"
+
+    ok = invoke(layout, "drill", "--archive", str(archive), "--passphrase-file", str(phrase_file))
+    assert ok.returncode == 0, ok.stderr
+    state_after_ok = backup_runtime.status(root)
+    assert state_after_ok["last_verification"]["outcome"] == "succeeded"
+    assert state_after_ok["last_verification"]["state"] == "isolated_import_verified"
+
+    access.revoke(revoked.device["device_id"], RevisionRequest(expected_revision=1))
+    governance_before = {p.name: p.read_bytes() for p in config.governance_dir.iterdir()}
+    restored = invoke(layout, "restore", "--version", version, "--writers-stopped")
+    assert restored.returncode == 0, restored.stderr
+    out = json.loads(restored.stdout)
+    assert out["status"] == "files_restored_pending_startup"
+    assert out["protective_backup_id"] != version
+    assert inspect_backup(root / out["protective_backup_id"])["instance_id"] == access.instance_id
+    with pytest.raises(AccessError):
+        access.authenticate(revoked.credential.get_secret_value())
+    assert access.authenticate(issued.credential.get_secret_value())
+    assert {p.name: p.read_bytes() for p in config.governance_dir.iterdir()} == governance_before
+    raw_meta = (root / "verification.json").read_text(encoding="utf-8")
+    assert phrase_marker not in raw_meta and "WRONG_PHRASE_812" not in raw_meta

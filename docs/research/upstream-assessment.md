@@ -188,3 +188,5 @@ Linux CI 随后暴露本地来源根目录 inode 复用。继续复用固定 Cor
 补丁 0044 复用用户已确认的 Hub 控制台样式修改；复制基线、来源摘要与补丁 0043 后的 CSS 完全一致，原样接入滚动、表单和深色控件调整，仅对 Hub 模型表单菜单补充普通选项透明背景和浅色文字、让主按钮规则排除菜单项，并提高服务商按钮及菜单状态的局部选择器优先级，修复既有通用样式覆盖导致的深底深字和浅色按钮。不新增组件或接口，不改变原生客户端样式。
 
 2026-12-26 用量分项与问记忆审计（#82）继续复用固定上游 `one_memory.model_request_audit` 的 `ModelRequestAuditStore`、`model_request_audit` 表及无正文解析函数，不修改上游源码、不新建审计库；仅在 Hub 层新增 `AuditedAskTransport` 与基于 `cmh_event_receipts` 元数据的只读分类估算，设计与兼容性见 [ADR-0088](../adr/0088-usage-cost-split-and-ask-audit.md)。
+
+2026-12-26 内部备份静态加密评估与校验／演练状态展示（#84）继续复用既有 `backup_store`、`backup_crypto`、`backup_runtime`、`backup_maintenance`、`backup_restore` 与 `backup_api`（无上游改动、不新建数据库或密钥服务）；新增 `<backup_root>/verification.json` 元数据状态并在 `/hub/v1/backups/status` 与控制台分开展示三类保护及下一步指引，设计与取舍见 [ADR-0089](../adr/0089-internal-backup-encryption-and-verification-status.md)。

@@ -2,8 +2,10 @@ import {
   ArrowUpRight,
   Check,
   HardDrive,
+  Lock,
   Play,
   RefreshCw,
+  ShieldCheck,
 } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -12,6 +14,7 @@ import {
   type BackupStatus,
   type BackupVersion,
   backupErrorMessage,
+  backupMaintenanceErrorMessage,
   buildDrillCommand,
   buildExportCommand,
   buildRestoreCommand,
@@ -218,6 +221,87 @@ export function BackupsSettingsTab() {
   const canGenerate =
     !versionsError && versions?.some((v) => v.backup_id === selectedBackupId);
 
+  const latestBackupId =
+    versions && versions.length > 0
+      ? versions[0].backup_id
+      : status?.execution.last_backup_id ?? null;
+  const lastExport = status?.last_export ?? null;
+  const lastVerification = status?.last_verification ?? null;
+  const hasLatestEncryptedExport = Boolean(
+    latestBackupId &&
+      lastExport &&
+      lastExport.outcome === "succeeded" &&
+      lastExport.encrypted &&
+      lastExport.backup_id === latestBackupId,
+  );
+  const hasLatestDrill = Boolean(
+    latestBackupId &&
+      lastVerification &&
+      lastVerification.outcome === "succeeded" &&
+      lastVerification.operation === "drill" &&
+      lastVerification.state === "isolated_import_verified" &&
+      lastVerification.backup_id === latestBackupId,
+  );
+  const verificationIsStale = Boolean(
+    latestBackupId &&
+      lastVerification &&
+      lastVerification.outcome === "succeeded" &&
+      lastVerification.backup_id &&
+      lastVerification.backup_id !== latestBackupId,
+  );
+
+  const nextStep = (() => {
+    if (!status) return null;
+    if (!latestBackupId) {
+      return {
+        tone: "indigo" as const,
+        text: "下一步建议：先点击「立即请求一次备份」生成首份完整快照，并启用自动定期备份。",
+      };
+    }
+    if (lastVerification && lastVerification.outcome === "failed") {
+      return {
+        tone: "danger" as const,
+        text: `下一步建议：最近一次${lastVerification.operation === "drill" ? "隔离演练" : "完整性检查"}失败。${backupMaintenanceErrorMessage(lastVerification.error)}`,
+      };
+    }
+    if (lastExport && lastExport.outcome === "failed") {
+      return {
+        tone: "danger" as const,
+        text: `下一步建议：最近一次导出失败。${backupMaintenanceErrorMessage(lastExport.error)}`,
+      };
+    }
+    if (!hasLatestEncryptedExport) {
+      const reason =
+        lastExport && !lastExport.encrypted
+          ? "最近一次导出为明文归档（含凭证与密钥）。"
+          : lastExport && lastExport.backup_id !== latestBackupId
+            ? "最近一次加密导出早于最新内部备份。"
+            : "最新内部备份尚未完成加密导出。";
+      return {
+        tone: "amber" as const,
+        text: `下一步建议：${reason}请在下方选中最新版本并使用「加密导出」生成 .cmh.tar.enc，口令文件与归档须分开保管。`,
+      };
+    }
+    if (!hasLatestDrill) {
+      const reason =
+        lastVerification &&
+        lastVerification.operation === "inspect" &&
+        lastVerification.backup_id === latestBackupId
+          ? "当前仅完成完整性检查（inspect），尚未完成隔离空卷演练（drill）。"
+          : verificationIsStale
+            ? "最近一次校验或演练早于最新内部备份。"
+            : "最新加密归档尚未完成隔离恢复演练。";
+      return {
+        tone: "amber" as const,
+        text: `下一步建议：${reason}请在下方复制并执行第 2 步「隔离演练」，确认返回 isolated_import_verified。`,
+      };
+    }
+    return {
+      tone: "emerald" as const,
+      text: "下一步建议：最新内部备份已完成加密导出与隔离空卷演练。正式回滚前仍须停服并确认设备撤销、忘记规则与 /healthz。",
+    };
+  })();
+
   return (
     <div className="cmh-stack">
       {message ? (
@@ -396,6 +480,149 @@ export function BackupsSettingsTab() {
           </div>
         </form>
       </div>
+
+      {/* Protection Scope & Verification Status */}
+      {status ? (
+        <section
+          className="cmh-panel cmh-stack"
+          aria-label="保护范围与校验演练状态"
+        >
+          <div className="cmh-panel__header">
+            <div>
+              <h2>保护范围与校验／演练状态</h2>
+              <p>
+                内部备份卷、离机加密导出与最近一次校验／演练分开展示；仅记录脱敏元数据，不含口令、路径或业务正文。
+              </p>
+            </div>
+          </div>
+
+          <div className="cmh-backup-protection-grid">
+            <div className="cmh-backup-protection-card">
+              <div className="cmh-usage-kpi__head">
+                <span>内部备份（/backups 卷）</span>
+                <HardDrive size={16} />
+              </div>
+              <div>
+                <Badge tone="amber">未静态加密（仅宿主卷权限）</Badge>
+              </div>
+              <p className="cmh-prose-sm cmh-muted">
+                依赖 0700 私有权限与宿主 NAS 磁盘／共享文件夹加密；如需离机保存请使用加密导出。
+              </p>
+              <span className="cmh-muted cmh-mono">
+                {latestBackupId
+                  ? `最新快照：${latestBackupId}`
+                  : "尚无内部快照版本"}
+              </span>
+            </div>
+
+            <div className="cmh-backup-protection-card">
+              <div className="cmh-usage-kpi__head">
+                <span>加密导出（离机副本）</span>
+                <Lock size={16} />
+              </div>
+              <div>
+                {!lastExport ? (
+                  <Badge tone="neutral">尚无导出记录</Badge>
+                ) : lastExport.outcome === "failed" ? (
+                  <Badge tone="danger">最近导出失败</Badge>
+                ) : lastExport.encrypted ? (
+                  <Badge tone="emerald">已加密导出（AES-256-GCM）</Badge>
+                ) : (
+                  <Badge tone="amber">明文导出（含凭证）</Badge>
+                )}
+              </div>
+              {lastExport ? (
+                <div className="cmh-prose-sm cmh-muted">
+                  <div className="cmh-mono">
+                    {formatFullTimestamp(lastExport.recorded_at)}
+                    {lastExport.bytes !== null
+                      ? ` · ${(lastExport.bytes / 1024 / 1024).toFixed(1)} MiB`
+                      : ""}
+                  </div>
+                  <div className="cmh-mono">版本：{lastExport.backup_id}</div>
+                  {lastExport.outcome === "failed" ? (
+                    <div>
+                      {backupMaintenanceErrorMessage(lastExport.error)}
+                    </div>
+                  ) : null}
+                </div>
+              ) : (
+                <p className="cmh-prose-sm cmh-muted">
+                  支持 scrypt + AES-256-GCM 分块认证加密（--encrypt），口令文件与归档须分开保管。
+                </p>
+              )}
+            </div>
+
+            <div className="cmh-backup-protection-card">
+              <div className="cmh-usage-kpi__head">
+                <span>最近一次校验或演练</span>
+                <ShieldCheck size={16} />
+              </div>
+              <div>
+                {!lastVerification ? (
+                  <Badge tone="neutral">尚未执行校验或演练</Badge>
+                ) : lastVerification.outcome === "failed" ? (
+                  <Badge tone="danger">
+                    {lastVerification.operation === "drill"
+                      ? "隔离演练失败"
+                      : "完整性检查失败"}
+                  </Badge>
+                ) : lastVerification.operation === "drill" ? (
+                  <Badge tone="emerald">隔离演练通过</Badge>
+                ) : (
+                  <Badge tone="blue">完整性检查通过</Badge>
+                )}
+                {verificationIsStale ? (
+                  <>
+                    {" "}
+                    <Badge tone="amber">早于最新内部备份</Badge>
+                  </>
+                ) : null}
+              </div>
+              {lastVerification ? (
+                <div className="cmh-prose-sm cmh-muted">
+                  <div className="cmh-mono">
+                    {formatFullTimestamp(lastVerification.recorded_at)} ·{" "}
+                    {lastVerification.source_kind === "archive"
+                      ? lastVerification.encrypted === true
+                        ? "加密归档"
+                        : lastVerification.encrypted === false
+                          ? "明文归档"
+                          : "归档"
+                      : "内部版本"}
+                    {lastVerification.file_count !== null
+                      ? ` · ${lastVerification.file_count} 个文件`
+                      : ""}
+                  </div>
+                  {lastVerification.backup_id ? (
+                    <div className="cmh-mono">
+                      版本：{lastVerification.backup_id}
+                    </div>
+                  ) : null}
+                  {lastVerification.outcome === "failed" ? (
+                    <div>
+                      {backupMaintenanceErrorMessage(lastVerification.error)}
+                    </div>
+                  ) : null}
+                </div>
+              ) : (
+                <p className="cmh-prose-sm cmh-muted">
+                  推荐在正式回滚前先对加密归档执行隔离空卷演练（drill），确认返回 isolated_import_verified。
+                </p>
+              )}
+            </div>
+          </div>
+
+          {nextStep ? (
+            <p
+              className={`cmh-alert cmh-alert--${nextStep.tone}`}
+              aria-label="备份下一步操作建议"
+            >
+              {nextStep.text}
+            </p>
+          ) : null}
+        </section>
+      ) : null}
 
       {/* Backup Versions Table */}
       <section className="cmh-panel" aria-label="备份历史版本清单">

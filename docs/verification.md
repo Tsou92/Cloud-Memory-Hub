@@ -1,5 +1,7 @@
 # 验证计划与需求追踪
 
+2026-12-26，内部备份静态加密设计与控制台校验／演练状态展示 [#84](https://github.com/Tsou92/Cloud-Memory-Hub/issues/84)（FR-11、FR-13）。新增 [ADR-0089](adr/0089-internal-backup-encryption-and-verification-status.md) 评估四种密钥托管方案、轮换、兼容、密钥丢失与回退路径，明确当前维持 `host_volume_only`（未在 Hub 层加密内部 `/backups`）+ 默认离机加密导出 + 隔离演练；在 `backup_runtime` / `backup_maintenance` 记录脱敏 `<backup_root>/verification.json`（`0600`、原子写、无路径／口令／密钥），`/hub/v1/backups/status` 与控制台分开展示三类保护及下一步指引。已通过全部 8 个 Hub 备份测试套件 **207 项**（含加密导出→错误口令失败→正确口令演练→设备撤销后回滚保护闭环、权限放宽／篡改／软链 fail-closed 及零路径／口令泄露断言）、控制台 **14 文件 / 48 项**（含新增 `backups-settings.test.tsx`）与生产构建、`make check`（**245 项通过、32 项跳过**）；本项未做真实 NAS 磁盘加密或浏览器人工点击验收。
+
 2026-12-26，依赖更新与仓库分支清理 [#76](https://github.com/Tsou92/Cloud-Memory-Hub/issues/76)（ENG-01）。
 
 - **PR #57 合入**：核实 `actions/setup-node` `v7.2.0` 固定指向 commit `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce` 且仅改动 `.github/workflows/quality.yml` 两处引用；因 `main` 分支保护开启 `strict: true`，先同步主线至 `ef2eaa0` 并等待 8/8 CI 全绿（含 `quality (3.12)`、`quality (3.14)`、`DSH capture plugin`、`Administrator console`、`Agent setup` 三平台与 `runtime`），随后合并至 `main`（合并提交 `1f56405`）并自动删除远端分支。当前仓库无遗留打开的 PR。

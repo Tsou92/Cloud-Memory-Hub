@@ -7,7 +7,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-from cloud_memory_hub import backup_crypto
+from cloud_memory_hub import backup_crypto, backup_runtime
 from cloud_memory_hub import backup_store as store
 from cloud_memory_hub.backup_archive import DEFAULT_MAX_BYTES, export_backup, unpack_backup
 from cloud_memory_hub.config import read_private_file
@@ -71,6 +71,22 @@ def _source(args):
         yield args.backup_dir / args.version
 
 
+def _record_safely(action, root, *args, **kwargs):
+    try:
+        if not root.exists() or root.is_symlink():
+            return
+        action(root, *args, **kwargs)
+    except (backup_runtime.BackupRuntimeError, OSError):
+        return
+
+
+def _probe_archive_encrypted(path):
+    try:
+        return bool(backup_crypto.is_encrypted(path))
+    except Exception:
+        return None
+
+
 def _run(args):
     roots = _roots()
     require_separate_directory(args.backup_dir, *roots.values())
@@ -78,40 +94,116 @@ def _run(args):
         raise store.BackupError("backup_writers_stopped_required")
     if args.command == "import" and not args.source_stopped:
         raise store.BackupError("backup_source_stopped_required")
-    with _source(args) as version:
+    if args.version is not None and not store._ID.fullmatch(args.version):
+        raise store.BackupError("backup_id_invalid")
+    source_kind = "archive" if args.archive else "version"
+    source_encrypted = _probe_archive_encrypted(args.archive) if args.archive else False
+    try:
+        with _source(args) as version:
+            if args.command == "export":
+                result = export_backup(
+                    version,
+                    args.output,
+                    passphrase=_passphrase(args, required=args.encrypt) if args.encrypt else None,
+                )
+                _record_safely(
+                    backup_runtime.record_export,
+                    args.backup_dir,
+                    backup_id=args.version,
+                    encrypted=bool(args.encrypt),
+                    encryption_format=result.get("encryption"),
+                    outcome="succeeded",
+                    error=None,
+                    size_bytes=result.get("bytes"),
+                )
+                return result
+            if args.command == "drill":
+                from cloud_memory_hub.backup_restore import drill_backup
+
+                result = drill_backup(version, args.backup_dir)
+                _record_safely(
+                    backup_runtime.record_verification,
+                    args.backup_dir,
+                    operation="drill",
+                    source_kind=source_kind,
+                    encrypted=source_encrypted,
+                    backup_id=result["backup_id"],
+                    outcome="succeeded",
+                    state=result["state"],
+                    error=None,
+                    file_count=result["file_count"],
+                    total_bytes=result["total_bytes"],
+                )
+                return result
+            if args.command == "inspect":
+                manifest = store.inspect_backup(version)
+                result = {
+                    "state": "verified",
+                    **{
+                        name: manifest[name]
+                        for name in (
+                            "backup_id",
+                            "created_at",
+                            "revision",
+                            "file_count",
+                            "total_bytes",
+                        )
+                    },
+                }
+                _record_safely(
+                    backup_runtime.record_verification,
+                    args.backup_dir,
+                    operation="inspect",
+                    source_kind=source_kind,
+                    encrypted=source_encrypted,
+                    backup_id=result["backup_id"],
+                    outcome="succeeded",
+                    state=result["state"],
+                    error=None,
+                    file_count=result["file_count"],
+                    total_bytes=result["total_bytes"],
+                )
+                return result
+            if args.command == "import":
+                from cloud_memory_hub.backup_restore import import_backup
+
+                return import_backup(
+                    version, **roots, backup_root=args.backup_dir, source_stopped=True
+                )
+            from cloud_memory_hub.backup_restore import restore_backup
+            from cloud_memory_hub.config import HubConfig
+
+            return restore_backup(HubConfig.from_environment(), version, args.backup_dir)
+    except Exception as error:
+        code = error.code if isinstance(error, store.BackupError) else "backup_maintenance_failed"
         if args.command == "export":
-            return export_backup(
-                version,
-                args.output,
-                passphrase=_passphrase(args, required=args.encrypt) if args.encrypt else None,
+            _record_safely(
+                backup_runtime.record_export,
+                args.backup_dir,
+                backup_id=args.version,
+                encrypted=bool(args.encrypt),
+                encryption_format=(
+                    backup_runtime.EXPORT_ENCRYPTION_FORMAT if args.encrypt else None
+                ),
+                outcome="failed",
+                error=code,
+                size_bytes=None,
             )
-        if args.command == "drill":
-            from cloud_memory_hub.backup_restore import drill_backup
-
-            return drill_backup(version, args.backup_dir)
-        if args.command == "inspect":
-            manifest = store.inspect_backup(version)
-            return {
-                "state": "verified",
-                **{
-                    name: manifest[name]
-                    for name in (
-                        "backup_id",
-                        "created_at",
-                        "revision",
-                        "file_count",
-                        "total_bytes",
-                    )
-                },
-            }
-        if args.command == "import":
-            from cloud_memory_hub.backup_restore import import_backup
-
-            return import_backup(version, **roots, backup_root=args.backup_dir, source_stopped=True)
-        from cloud_memory_hub.backup_restore import restore_backup
-        from cloud_memory_hub.config import HubConfig
-
-        return restore_backup(HubConfig.from_environment(), version, args.backup_dir)
+        elif args.command in {"inspect", "drill"}:
+            _record_safely(
+                backup_runtime.record_verification,
+                args.backup_dir,
+                operation=args.command,
+                source_kind=source_kind,
+                encrypted=source_encrypted,
+                backup_id=None if args.archive else args.version,
+                outcome="failed",
+                state=None,
+                error=code,
+                file_count=None,
+                total_bytes=None,
+            )
+        raise
 
 
 def main():
