@@ -35,9 +35,21 @@
 
 ## 跨设备接续与质量验证基线（2026-12-26 更新）
 
-当前正式版为 [v0.1.30](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.30)（`5754fbd`，2026-12-09 发布，共 11 个发行附件，提供 `linux/amd64` 与 `linux/arm64` 镜像归档及 GHCR 多架构镜像 `ghcr.io/tsou92/cloud-memory-hub:v0.1.30`）。`v0.1.29` 加入总览指标、部分召回与多架构发行流程，`v0.1.30` 修复 SQLite 游标延迟释放。仓库多语种 README、引导脚本和独立官网本地分支 `website-v0130` 均已对齐 `v0.1.30`（线上官网当前仍为 `v0.1.29`，待确认提升）。实际设备的运行版本与真机复验单独记录。
+当前正式版为 [v0.1.30](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.30)（`5754fbd`，2026-12-09 发布，共 11 个发行附件，提供 `linux/amd64` 与 `linux/arm64` 镜像归档及 GHCR 多架构镜像 `ghcr.io/tsou92/cloud-memory-hub:v0.1.30`）。`v0.1.29` 加入总览指标、部分召回与多架构发行流程，`v0.1.30` 修复 SQLite 游标延迟释放。仓库多语种 README、引导脚本和线上官网 `https://memoryhub.tsounas.cn`（部署 `dpl_4LLpAwusM6uCMoAtaDcHdJw9A4kQ`）均已对齐 `v0.1.30`。实际设备的运行版本与真机复验单独记录。
 
-首批五项（[#69](https://github.com/Tsou92/Cloud-Memory-Hub/issues/69)～[#73](https://github.com/Tsou92/Cloud-Memory-Hub/issues/73)）已通过 [PR #89](https://github.com/Tsou92/Cloud-Memory-Hub/pull/89) 合入 `main`（尚未发布新发行版，仍属开发版能力）：
+首批五项（[#69](https://github.com/Tsou92/Cloud-Memory-Hub/issues/69)～[#73](https://github.com/Tsou92/Cloud-Memory-Hub/issues/73)）已通过 [PR #89](https://github.com/Tsou92/Cloud-Memory-Hub/pull/89)（`2ea92c2`）合入 `main`，依赖更新 [PR #57](https://github.com/Tsou92/Cloud-Memory-Hub/pull/57)（`1f56405`）已合入，第 2 批五项（[#74](https://github.com/Tsou92/Cloud-Memory-Hub/issues/74)～[#76](https://github.com/Tsou92/Cloud-Memory-Hub/issues/76)、[#81](https://github.com/Tsou92/Cloud-Memory-Hub/issues/81)、[#82](https://github.com/Tsou92/Cloud-Memory-Hub/issues/82)）已通过 [PR #90](https://github.com/Tsou92/Cloud-Memory-Hub/pull/90)（`865cea1`）合入 `main`（均尚未发布新发行版，属开发版能力）。
+
+第 3 批五项（`codex/batch-03`，待合入 `main`）：
+
+1. 内部 `/backups` 静态加密评估与控制台校验／演练状态展示（[#84](https://github.com/Tsou92/Cloud-Memory-Hub/issues/84)，[ADR-0089](adr/0089-internal-backup-encryption-and-verification-status.md)）。
+2. OpenCode、WorkBuddy、Hermes 与独立 Antigravity 显式授权历史导入与增量采集适配器（[#83](https://github.com/Tsou92/Cloud-Memory-Hub/issues/83)，[ADR-0090](adr/0090-four-host-history-import.md)）。
+3. 管理后台、服务端登录／初始化／连接页、安装向导与核心安装排障文档中英文双语支持（[#85](https://github.com/Tsou92/Cloud-Memory-Hub/issues/85)，[ADR-0091](adr/0091-bilingual-console-wizard-and-docs.md)）。
+4. 共享 `EvidenceArchive`、项目权限常量／辅助函数与 `HubConfig.for_offline` 去重重构（[#77](https://github.com/Tsou92/Cloud-Memory-Hub/issues/77)）。
+5. 合成附件全生命周期验收（含修复首轮空对话快照彻底删除误判 `governance_purge_residue`）、附件 PII／凭证过滤、默认关闭的本地设计稿解析与离线 OCR（macOS `Vision`/`PDFKit`、其他平台 `tesseract`/`pdftoppm`）及逐文件明确授权的可选外部视觉提炼账本（[#86](https://github.com/Tsou92/Cloud-Memory-Hub/issues/86)，[ADR-0092](adr/0092-local-ocr-design-specs-and-opt-in-vision.md)）。
+
+剩余未关项：已登录桌面 GUI 实机验收（[#78](https://github.com/Tsou92/Cloud-Memory-Hub/issues/78)）、双物理机全链路验收（[#79](https://github.com/Tsou92/Cloud-Memory-Hub/issues/79)）、真实 ARM64 NAS 与容器回退／24 小时观察（[#80](https://github.com/Tsou92/Cloud-Memory-Hub/issues/80)）、长期深度治理与灾难恢复（[#87](https://github.com/Tsou92/Cloud-Memory-Hub/issues/87)）及远期宿主／平台扩展（[#88](https://github.com/Tsou92/Cloud-Memory-Hub/issues/88)）。
+
+前序首批交付摘要：
 
 1. 接续质量、项目近况、冲突标记、单台补授权、重连按项目清除旧缓存与三卷恢复演练（#69，[ADR-0083](adr/0083-project-state-and-decision-conflicts.md)、[ADR-0084](adr/0084-offline-cache-invalidation.md)、[ADR-0085](adr/0085-isolated-backup-drill.md)）已通过隔离回归与单机原生验证。双机 60 秒时效实测保留在 #79，已登录桌面实测保留在 #78。
 2. Antigravity `transcript_full.jsonl` 兼容（#70）、控制台加密备份与停服恢复命令修正（#71）、前端测试时序修复（#72）与四种来源媒体隔离续传（#73，[ADR-0086](adr/0086-isolate-unsupported-media.md)）已合并至 `main`，具体证据见[验证计划](verification.md)。
