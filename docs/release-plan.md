@@ -2,7 +2,9 @@
 
 状态：2026-11-10 用户已要求按上线发布标准逐一完善，最终让其他人通过 GitHub 自行部署 NAS 并在网页配置；既有产品主页 `Memory-Hub-Website` 一并完善并重新发布 Vercel。初始基线为 `1279f1b`；下表按实际证据更新状态，未执行项不计通过。初始问题见[发布准备度审计](reviews/2026-11-10-release-readiness.md)。
 
-当前公开版为 [v0.1.30](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.30)，源码 `5754fbd8191a04a0983bc3dfc2c865dd27d286b1`，2026-12-09 发布。已包含 v0.1.29 的总览指标、部分召回与多架构发行流程，以及 v0.1.30 的 SQLite 锁修复。接续与项目近况的开发验证见[专项记录](reviews/2026-12-14-continuity.md)。本次没有发布新版本。
+当前公开版为 [v0.1.30](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.30)，源码 `5754fbd8191a04a0983bc3dfc2c865dd27d286b1`，2026-12-09 发布，共 11 个正式发行附件（含 `linux/amd64` 与 `linux/arm64` 镜像归档、Apple Silicon Mac 首装向导及校验文件、Mac arm64／Windows amd64 客户端、源码包、provenance、`release.json`、`RELEASE_NOTES.md` 与 `SHA256SUMS`）及 GHCR 公开多架构镜像 `ghcr.io/tsou92/cloud-memory-hub:v0.1.30`。已包含 v0.1.29 的总览指标、部分召回与多架构发行流程，以及 v0.1.30 的 SQLite 游标锁修复。
+
+主线未发布开发进展（尚未打标发布）：`main` 已通过 [PR #89](https://github.com/Tsou92/Cloud-Memory-Hub/pull/89) 合入首批五项（[#69](https://github.com/Tsou92/Cloud-Memory-Hub/issues/69)～[#73](https://github.com/Tsou92/Cloud-Memory-Hub/issues/73)，涵盖接续质量与项目补授权、Antigravity `transcript_full.jsonl` 兼容、控制台备份加密／演练命令、前端测试时序修复与四种来源媒体隔离），第二批任务正在按计划推进，详见[路线图](roadmap.md)与 [CHANGELOG](../CHANGELOG.md)。独立官网仓库 `Memory-Hub-Website` 已在本地分支 `website-v0130` 对齐至 `v0.1.30`（中英文首页与指南全部 4 页通过本地脚本、锚点、单测与 GitHub 链接校验）；当前线上站点 <https://memoryhub.tsounas.cn> 仍运行 `v0.1.29`（`f15764f`），待确认后按既有 Vercel 白名单流程提升上线。
 
 此前公开版为 [v0.1.28](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.28)，固定源码 `5b5dac5ee8efc765daa76ca06193d76d0d2c4136`，发布日期 2026-12-09（已发布并部署至 NAS）。自 `v0.1.24` 之后，`v0.1.25`～`v0.1.28` 连续交付了：`v0.1.25`（`9b34262`，`session_briefs` 内置 `bge-small-zh-v1.5` 混合打分与阈值过滤、OpenAI 兼容「问记忆」JSON 提示与 SSE 错误透传、`privacy.py` Markdown URL 边界修复、[AGENT_INSTALL.md](../AGENT_INSTALL.md) 与一键 `repository-key` 登记链接及 PR #59 客户端诊断与总览接纳趋势）、`v0.1.26`（`28b1ee0`，历史空正文记录读写韧性与思考模式 `max_tokens` 提升至 `2048`）、`v0.1.27`（`02acb14`，`OutputLineage` 33 条有界追溯与详情失败状态修复）及 `v0.1.28`（`5b5dac5`，管理后台 6 处下拉框统一为自定义深色 `<Select>`）。
 
@@ -91,7 +93,7 @@
 | R3-04 可获取的版本化制品 | v0.1.13 已公开并设为 latest，七个附件；Release 页、SHA256SUMS 与引导脚本可匿名读取，`release.json` 绑定源码 `30e54ab`。v0.1.6 的逐附件回下载与匿名入口核验保留在对应记录；v0.1.5 与更早的公开附件保留。本轮未重新逐附件下载校验 | 确定项目许可证、仓库归属和可见性；一个版本 tag 对应固定 NAS 镜像与 Mac 组件／适配包，提供摘要、来源提交、第三方许可证／SBOM、发行说明和升级兼容表。新用户无需开发树或维护者私人脚本。 |
 | R3-05 可复现构建与发行检查 | f9441f2 的 v0.1.6 发行 CI 43002946244 成功：10 个任务通过，publish 按设置跳过；标签源码仓库级测试 205 通过、23 跳过、0 失败，跳过项未计入通过 | 干净环境从固定源码、补丁及锁文件构建；新增网页、召回、安装和恢复回归进入门禁。目标提交实际通过 GitHub CI，依赖／镜像检查结果可审阅，发布产物与候选验收制品摘要对应。配置远程必需检查及最小发布权限。 |
 | R3-06 安装、升级和恢复文档一致 | 当前安装／升级、v0.1.3 发行与官网入口已核对；历史记录保留版本及未执行边界 | 单一首版入口串联部署、网页配置、Agent 接入、状态排障、备份恢复和卸载；标明架构及入口支持矩阵，去除私人路径和配置。历史验证保留原时点，不用旧状态覆盖新指南。 |
-| R3-07 产品主页与发行内容一致 | 产品主页与指南已更新到 v0.1.13（首页 17 处、指南 16 处版本引用，curl 核对）；首页、指南与发行直链实测 200。v0.1.6 的线上十二文件字节与 SHA-256 核验、桌面／窄屏／手机菜单／减少动态效果／无 JS 检查保留在对应记录；v0.1.13 的浏览器复核本轮未重做 | 在 `Memory-Hub-Website` 复用现有站点完善文案和入口，逐条对照已验证能力、支持客户端与已知限制；安装、GitHub、下载和说明按钮指向实际发行资源。完成构建和 Vercel 预览核对，不能提前宣称六入口完整自动化或全域恢复。 |
+| R3-07 产品主页与发行内容一致 | 2026-12-26 独立官网本地分支 `website-v0130` 已同步中英文首页与指南共 4 页至 `v0.1.30`，12 项单测、HTML／SVG／锚点、4 条安装命令与主仓 README 逐字节比对及全部外部 GitHub 链接校验通过；线上站点 <https://memoryhub.tsounas.cn> 当前仍为 `v0.1.29`（`f15764f`），尚未执行生产发布。早期 v0.1.6／v0.1.13／v0.1.29 的浏览器及线上校验保留在独立官网 `RELEASE.md` | 在 `Memory-Hub-Website` 复用现有站点完善文案和入口，逐条对照已验证能力、支持客户端与已知限制；安装、GitHub、下载和说明按钮指向实际发行资源。完成构建和 Vercel 预览核对，不能提前宣称六入口完整自动化或全域恢复。 |
 
 恢复证据限定为 NAS Linux amd64 上的合成数据与已核验固定镜像。`ae9cb2e` 的两组演练各使用两容器、八新卷，完成真实业务读回后清理，日常实例未改动。中断演练只注入一次维护子进程 `SIGKILL`，不代表断电、硬盘故障或全部失败点；也不替代最终制品的安装／升级联合验收。
 

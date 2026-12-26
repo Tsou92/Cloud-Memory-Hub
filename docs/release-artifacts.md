@@ -32,9 +32,10 @@ GitHub 要求手动工作流已存在于默认分支，标签指向的提交也�
 
 首先对该标签提交调用完整仓库 quality 工作流。随后：
 
-- Ubuntu 24.04 构建 Linux amd64 镜像，显式设置 `CMH_REVISION` 为源码提交；
+- Ubuntu 24.04 构建 Linux amd64 镜像、原生 Ubuntu 24.04 ARM 构建 Linux arm64 镜像，显式设置 `CMH_REVISION` 为源码提交；
   调用既有已安装镜像 smoke 和重启检查。只有成功后才 `docker image save | gzip -n`，
   并核验导出镜像的配置摘要、平台、镜像标签及 revision 与实测镜像一致。
+- 发布后，由已验收的 `linux/amd64` 与 `linux/arm64` 归档推送公开多架构镜像索引 `ghcr.io/tsou92/cloud-memory-hub:<tag>`（稳定版同步更新 `:latest`）；`linux/arm64` 实体 NAS 真机验收另见 [#80](https://github.com/Tsou92/Cloud-Memory-Hub/issues/80)。
 - macOS 15 arm64 使用原生 Python 3.12 和现有锁定构建器生成客户端包；
   对最终 tar 安全解压、核对清单、commit、平台和版本，再从最终包安装到全新私有目录。
   安装器执行依赖校验及 CLI 启动检查，不安装 launchd，也不修改日常 Agent 配置。
@@ -44,22 +45,23 @@ GitHub 要求手动工作流已存在于默认分支，标签指向的提交也�
   预发行的向导仍使用源码固定的正式部署标签。
 - 汇总任务从固定提交执行 `git archive`，收集上述已验证制品和公开许可证／来源信息。
 
-从 `v0.1.23` 起，发行工作流输出以下十个附件。`<tag>` 包含前导 `v`。
+从 `v0.1.29` 起（含 `v0.1.30`），发行工作流输出以下十一个附件（`v0.1.23`～`v0.1.28` 为十个，不含 `linux-arm64`）。`<tag>` 包含前导 `v`。
 
 | 附件 | 内容 |
 | --- | --- |
 | `cloud-memory-hub-<tag>-source.tar.gz` | 固定提交的源码快照 |
-| `cloud-memory-hub-<tag>-linux-amd64.tar.gz` | 已通过 smoke 的 docker-save 镜像 |
+| `cloud-memory-hub-<tag>-linux-amd64.tar.gz` | 已通过 smoke 的 Linux amd64 docker-save 镜像 |
+| `cloud-memory-hub-<tag>-linux-arm64.tar.gz` | 已通过 smoke 的 Linux arm64 docker-save 镜像 |
 | `cloud-memory-hub-client-<tag>-macos-arm64.tar.gz` | 已对最终包执行全新安装的客户端 |
 | `cloud-memory-hub-client-<tag>-windows-amd64.tar.gz` | Windows x64 设备级客户端 |
 | `cloud-memory-hub-setup-<tag>-macos-arm64.zip` | 含私有 Python 的 Apple Silicon Mac 首装向导 |
 | `cloud-memory-hub-setup-<tag>-macos-arm64.zip.sha256` | 首装 ZIP 的 SHA-256 |
 | `cloud-memory-hub-<tag>-provenance.tar.gz` | 产品／上游许可证、固定上游清单、补丁、锁文件及构建来源 |
-| `release.json` | tag、产品版本、源码 commit、平台、镜像 ID 与二进制摘要 |
+| `release.json` | tag、产品版本、源码 commit、平台、镜像 ID 与二进制摘要（含 `image_arm64`） |
 | `RELEASE_NOTES.md` | 安装说明、已声明平台与 CHANGELOG |
 | `SHA256SUMS` | 原有六个发行附件的 SHA-256 |
 
-首装 ZIP 的摘要写入 `release.json`。Windows 包的文件名、大小与 SHA-256 记在 `release.json` 的 `windows_client` 字段中。发布前重新下载并校验。旧版安装器和更新器继续使用原有六条 `SHA256SUMS` 记录，元数据版本保持兼容。
+首装 ZIP、Windows 包与 `linux-arm64` 镜像的文件名、大小与 SHA-256 分别写入 `release.json` 的对应字段（`setup_package`、`windows_client`、`image_arm64`）。发布前重新下载并校验。旧版安装器和更新器继续使用原有六条 `SHA256SUMS` 记录，元数据版本保持兼容。
 
 每个附件必须为普通文件且严格小于 2 GiB。上游 SBOM 仅覆盖复用来源，不能称为完整产品 SBOM。
 源码和 provenance 的 gzip 头不包含本机文件名或当前时间；不承诺第三方依赖和整套镜像逐字可重复构建。

@@ -1,5 +1,7 @@
 # 验证计划与需求追踪
 
+2026-12-26，路线图、发布计划与中英文官网对齐 [#75](https://github.com/Tsou92/Cloud-Memory-Hub/issues/75)（ENG-01）。核对 GitHub 正式发行版 `v0.1.30`（`5754fbd`，11 个附件及 `linux/amd64` + `linux/arm64` 镜像归档）、8 个语种 README、`AGENT_INSTALL.md` 与引导脚本，均固定为 `v0.1.30`；同步更新 [release-artifacts.md](release-artifacts.md)、[release-plan.md](release-plan.md) 与 [roadmap.md](roadmap.md)，明确区分已发布 `v0.1.30` 制品与 `main` 未发布开发进展。独立官网仓库 `Memory-Hub-Website` 新建分支 `website-v0130` 同步 4 个中英文页面与 `README.md`：通过 JS 语法检查、12 项单元测试、HTML 唯一 ID／单 H1／SVG 符号／跨页锚点校验、4 条安装命令与主仓 README 逐字节比对，以及 17 条 GitHub／Release／raw 链接 HTTP 200／206 实测。本次仅完成本地校验，线上官网 `https://memoryhub.tsounas.cn` 实测仍为 `v0.1.29`，未执行 Vercel 生产发布或浏览器视觉验收。
+
 2026-12-26，管理员登录限速与旧版认证迁移 [#74](https://github.com/Tsou92/Cloud-Memory-Hub/issues/74)（FR-07、FR-12、ENG-01）。在 [ADR-0067](adr/0067-administrator-credential-change.md) 明确直连来源 60 秒 20 次与全实例 60 秒 100 次限速、忽略转发头、可选停用旧版管理员 Bearer 及 `--restore-admin-bearer` 回退流程。Mac 宿主机与新建的隔离 Ubuntu 24.04 ARM64 虚拟机（不同来源地址，经 SSH 反向转发连接同一临时 Hub）验证了单来源触发 429 与 `Retry-After: 60` 时另一来源仍可登录、改密停用旧版 Bearer 后旧浏览器会话立即失效且新密码可重新登录，以及已配对设备不受影响。Hub 管理员与边界回归 33 项、控制台 41 项及构建、固定上游 `test_ui_session_api.py` 9 项通过／5 项跳过、`make check` 通过（245 项通过、32 项平台或环境跳过）。未修改日常 NAS 或真实管理员配置。
 
 2026-12-26，首批控制台及来源回归（FR-07、FR-08、FR-12、FR-13、FR-15、ENG-01）。[备份页 #71](backup-and-recovery.md) 使用独立 Compose 卷验证，列表刷新导致版本消失时须重新选择。控制台另覆盖清单请求失败、空列表和复制状态切换。[来源隔离 #73](adr/0086-isolate-unsupported-media.md) 使用四种合成来源和另一台新建虚拟机，未使用日常数据。
