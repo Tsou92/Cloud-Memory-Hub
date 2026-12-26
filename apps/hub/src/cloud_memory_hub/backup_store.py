@@ -291,14 +291,7 @@ def _normalize_databases(stage):
 
 
 def _authority_metadata(path):
-    config = HubConfig(
-        path / "data",
-        path / "config",
-        "http://localhost:8800",
-        read_private_file(path / "config/admin-token").decode("ascii").strip(),
-        read_private_file(path / "config/encryption-key").strip(),
-        governance_dir=path / "governance",
-    )
+    config = HubConfig.for_offline(path / "data", path / "config", path / "governance")
     authority = open_authority(config, read_only=True)
     authority.require_ready()
     admissions = WriteAdmissions(authority.access, authority.journal, read_only=True)

@@ -1,18 +1,30 @@
 """Bounded immutable reconciliation evidence stored with proven output receipts."""
 
-import hashlib
-import json
 import math
 from dataclasses import fields
 
 from hy_memory.coding.record_origin import verified_origin
 from hy_memory.coding.types import CodingMemory, WorkingFact
 
+from cloud_memory_hub.evidence_archive import MAX_BYTES, EvidenceArchive, digest, encode
 from cloud_memory_hub.privacy import parse_json
 from cloud_memory_hub.productivity_read import record_id
-from cloud_memory_hub.remote_access import AccessError
 
-MAX_BYTES = 2 * 1024 * 1024 + 128  # SDK budget plus the fixed envelope.
+__all__ = [
+    "MAX_BYTES",
+    "MAX_ITEMS",
+    "STAGES",
+    "EvidenceArchive",
+    "capture_inputs",
+    "check_inputs",
+    "commit_inputs",
+    "digest",
+    "encode",
+    "initialize_inputs",
+    "stored_inputs",
+    "validate",
+]
+
 MAX_ITEMS = 512
 STAGES = {
     "experience_decision": ("experience", "e"),
@@ -35,16 +47,6 @@ _NULLABLE = {
     "origin_request_id",
     "origin_digest",
 }
-
-
-def encode(value):
-    return json.dumps(
-        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
-    )
-
-
-def digest(value):
-    return hashlib.sha256(value.encode()).hexdigest()
 
 
 def _record(item, kind, variant):
@@ -158,53 +160,14 @@ def capture_inputs(result, request):
     return checked
 
 
-def initialize_inputs(db):
-    if (
-        db.execute("SELECT name FROM sqlite_master WHERE name='cmh_inputs_schema'").fetchone()
-        is None
-    ):
-        if db.execute("SELECT name FROM sqlite_master WHERE name='cmh_event_inputs'").fetchone():
-            raise AccessError("lineage_inputs_store_unrecognized", 503)
-        db.execute("CREATE TABLE cmh_inputs_schema(id INTEGER PRIMARY KEY,version INTEGER)")
-        db.execute("INSERT INTO cmh_inputs_schema VALUES (1,1)")
-        db.execute(
-            "CREATE TABLE cmh_event_inputs(receipt_id TEXT PRIMARY KEY "
-            "REFERENCES cmh_event_outcomes(receipt_id), "
-            "inputs_json TEXT NOT NULL, inputs_digest TEXT NOT NULL)"
-        )
-    check_inputs(db)
-
-
-def check_inputs(db):
-    if [tuple(row) for row in db.execute("SELECT id,version FROM cmh_inputs_schema")] != [(1, 1)]:
-        raise AccessError("lineage_inputs_store_version_unsupported", 503)
-    db.execute("SELECT receipt_id,inputs_json,inputs_digest FROM cmh_event_inputs LIMIT 0")
-
-
-def stored_inputs(db, receipt, request):
-    row = db.execute(
-        "SELECT CASE WHEN length(CAST(inputs_json AS BLOB))<=? THEN inputs_json END,"
-        "inputs_digest FROM cmh_event_inputs WHERE receipt_id=?",
-        (MAX_BYTES, receipt),
-    ).fetchone()
-    if row is None:
-        return None
-    if row[0] is None or digest(row[0]) != row[1]:
-        raise ValueError("lineage_inputs_digest_invalid")
-    value = validate(parse_json(row[0]), request)
-    if encode(value) != row[0]:
-        raise ValueError("lineage_inputs_encoding_invalid")
-    return value
-
-
-def commit_inputs(db, receipt, value, request):
-    validate(value, request)
-    encoded = encode(value)
-    if len(encoded.encode()) > MAX_BYTES:
-        raise ValueError("lineage_inputs_limit")
-    previous = stored_inputs(db, receipt, request)
-    if previous is not None:
-        if previous != value:
-            raise ValueError("lineage_inputs_changed")
-        return
-    db.execute("INSERT INTO cmh_event_inputs VALUES (?,?,?)", (receipt, encoded, digest(encoded)))
+_archive = EvidenceArchive(
+    "inputs",
+    "cmh_inputs_schema",
+    "cmh_event_inputs",
+    validate,
+    max_bytes=lambda: MAX_BYTES,
+)
+initialize_inputs = _archive.initialize
+check_inputs = _archive.check
+stored_inputs = _archive.stored
+commit_inputs = _archive.commit

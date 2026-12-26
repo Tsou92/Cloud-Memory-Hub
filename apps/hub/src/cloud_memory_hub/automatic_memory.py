@@ -16,11 +16,17 @@ from cloud_memory_hub.automatic_contract import (
     AutomaticAdapter,
 )
 from cloud_memory_hub.events import canonical_uuid
-from cloud_memory_hub.remote_access import AccessError, GrantRequest, _now
+from cloud_memory_hub.remote_access import (
+    PROJECT_ACCESS_PERMISSIONS,
+    AccessError,
+    GrantRequest,
+    _now,
+    has_full_project_permissions,
+)
 from cloud_memory_hub.remote_ingest import SourceRegistration
 
 AUTOMATIC_MODE = "device"
-AUTOMATIC_PERMISSIONS = ("events:write", "history:read", "memory:read")
+AUTOMATIC_PERMISSIONS = PROJECT_ACCESS_PERMISSIONS
 _ADAPTER_NAMES = {
     "claude-code": "Claude Code",
     "codex": "Codex",
@@ -268,7 +274,7 @@ class AutomaticMemoryStore:
             allowed = {
                 grant["scope_id"]
                 for grant in device["grants"]
-                if set(AUTOMATIC_PERMISSIONS).issubset(grant["permissions"])
+                if has_full_project_permissions(grant["permissions"])
             }
             bindings = {}
             repositories = []

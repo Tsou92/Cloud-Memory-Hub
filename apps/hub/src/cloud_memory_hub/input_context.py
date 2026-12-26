@@ -1,12 +1,12 @@
 """Persist exact SDK history dependencies alongside, never as, write outputs."""
 
-import hashlib
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from one_memory.memory_processing import MemoryTaskRunner
 
+from cloud_memory_hub.evidence_archive import EvidenceArchive
 from cloud_memory_hub.original_archive import validate_original
 from cloud_memory_hub.privacy import parse_json
 from cloud_memory_hub.remote_access import AccessError
@@ -115,49 +115,36 @@ def capture_context(result, base_path, request):
     return InputContext.decode(context.encode())
 
 
+_archive = EvidenceArchive(
+    "context",
+    "cmh_context_schema",
+    "cmh_event_contexts",
+    validate=None,
+    max_bytes=lambda: MAX_CONTEXT_BYTES,
+    encoder=InputContext.encode,
+    decoder=lambda raw, _request: InputContext.decode(raw),
+)
+
+
 def initialize_context(db):
     if (
         db.execute("SELECT name FROM sqlite_master WHERE name='cmh_context_schema'").fetchone()
         is None
     ):
-        if db.execute("SELECT name FROM sqlite_master WHERE name='cmh_event_contexts'").fetchone():
-            raise AccessError("lineage_context_store_unrecognized", 503)
-        db.execute("CREATE TABLE cmh_context_schema(id INTEGER PRIMARY KEY,version INTEGER)")
-        db.execute("INSERT INTO cmh_context_schema VALUES (1,1)")
-        db.execute(
-            "CREATE TABLE cmh_event_contexts(receipt_id TEXT PRIMARY KEY "
-            "REFERENCES cmh_event_outcomes(receipt_id), "
-            "context_json TEXT NOT NULL, context_digest TEXT NOT NULL)"
-        )
+        _archive.initialize(db)
         db.execute("CREATE INDEX cmh_context_requests ON cmh_event_receipts(request_id)")
     check_context(db)
 
 
 def check_context(db):
-    rows = db.execute("SELECT id,version FROM cmh_context_schema").fetchall()
-    if [tuple(row) for row in rows] != [(1, 1)]:
-        raise AccessError("lineage_context_store_version_unsupported", 503)
-    db.execute("SELECT receipt_id,context_json,context_digest FROM cmh_event_contexts LIMIT 0")
+    _archive.check(db)
     columns = db.execute("PRAGMA index_info(cmh_context_requests)").fetchall()
     if [row[2] for row in columns] != ["request_id"]:
         raise AccessError("lineage_context_index_invalid", 503)
 
 
-def _digest(value):
-    return hashlib.sha256(value.encode()).hexdigest()
-
-
 def stored_context(db, receipt):
-    row = db.execute(
-        "SELECT CASE WHEN length(CAST(context_json AS BLOB))<=? THEN context_json END,"
-        "context_digest FROM cmh_event_contexts WHERE receipt_id=?",
-        (MAX_CONTEXT_BYTES, receipt),
-    ).fetchone()
-    if row is None:
-        return None
-    if row[0] is None or _digest(row[0]) != row[1]:
-        raise ValueError("lineage_context_digest_invalid")
-    return InputContext.decode(row[0])
+    return _archive.stored(db, receipt)
 
 
 def context_parents(db, context, event):
@@ -199,12 +186,4 @@ def context_parents(db, context, event):
 
 def commit_context(db, receipt, context, event):
     context_parents(db, context, event)
-    previous = stored_context(db, receipt)
-    if previous is not None:
-        if previous != context:
-            raise ValueError("lineage_context_changed")
-        return
-    encoded = context.encode()
-    db.execute(
-        "INSERT INTO cmh_event_contexts VALUES (?,?,?)", (receipt, encoded, _digest(encoded))
-    )
+    _archive.commit(db, receipt, context)

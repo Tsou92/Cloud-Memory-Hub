@@ -6,6 +6,8 @@
 
 ## 未发布
 
+- 抽取共享 `EvidenceArchive`（支持动态字节上限、自定义编解码器与可选校验）、项目权限常量与判定辅助函数（保留看板任一权限与传输／自动记忆／配对全三项语义，保持独立安装客户端零包依赖）以及 `HubConfig.for_offline`，收敛 `reconcile_evidence`/`input_context`、三处权限三元组与五处离线配置构造重复实现，不改变既有协议、存储结构或行为（[#77](https://github.com/Tsou92/Cloud-Memory-Hub/issues/77)、ENG-01）。
+
 - 为管理控制台（`apps/console`）、服务端渲染的登录／初始化／连接页（`/hub/login`、`/hub/setup`、`/hub/connect`）、安装向导 `scripts/setup_wizard.py`（`--lang` / `CMH_LANG`）及核心文档（`AGENT_INSTALL.en.md` 与 `docs/en/{nas-installation,client-installation,proxy-and-network,troubleshooting}.md`）补齐中英文（`zh-CN` / `en`）双语支持，默认保持 `zh-CN` 与既有安全及命令一致性边界，见 [ADR-0091](docs/adr/0091-bilingual-console-wizard-and-docs.md)。
 - 补齐 `opencode`、`workbuddy`、`hermes` 与独立 `antigravity` 四个宿主的显式授权历史导入与增量采集适配器（复用固定上游原语，支持媒体隔离、可选本地文档抽取、SQLite WAL 增量续传与独立 Antigravity `transcript_full.jsonl` 优先／排除 `thinking`），同步更新控制台能力文案与历史导入弹窗说明，见 [ADR-0090](docs/adr/0090-four-host-history-import.md)。
 - 补充内部 `/backups` 静态加密与密钥托管／轮换／兼容／回退评估 [ADR-0089](docs/adr/0089-internal-backup-encryption-and-verification-status.md)；新增脱敏 `verification.json` 持久记录最近导出与校验／演练结果，控制台「设置 → 备份与恢复」分开展示内部备份、加密导出、最近校验／演练状态及下一步操作建议。

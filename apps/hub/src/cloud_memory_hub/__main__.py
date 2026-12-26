@@ -122,13 +122,10 @@ def _main() -> None:
         from cloud_memory_hub.governance_journal import GovernanceError
         from cloud_memory_hub.remote_access import AccessError
 
-        config = HubConfig(
+        config = HubConfig.for_offline(
             Path(os.environ.get("CMH_DATA_DIR", "/data")),
             config_dir,
-            "http://localhost:8800",
-            read_private_file(config_dir / "admin-token").decode("ascii").strip(),
-            read_private_file(config_dir / "encryption-key").strip(),
-            governance_dir=governance_dir,
+            governance_dir,
         )
         try:
             result = activate_file_coverage(config)
@@ -144,13 +141,10 @@ def _main() -> None:
         from cloud_memory_hub.governance_journal import GovernanceError
         from cloud_memory_hub.remote_access import AccessError
 
-        config = HubConfig(
+        config = HubConfig.for_offline(
             Path(os.environ.get("CMH_DATA_DIR", "/data")),
             config_dir,
-            "http://localhost:8800",
-            read_private_file(config_dir / "admin-token").decode("ascii").strip(),
-            read_private_file(config_dir / "encryption-key").strip(),
-            governance_dir=governance_dir,
+            governance_dir,
         )
         try:
             result = preview_diagnostic_repair(config, args.operation_id)
@@ -196,14 +190,7 @@ def _main() -> None:
         if not args.writers_stopped:
             parser.error("migrate-originals requires stopped writers and --writers-stopped")
         data_dir = Path(os.environ.get("CMH_DATA_DIR", "/data"))
-        config = HubConfig(
-            data_dir,
-            config_dir,
-            "http://localhost:8800",
-            read_private_file(config_dir / "admin-token").decode("ascii").strip(),
-            read_private_file(config_dir / "encryption-key").strip(),
-            governance_dir=governance_dir,
-        )
+        config = HubConfig.for_offline(data_dir, config_dir, governance_dir)
         data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         with StorageLease(data_dir, config_dir, governance_dir):
             count = migrate_originals(config)

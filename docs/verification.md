@@ -1,5 +1,12 @@
 # 验证计划与需求追踪
 
+2026-12-26，复用归档、权限校验和离线 `HubConfig` 构造逻辑 [#77](https://github.com/Tsou92/Cloud-Memory-Hub/issues/77)（ENG-01）。在不改变既有协议、数据库表结构、错误码、权限语义与独立安装脚本零包依赖边界的前提下完成三组去重重构：将 `MAX_BYTES`、`encode`、`digest` 移入 `evidence_archive.py` 并扩展动态 `max_bytes`、自定义 `encoder`/`decoder` 与可选 `validate`（`reconcile_evidence.py` 原位再导出并保留测试对 `MAX_BYTES` 的热替换能力，`input_context.py` 复用建表／校验／读取／提交并保留索引与 `context_parents` 前置校验）；在 `remote_access.py` 新增 `PROJECT_ACCESS_PERMISSIONS` 与三个辅助函数（保留 `console_dashboard.py` 任一权限交集与 `transport.py`／`automatic_memory.py`／`remote_pairing.py` 全三项语义，`onboarding/connect.py` 保持纯标准库独立常量）；在 `config.py` 新增 `_read_credentials` 与 `HubConfig.for_offline` 收敛 `__main__.py`（3 处）、`backup_restore.py` 与 `backup_store.py` 五处离线配置构造。
+
+- **实际执行结果**：
+  - 重构前先新增特征契约测试 `apps/hub/tests/test_shared_refactor_contracts.py`（全部使用合成 `tmp_path`／`:memory:`），重构前 **23 项通过**；补充 `HubConfig.for_offline`、三个权限辅助函数与独立 `connect.py` 常量契约后，联同 18 个现有相关 Hub 回归套件（`test_reconcile_graph`、`test_input_context`、`test_chat_graph`、`test_memory_graph`、`test_profile_graph`、`test_output_lineage`、`test_console_dashboard`、`test_transport`、`test_device_automatic_memory`、`test_remote_pairing`、`test_remote_access`、`test_backup_store`、`test_backup_restore`、`test_backup_api`、`test_core_coverage_activation`、`test_diagnostic_maintenance`、`test_storage_lease`、`test_sqlite_cursor_lock_cleanup`）共 **406 项通过、0 失败、0 跳过**（另见固定上游 `hy_memory/coding/store.py` 139 条既有 `datetime.utcnow()` 弃用警告）。
+  - `make format && make check` 全量门禁通过：`ruff format/check` 376 文件、`unittest` **220 项通过、32 项因 Windows/PowerShell 平台或专用环境条件跳过**（含 `test_onboarding_client.py`）、`check_repository` 与 `check_secrets` 通过，`git diff --check` 无异常， diff 中无个人绝对路径。
+- **未执行项**：未执行 Hub／Core 全量回归（留待第 3 批合并提交 PR 前统一执行）；未执行 Windows 平台条件跳过用例，已跳过项未计为通过。
+
 2026-12-26，管理后台、安装向导与核心文档中英文双语支持 [#85](https://github.com/Tsou92/Cloud-Memory-Hub/issues/85)（FR-12、ENG-01）。按 [ADR-0091](adr/0091-bilingual-console-wizard-and-docs.md) 落地零外部依赖的中英文（`zh-CN` / `en`）本地化：覆盖控制台全部共享组件／主视图／5 个设置页签与错误映射（通过 `localStorage["cmh_console_locale"]` 与 `cmh_lang` Cookie 同步持久化，不嗅探 `navigator.language`）、服务端 `/hub/login`（保持零 `<script>`）、`/hub/setup`（动态 CSP 哈希与 `#proof=` 保留）与 `/hub/connect`（仅内存切换、无 Cookie／存储／网络外联、动态 CSP 哈希准确）、安装向导 `scripts/setup_wizard.py`（`--lang` / `CMH_LANG`），以及 `AGENT_INSTALL.en.md` 与 `docs/en/{nas-installation,client-installation,proxy-and-network,troubleshooting}.md`（附互链切换栏，安装引导命令与中文文档逐字节一致）。
 
 - **实际执行结果**：
