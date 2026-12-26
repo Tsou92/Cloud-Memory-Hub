@@ -356,7 +356,12 @@ def test_formatted_search_is_hydrated_and_cannot_bypass_scope_or_lifecycle(tmp_p
                 archived = canonical.model_copy(
                     update={"memory_id": str(uuid4()), "status": "archived"}
                 )
-                records = {r.memory_id: r for r in (other, archived, canonical)}
+                stale = canonical.model_copy(
+                    update={"memory_id": str(uuid4()), "superseded_by": (canonical.memory_id,)}
+                )
+                previous = canonical.model_copy(update={"memory_id": str(uuid4())})
+                canonical = canonical.model_copy(update={"supersedes": (previous.memory_id,)})
+                records = {r.memory_id: r for r in (other, archived, stale, previous, canonical)}
 
                 async def search(*args, **kwargs):
                     return (
@@ -382,6 +387,15 @@ def test_formatted_search_is_hydrated_and_cannot_bypass_scope_or_lifecycle(tmp_p
                 assert [r["record_id"] for r in result.json()["items"]] == [canonical.memory_id]
                 assert result.json()["items"][0]["content"] == canonical.content
                 assert "aggregate" not in result.text
+                # A grouped hit can include an older sibling before the current
+                # record. Truncating during hydration would leak it at limit=1.
+                single = await web.post(
+                    "/hub/v1/memories/search",
+                    headers=headers,
+                    json={"scope_id": raw["scope_id"], "query": "内容", "limit": 1},
+                )
+                assert single.status_code == 200
+                assert [r["record_id"] for r in single.json()["items"]] == [canonical.memory_id]
 
     asyncio.run(scenario())
 

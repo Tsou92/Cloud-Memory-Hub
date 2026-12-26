@@ -4,6 +4,14 @@
 
 本页对应 FR-01、FR-02、FR-03、FR-05、FR-07、FR-12。可安装的 Skill 位于 [cloud-memory-hub/SKILL.md](../packages/agent-skill/cloud-memory-hub/SKILL.md)。当前处于 G2：MCP／CLI／Skill 已实现，MacBook 与 Mac mini 已通过 NAS 的 Tailscale HTTPS 入口完成真实两机 MCP 验收 **7/7**；此前同镜像本地和 NAS 安装探针各 6/6。两台 Mac 的日常 Claude／Codex MCP 与 Skill 均已安装并通过配置保留核验；真实 Claude 模型读写、同会话更新及原生 Skill 读取已有新证据，详见[自动共享记录](reviews/2026-11-10-visible-turn-mvp.md)。本轮 MacBook 的 Codex 桌面对话还实际完成原生 MCP 读写，但不代表每轮自动触发；前序范围见[两机记录](reviews/2026-11-10-two-host-mvp.md)与[安装记录](reviews/2026-11-10-agent-access-mvp.md)。
 
+## 项目近况与更正（开发版）
+
+在已启用自动召回的同一项目中，发送“继续”可取最近一个有效会话。发送“项目进展”或“project status”可查看至多三个会话的近况。输入“继续备份”会按具体主题检索。也可手动调用 `session_briefs`，传入 `{"query":"项目进展","limit":3}`，再用每一条的 `session_ref` 调用 `session_markdown` 核对原文。
+
+近况只整理现有记录。回复里明确写有“已完成”“阻塞”“下一步”等字段时，会按字段展示。缺少本轮回答时显示“未见本轮回复”。状态来自会话，无法证明源码、文件和部署环境已经同步。
+
+对同一事项，用户单独发送的“决定：导出格式=JPEG”和“更正：导出格式改为PNG”可以匹配。供后续检索的近期候选会优先使用明确更正，矛盾的更正会显示“待确认”。该判断只覆盖近期窗口中的独立声明，不改写原文或长期记忆。要正式修改长期记忆，请在记忆库中纠正。范围和兼容性见 [ADR-0083](adr/0083-project-state-and-decision-conflicts.md)。
+
 ## Mac 客户端安装
 
 新安装包、网页配对和后台补传入口见 [Mac 自助接入](client-installation.md)。以下保留开发者源码安装方式；不需要让普通用户依赖开发工作树。

@@ -33,6 +33,8 @@ docker compose exec hub /opt/cmh/venv/bin/python -m cloud_memory_hub.backup_runt
 
 ## 手动完整导出与检查
 
+开发版控制台在「设置 → 备份与恢复」中仅为当前列表中的所选版本生成命令。列表状态为 `unverified`，不代表已经完成文件校验。若版本消失，须重新选择并演练。保持 Hub 在线完成导出和隔离演练，只有同实例回滚需要停服。页面默认加密，以版本 ID 替代下文示例文件名中的 `private`，演练会读取同名归档。导出失败时不要演练残留文件，先检查错误和已有归档。回滚前保存下文的启动及失败处理步骤，停服后网页将暂时不可用。
+
 先从 `backup_runtime list` 选择 `state=complete` 的版本 ID，用它替换下列 `BACKUP_ID`。导出包含三卷的完整私有归档；不覆盖已有输出文件。`/backups` 必须留有足够空间，导出后可自行把文件保存到其他设备。
 
 ```sh
@@ -44,21 +46,33 @@ docker compose exec hub /opt/cmh/venv/bin/python -m cloud_memory_hub.backup_main
 
 ### 加密导出（推荐）
 
-导出归档含管理员 Bearer 与 Fernet 密钥。使用 `--encrypt` 生成认证加密的 `.cmh.tar.enc`，避免明文副本离开 Hub。先在私有目录创建 0600 口令文件（例如 `install -m 600 /dev/null /backups/private-passphrase`，再用安全方式写入），不要把口令放进命令参数或 shell 历史：
+导出归档含管理员 Bearer 与 Fernet 密钥。使用 `--encrypt` 生成认证加密的 `.cmh.tar.enc`，避免明文副本离开 Hub。在容器私有目录内准备归运行用户所有、权限为 0600 的口令文件，示例使用 `/backups/private-passphrase`。请通过安全渠道写入，勿覆盖已有口令，也不要把口令放进命令参数、日志或 shell 历史。归档与口令应分开保管，勿一同复制或长期留在同一卷。
 
 ```sh
-# 口令文件必须是 0600 私有普通文件；不要把口令和归档放在同一位置
 docker compose exec hub /opt/cmh/venv/bin/python -m cloud_memory_hub.backup_maintenance export --version BACKUP_ID --output /backups/private.cmh.tar.enc --encrypt --passphrase-file /backups/private-passphrase
 docker compose exec hub /opt/cmh/venv/bin/python -m cloud_memory_hub.backup_maintenance inspect --archive /backups/private.cmh.tar.enc --passphrase-file /backups/private-passphrase
 ```
 
-- `inspect`、`import`、`restore` 的 `--archive` 会自动识别加密格式，并需要同一口令。
+- `inspect`、`drill`（开发分支）、`import`、`restore` 的 `--archive` 会自动识别加密格式，并需要同一口令。
 - 也可以使用 `CMH_BACKUP_PASSPHRASE` 环境变量；环境变量可能被有权限的进程读取，优先使用私有文件。
 - 口令丢失无法恢复。加密提供机密性与防篡改／防截断，但不是数字签名；仍只导入自己生成的归档。
 - 内部 `/backups` 版本仍是明文目录，本功能保护的是导出的 `.cmh.tar.enc` 副本；磁盘／卷级加密仍由宿主 NAS 负责。
 - 格式为 scrypt（n=2¹⁵、r=8、p=1）派生的 256 位密钥加分块 AES-GCM（每块 1 MiB、逐块认证）。设计见 [ADR-0076](adr/0076-encrypted-backup-export.md)。
 
 只导入自己控制来源的完整备份。文件摘要用于核对归档内容，不是生成者的数字签名；归档包含原生数据库，不能把来历不明的数据库或第三方归档作为可信恢复来源。
+
+## 隔离恢复演练（开发分支）
+
+包含 [ADR-0085](adr/0085-isolated-backup-drill.md) 的版本可在正式恢复前运行 `drill`。选择以下任意一种输入。命令只在私有备份目录创建临时三卷，不指定日常卷作为目标，不启动第二个 Hub。避开计划备份时段，两者需要同一备份目录租约。
+
+```sh
+docker compose exec hub /opt/cmh/venv/bin/python -m cloud_memory_hub.backup_maintenance drill --version BACKUP_ID
+docker compose exec hub /opt/cmh/venv/bin/python -m cloud_memory_hub.backup_maintenance drill --archive /backups/private.cmh.tar.enc --passphrase-file /backups/private-passphrase
+```
+
+演练复用正式空卷导入的配对处理、未决写入检查、三卷安装与文件核对。看到 `state=isolated_import_verified` 表示这些步骤和安装后治理身份校验已完成，演练副本已清理。它未验证服务启动、当前实例的治理合并或真实客户端重连。正式导入与历史回滚仍须分别遵守下文停机要求。
+
+除原版本外，暂存和安装至少需要两份完整副本的空间。归档还需要解包空间，加密归档另需临时解密空间。临时副本含明文密钥。发生强制中断或 `backup_drill_cleanup_failed` 时，先保护并核对备份根目录内的 `.restore-drill-*` 目录，避免误用为正式版本或误清除同名开头的正式恢复现场。
 
 ## 同实例历史回滚
 
@@ -102,6 +116,10 @@ docker compose run --rm --no-deps --entrypoint /opt/cmh/venv/bin/python hub -m c
 保持原卷停止并保留现场。可以把已验证的保护版本导入另一组空三卷，完成隔离启动和内容核对后再切换；存在未知写入或保护版本也无法验证时，需要先审阅该错误，不能自动绕过。完成恢复后若仅清理暂存失败，结果单独标明 `staging_cleanup_pending=true`，不把它误报为业务恢复失败。
 
 设计与兼容边界见 [ADR-0063](adr/0063-managed-backup-and-recovery.md)。本地测试包括真实 Core／SDK 文件与 HTTP 启动恢复，模型输出使用合成样例；本地回归与下述 NAS 实测分别记录。
+
+## 控制台命令的本地验证（FR-12、FR-13，#71）
+
+在新建的 Ubuntu ARM64 虚拟机上使用独立 Compose 项目和合成数据。使用 v0.1.30 镜像的运行环境及当前分支 Hub 源码，实际执行 TypeScript 生成的命令。旧命令停服后无法执行。新命令的加密、明文导出和对应归档演练都成功，重复导出被拒绝。不存在的版本使回滚失败且 Hub 保持停止。合法版本回滚生成保护版本，手动启动后 `/healthz` 正常，快照后撤销的设备仍为已撤销。此项未使用日常 NAS、真实凭证或最终发行制品。忘记规则的独立验证见下节。
 
 ## NAS 恢复演练记录
 

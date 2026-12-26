@@ -176,3 +176,72 @@ def test_history_list_never_exposes_suppressed_raw_and_get_preserves_purge(tmp_p
                 assert explicit.json()["items"][0]["content"] == record.content
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("action", ["forget", "purge"])
+def test_empty_delivery_sync_invalidates_device_cache_after_governance(
+    tmp_path, monkeypatch, action
+):
+    from cloud_memory_hub.agent_access import AgentAccessError
+    from cloud_memory_hub.read_cache import CACHE_HEADER, ReadCache
+    from cloud_memory_hub.transport import DeliveryScan, send_pending
+    from httpx import ConnectError, MockTransport
+    from test_governance_execution import PREVIEW
+
+    config = config_for(tmp_path)
+
+    def offline(request):
+        raise ConnectError("offline", request=request)
+
+    async def scenario():
+        async with fixture(config) as (app, web):
+            jobs, _, _, headers, event, _ = await produce(app, web, config, monkeypatch)
+            admin = {"Authorization": "Bearer " + config.admin_token}
+            connection = RemoteConnection(
+                origin=config.public_origin,
+                instance_id=event["instance_id"],
+                device_id=event["device_id"],
+                credential=headers["Authorization"].removeprefix("Bearer "),
+            )
+            scope = event["scope_id"]
+            state = tmp_path / "synthetic-client"
+            transport = ASGITransport(app)
+            service = access_for(state, connection, event, transport=transport)
+            service.cache = ReadCache(
+                state / "read-cache.sqlite3",
+                instance_id=connection.instance_id,
+                device_id=connection.device_id,
+            )
+            original = "cmhe:" + jobs[-1]
+            live = await service.recent()
+            assert original in {row["record_id"] for row in live["items"]}
+            assert "read_cache" not in (await web.get("/hub/v1/session", headers=headers)).json()
+            service.transport = MockTransport(offline)
+            selection = {"scope_id": scope, "action": action, "record_ids": [original]}
+            preview_result = await web.post(PREVIEW, headers=admin, json=selection)
+            result = await web.post(
+                EXECUTE,
+                headers=admin,
+                json={**selection, "expected_view": preview_result.json()["view_digest"]},
+            )
+            assert result.status_code == 200, result.text
+            assert (await service.recent())["served_from_cache"]
+            assert not service.outbox.pending()
+            session = (
+                await web.get("/hub/v1/session", headers={**headers, CACHE_HEADER: "1"})
+            ).json()
+            assert set(session["read_cache"]["scopes"]) == {scope, "global"}
+            assert session["read_cache"]["scopes"][scope][0] > 0
+            assert original not in json.dumps(session["read_cache"])
+            assert (
+                await send_pending(
+                    connection, service.outbox, transport=transport, scan=DeliveryScan()
+                )
+                == 0
+            )
+            with pytest.raises(AgentAccessError, match="transport_unavailable"):
+                await service.recent()
+            service.transport = transport
+            assert original not in {row["record_id"] for row in (await service.recent())["items"]}
+
+    asyncio.run(scenario())

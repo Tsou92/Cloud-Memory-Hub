@@ -166,3 +166,14 @@ probe-diagnostic-quiescence: prepare-upstream
 .PHONY: probe-diagnostic-content
 probe-diagnostic-content: prepare-upstream
 	uv tool run --from uv==0.12.5 uv run --locked --directory apps/hub python ../../scripts/probe_diagnostic_content.py
+
+.PHONY: check-continuity
+check-continuity: prepare-upstream
+	uv run --locked python .local/upstream/hy-memory/memhub/scripts/fetch_embedding_model.py
+	uv tool run --from uv==0.12.5 uv run --locked --directory apps/hub python -c 'from cloud_memory_hub.source_history import _semantic_scores, _default_embedder; assert _semantic_scores(_default_embedder(), "备份", ["最近请求:定时备份"]) is not None'
+	uv tool run --from uv==0.12.5 uv run --locked --directory apps/hub pytest -q tests/test_continuity_quality.py
+
+.PHONY: check-stability
+CMH_STABILITY_ROUNDS ?= 100
+check-stability: prepare-upstream
+	CMH_STABILITY_ROUNDS=$(CMH_STABILITY_ROUNDS) uv tool run --from uv==0.12.5 uv run --locked --directory apps/hub pytest -q -s tests/test_sqlite_cursor_lock_cleanup.py::test_repeated_ingest_recall_and_cache_rotation

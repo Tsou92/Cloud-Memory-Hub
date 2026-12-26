@@ -336,6 +336,7 @@ def test_offline_turn_is_held_if_the_repository_became_a_protected_project(live_
         admin = {"Authorization": "Bearer " + config.admin_token}
         async with httpx.AsyncClient(base_url=config.public_origin, trust_env=False) as client:
             agent, bundle = await enroll(client, admin, "Synthetic offline device", base / "client")
+            peer_config, peer = await enroll(client, admin, "Unchanged peer", base / "peer")
             await install_device_automation(
                 agent, agent="codex", home=home, executable=cli, background=False
             )
@@ -414,6 +415,84 @@ def test_offline_turn_is_held_if_the_repository_became_a_protected_project(live_
                 text="New turn after reconnect.",
             )
             assert next_turn["error"] == "source_permission_required"
+
+            # Grant just this project with the original device credential still in use.
+            inventory = await client.get("/hub/v1/devices", headers=admin)
+            device = next(
+                d for d in inventory.json()["devices"] if d["device_id"] == bundle.device_id
+            )
+            assert not any(grant["scope_id"] == scope for grant in device["grants"])
+            grant = {
+                "scope_id": scope,
+                "permissions": ["events:write", "memory:read", "history:read"],
+            }
+            path = f"/hub/v1/devices/{bundle.device_id}/grants"
+            change = {
+                "expected_revision": device["revision"],
+                "grants": [*device["grants"], grant],
+            }
+            updated = await client.put(path, headers=admin, json=change)
+            updated.raise_for_status()
+            assert updated.json()["device_id"] == bundle.device_id
+            assert updated.json()["revision"] == device["revision"] + 1
+            assert all(g in updated.json()["grants"] for g in device["grants"])
+            stale = await client.put(path, headers=admin, json=change)
+            assert stale.status_code == 409 and stale.json()["detail"] == "revision_conflict"
+
+            # Immediately retry with the cached denial, original configuration and session.
+            fresh = "CMH_GRANTED_" + secrets.token_hex(9)
+            for role in ("user", "assistant"):
+                _, status = invoke(
+                    "codex",
+                    agent,
+                    base,
+                    cwd=repository if role == "user" else None,
+                    session="offline-repository",
+                    turn="three",
+                    role=role,
+                    text=fresh,
+                )
+                assert "error" not in status
+            assert status["capture"] == "accepted"
+            assert service.outbox.pending() == pending
+            recent = await client.post(
+                "/hub/v1/sessions/recent",
+                headers={
+                    "Authorization": "Bearer " + bundle.credential.get_secret_value(),
+                    REPOSITORY_HEADER: key,
+                },
+                json={"scope_id": scope, "query": ""},
+            )
+            recent.raise_for_status()
+            assert fresh in recent.text and marker not in recent.text
+
+            # A per-device grant cannot expand the other pre-existing pairing.
+            blocked = await client.post(
+                "/hub/v1/sessions/recent",
+                headers={
+                    "Authorization": "Bearer " + peer.credential.get_secret_value(),
+                    REPOSITORY_HEADER: key,
+                },
+                json={"scope_id": scope, "query": "继续"},
+            )
+            assert blocked.status_code == 403 and fresh not in blocked.text
+            peer_home = base / "peer-home"
+            peer_home.mkdir()
+            await install_device_automation(
+                peer_config, agent="codex", home=peer_home, executable=cli, background=False
+            )
+            output, status = invoke(
+                "codex",
+                peer_config,
+                base,
+                cwd=repository,
+                session="isolated-peer",
+                turn="one",
+                role="user",
+                text="继续",
+            )
+            assert status["error"] == "source_permission_required" and fresh not in str(output)
+            assert not AgentSettings.from_file(peer_config).open().outbox.pending()
 
     asyncio.run(scenario())
 

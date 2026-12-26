@@ -1,6 +1,7 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { pendingResponse } from "./pending-response";
 import { App } from "../App";
 
 const INSTANCE = "11111111-2222-4333-8444-555555555555";
@@ -24,6 +25,7 @@ describe("Memories master-detail editing, source provenance drawer, and Governan
   });
 
   it("supports inline memory correction, opening source drawer, and executing forget via modal", async () => {
+    const detail = pendingResponse();
     let storedContent = "初始合成记忆：项目部署在自建 NAS Docker。";
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -71,6 +73,7 @@ describe("Memories master-detail editing, source provenance drawer, and Governan
         });
       }
       if (url.includes("/hub/v1/console/read/memory-get")) {
+        await detail.wait();
         return jsonResponse({
           schema_version: 1,
           authority: "administrator",
@@ -195,13 +198,14 @@ describe("Memories master-detail editing, source provenance drawer, and Governan
     });
 
     const user = userEvent.setup();
-    render(<App />);
-
-    // Detail pane loads selected memory automatically
-    await screen.findByRole("button", { name: /纠正内容/ });
+    await act(async () => { render(<App />); });
+    await detail.requested;
+    const pane = within(screen.getByRole("region", { name: "记忆详情" }));
+    expect(pane.queryByRole("button", { name: /纠正内容/ })).toBeNull();
+    await detail.respond();
 
     // 1. Inline edit & save
-    await user.click(screen.getByRole("button", { name: /纠正内容/ }));
+    await user.click(await pane.findByRole("button", { name: /纠正内容/ }));
     const editor = screen.getByLabelText("编辑记忆正文");
     await user.clear(editor);
     await user.type(editor, "纠正后的记忆：使用独立前端包构建控制台。");

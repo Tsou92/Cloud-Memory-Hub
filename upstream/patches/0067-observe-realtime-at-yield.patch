@@ -1,0 +1,36 @@
+diff --git a/memhub/apps/core/tests/test_live_sync.py b/memhub/apps/core/tests/test_live_sync.py
+index 4a1ed13..1744c9d 100644
+--- a/memhub/apps/core/tests/test_live_sync.py
++++ b/memhub/apps/core/tests/test_live_sync.py
+@@ -280,15 +280,21 @@ def test_live_sync_preempts_a_reader_batch_before_it_emits_work(tmp_path, monkey
+         imports.enqueue(history.job_id)
+         assert await asyncio.to_thread(adapter.reader_entered.wait, 1)
+-
+-        syncing = asyncio.create_task(live_sync.trigger("fixture"))
+-        for _ in range(100):
+-            waiting = imports.service_levels.snapshot().waiting["import"]["realtime"]
+-            if waiting:
+-                break
+-            await asyncio.sleep(0.01)
+-        assert waiting == 1
+-        synced = await syncing
+-
++
++        # Observe the real queue while history still holds the slot. A polling
++        # observer can wake after both admission and completion, missing P1.
++        scheduler = imports.service_levels
++        original_should_yield = scheduler.should_yield
++        waiting_at_yield = []
++
++        def observe_yield(resource, level):
++            decision = original_should_yield(resource, level)
++            if decision:
++                waiting_at_yield.append(scheduler.snapshot().waiting["import"]["realtime"])
++            return decision
++
++        monkeypatch.setattr(scheduler, "should_yield", observe_yield)
++        synced = await asyncio.wait_for(live_sync.trigger("fixture"), timeout=5)
++        assert 1 in waiting_at_yield
+         assert synced is not None
+         assert synced.status is ImportStatus.COMPLETED
+         assert synced.stored == 1

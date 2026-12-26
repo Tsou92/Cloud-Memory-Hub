@@ -14,9 +14,11 @@ from one_memory.hy_memory_bridge import HySdkRawRecord, _joined_thread
 from pydantic import ValidationError
 
 from cloud_memory_hub.agent_access import AgentAccessError, decode_handoff
+from cloud_memory_hub.decision_state import review_decisions
 from cloud_memory_hub.events import canonical_uuid
 from cloud_memory_hub.original_archive import validate_original
 from cloud_memory_hub.privacy import CredentialFilter, PrivacyError
+from cloud_memory_hub.project_state import is_status_query, project_status
 from cloud_memory_hub.read_contract import SESSION_MARKDOWN_CHARS
 from cloud_memory_hub.remote_access import AccessError
 from cloud_memory_hub.remote_ingest import Conversation, Operation
@@ -144,10 +146,11 @@ _CJK_STOP_BIGRAMS = frozenset(
         "能否",
     }
 )
+_CONTINUATION_PREFIX = re.compile(r"^(?:(?:请|帮我)?(?:继续|接着|接续)\s*|(?:continue|resume)\s+)")
 _CONTINUATION_PATTERNS = (
     re.compile(
         r"^(?:continue|resume|pick\s+up|next\s+step|what\s+changed|status|catch\s+up)"
-        r"(?:\s+(?:this|the|my|our|last|previous|peer|other|device|work|task|session|design|chat|progress|update)){0,4}[?.!！。？]*$"
+        r"(?:\s+(?:this|the|my|our|last|previous|peer|other|device|work|task|session|chat|progress|update)){0,4}[?.!！。？]*$"
     ),
     re.compile(
         r"^(?:请|帮我)?(?:继续|接着|接续|恢复|看看)(?:刚才|上次|之前|前面|另一台设备|另一个设备|这个|当前)?"
@@ -473,16 +476,21 @@ class SourceHistory:
         return row
 
     def _messages(self, row, privacy):
+        return self._message_batch(row, privacy)[0]
+
+    def _message_batch(self, row, privacy):
         event = validate_original(row, self.ingest.access.instance_id)
         canonical_uuid(row["receipt_id"])
         try:
             content = privacy.protect(event.content).value
             if event.kind == "conversation_turn":
-                return [
-                    (message.role, message.text)
-                    for message in Conversation.model_validate(content).messages
-                ]
-            return [("operation", Operation.model_validate(content).text)]
+                turn = Conversation.model_validate(content)
+                messages = [(message.role, message.text) for message in turn.messages]
+                parent = None
+                if turn.metadata.get("capture_kind") == "visible_hook":
+                    parent = turn.metadata.get("reply_to_record_id")
+                return messages, parent
+            return [("operation", Operation.model_validate(content).text)], None
         except (PrivacyError, ValidationError):
             raise AccessError("read_unavailable", 503) from None
 
@@ -494,18 +502,10 @@ class SourceHistory:
                 if self._current(db, scope_id, position, hidden) != expected:
                     raise AccessError("session_changed", 409)
 
-    def _session_briefs(self, scope_id, *, limit, query, exclude_conversation_id, privacy):
-        if type(limit) is not int or not 1 <= limit <= 3:
-            raise AccessError("invalid_request", 422)
-        query = unicodedata.normalize("NFKC", query or "").strip()
-        try:
-            if privacy.protect(query).value != query:
-                raise AccessError("query_requires_refiltering", 422)
-        except PrivacyError:
-            raise AccessError("query_requires_refiltering", 422) from None
-        query = query.casefold()
+    def _session_candidates(self, scope_id, exclude_conversation_id, privacy):
         hidden = self.ingest.suppressed(scope_id)
         sessions = {}
+        requests = {}
         # Exclude this conversation in SQL: a long running session would
         # otherwise fill the recent-row window and hide every other session.
         clause, args = "scope_id=?", [scope_id]
@@ -520,30 +520,58 @@ class SourceHistory:
                 (*args, _RECENT_ROWS),
             ).fetchall()
             loaded = 0
+            closed = set()
             for candidate in candidates:
-                if PREFIX + candidate["receipt_id"] in hidden:
-                    continue
                 key = _session_key(candidate)
-                if key in sessions and len(sessions[key][1]) == 2:
+                if key in closed:
+                    continue
+                if PREFIX + candidate["receipt_id"] in hidden:
+                    # Never bridge a hidden prompt to a different visible turn.
+                    if key in sessions:
+                        closed.add(key)
                     continue
                 row = self._current(db, scope_id, candidate["position"], hidden)
                 if row is None:
                     continue
-                messages = self._messages(row, privacy)
+                messages, reply_to = self._message_batch(row, privacy)
                 loaded += 1
-                _, excerpts = sessions.setdefault(key, (row, {}))
+                _, excerpts, replies = sessions.setdefault(key, (row, {}, []))
+                # Scan backwards only as far as the newest visible request, including
+                # when the source batches several turns into one receipt.
                 for role, content in reversed(messages):
-                    if role in {"user", "assistant"} and role not in excerpts:
-                        compact = " ".join(content.split())
-                        if compact:
-                            text = compact[:_EXCERPT_CHARS]
-                            excerpts[role] = (text + ("…" if text != compact else ""), row)
+                    if role not in {"user", "assistant"}:
+                        continue
+                    compact = " ".join(content.split())
+                    if not compact:
+                        continue
+                    text = compact[:_EXCERPT_CHARS]
+                    excerpt = (text + ("…" if text != compact else ""), row)
+                    if role == "user":
+                        # Decide on the whole message before compacting lines for display.
+                        if len(content) <= _EXCERPT_CHARS:
+                            requests[row["position"]] = content.strip()
+                        excerpts[role] = excerpt
+                        closed.add(key)
+                        break
+                    replies.append((reply_to, excerpt))
                 if loaded >= _BRIEF_EVENTS:
                     break
         prepared = []
-        for anchor, excerpts in sessions.values():
+        declarations = {}
+        for anchor, excerpts, replies in sessions.values():
+            # Match within this session only. Older clients lack a link and use
+            # message order. A late Stop must not replace the actual turn's reply.
+            request = excerpts.get("user")
+            for parent, reply in replies:
+                if not request or parent is None or parent == request[1]["record_id"]:
+                    excerpts["assistant"] = reply
+                    break
             if not excerpts:
                 continue
+            # A discarded late reply must not promote the session or advance its
+            # Markdown snapshot past the turn that actually supplied the summary.
+            if request and replies and replies[0][1] is not excerpts.get("assistant"):
+                anchor = excerpts.get("assistant", request)[1]
             summary = "\n".join(
                 f"{label}：{excerpts[role][0]}"
                 for role, label in (("user", "最近请求"), ("assistant", "最近进展"))
@@ -551,63 +579,98 @@ class SourceHistory:
             )
             summary = privacy.protect(summary).value
             prepared.append((summary, anchor, excerpts))
-        if not query:
-            prepared.sort(key=lambda item: item[1]["position"], reverse=True)
-            selected = prepared[:limit]
-        else:
-            identifiers, words, bigrams = _extract_terms(query)
-            embedder = _default_embedder() if self._embedder == "default" else self._embedder
-            semantics = _semantic_scores(embedder, query, [item[0] for item in prepared])
-            scored = []
-            for index, (summary, anchor, excerpts) in enumerate(prepared):
-                exact, lexical = _lexical_relevance(summary, query, identifiers, words, bigrams)
-                semantic = None if semantics is None else semantics[index]
-                if semantic is not None:
-                    combined = max(semantic, 0.72 * semantic + 0.28 * lexical)
-                    if exact or lexical >= _LEXICAL_MIN_SCORE:
-                        combined = max(combined, 0.75 * lexical)
-                    passes = (
-                        exact
-                        or lexical >= _LEXICAL_MIN_SCORE
-                        or semantic >= _SEMANTIC_MIN_SCORE
-                        or (semantic >= _SEMANTIC_HYBRID_FLOOR and lexical >= _LEXICAL_HYBRID_FLOOR)
-                    )
-                else:
-                    combined = lexical
-                    passes = exact or lexical >= _LEXICAL_MIN_SCORE
-                if passes:
-                    scored.append((combined, exact, lexical, summary, anchor, excerpts))
-            scored.sort(
-                key=lambda item: (item[0], item[1], item[2], item[4]["position"]), reverse=True
-            )
-            if scored:
-                top_score = scored[0][0]
-                filtered = [scored[0]]
-                for item in scored[1:]:
-                    combined, exact, lexical = item[0], item[1], item[2]
-                    if (
-                        top_score >= _TOP1_STRONG_SCORE
-                        and not exact
-                        and lexical < _LEXICAL_MIN_SCORE
-                        and top_score - combined > _TOP1_MAX_DROP
-                    ):
-                        continue
-                    filtered.append(item)
-                selected = [(item[3], item[4], item[5]) for item in filtered[:limit]]
-            elif _is_continuation_query(query) and prepared:
-                prepared.sort(key=lambda item: item[1]["position"], reverse=True)
-                selected = prepared[:1]
+            if request and request[1]["position"] in requests:
+                declarations[anchor["position"]] = requests[request[1]["position"]]
+        return prepared, declarations
+
+    def _rank_by_topic(self, prepared, query, limit):
+        # Keep the subject of a specific request, e.g. "继续备份" or "continue design".
+        query = _CONTINUATION_PREFIX.sub("", query)
+        identifiers, words, bigrams = _extract_terms(query)
+        embedder = _default_embedder() if self._embedder == "default" else self._embedder
+        semantics = _semantic_scores(embedder, query, [item[0] for item in prepared])
+        scored = []
+        for index, (summary, anchor, excerpts) in enumerate(prepared):
+            exact, lexical = _lexical_relevance(summary, query, identifiers, words, bigrams)
+            semantic = None if semantics is None else semantics[index]
+            if semantic is not None:
+                combined = max(semantic, 0.72 * semantic + 0.28 * lexical)
+                if exact or lexical >= _LEXICAL_MIN_SCORE:
+                    combined = max(combined, 0.75 * lexical)
+                passes = (
+                    exact
+                    or lexical >= _LEXICAL_MIN_SCORE
+                    or semantic >= _SEMANTIC_MIN_SCORE
+                    or (semantic >= _SEMANTIC_HYBRID_FLOOR and lexical >= _LEXICAL_HYBRID_FLOOR)
+                )
             else:
-                selected = []
+                combined = lexical
+                passes = exact or lexical >= _LEXICAL_MIN_SCORE
+            if passes:
+                scored.append((combined, exact, lexical, summary, anchor, excerpts))
+        scored.sort(key=lambda item: (item[0], item[1], item[2], item[4]["position"]), reverse=True)
+        if scored:
+            top_score = scored[0][0]
+            filtered = [scored[0]]
+            for item in scored[1:]:
+                combined, exact, lexical = item[0], item[1], item[2]
+                if (
+                    top_score >= _TOP1_STRONG_SCORE
+                    and not exact
+                    and lexical < _LEXICAL_MIN_SCORE
+                    and top_score - combined > _TOP1_MAX_DROP
+                ):
+                    continue
+                filtered.append(item)
+            return [(item[3], item[4], item[5]) for item in filtered[:limit]]
+        return []
+
+    def _session_briefs(self, scope_id, *, limit, query, exclude_conversation_id, privacy):
+        if type(limit) is not int or not 1 <= limit <= 3:
+            raise AccessError("invalid_request", 422)
+        query = unicodedata.normalize("NFKC", query or "").strip()
+        try:
+            if privacy.protect(query).value != query:
+                raise AccessError("query_requires_refiltering", 422)
+        except PrivacyError:
+            raise AccessError("query_requires_refiltering", 422) from None
+        query = query.casefold()
+        prepared, requests = self._session_candidates(scope_id, exclude_conversation_id, privacy)
+        resume = _is_continuation_query(query)
+        show_status = resume or is_status_query(query)
+        reviews = review_decisions(requests) if query else {}
+
+        # A bare continuation keeps its own anchor, including a supersession notice.
+        replaced = {position for position, review in reviews.items() if review.replaced}
+        eligible = [item for item in prepared if resume or item[1]["position"] not in replaced]
+        if show_status or not query:
+            eligible.sort(key=lambda item: item[1]["position"], reverse=True)
+            selected = eligible[:1] if resume else eligible[:limit]
+        else:
+            selected = self._rank_by_topic(eligible, query, limit)
+
+        # A decision outside the returned page can change the meaning of a
+        # selected record. Recheck its authority and current revision too.
+        required = reviews.keys() | {anchor["position"] for _, anchor, _ in selected}
         evidence = {}
-        for _, anchor, excerpts in selected:
-            evidence[anchor["position"]] = anchor
-            evidence.update((row["position"], row) for _, row in excerpts.values())
+        for _, anchor, excerpts in prepared:
+            if anchor["position"] in required:
+                evidence[anchor["position"]] = anchor
+                evidence.update((row["position"], row) for _, row in excerpts.values())
         self._confirm_session_rows(scope_id, evidence)
-        return [
-            {"session_ref": PREFIX + anchor["receipt_id"], "summary": summary}
-            for summary, anchor, _ in selected
-        ]
+        results = []
+        for summary, anchor, excerpts in selected:
+            if show_status:
+                state = project_status(
+                    excerpts["user"][0] if "user" in excerpts else None,
+                    excerpts["assistant"][0] if "assistant" in excerpts else None,
+                )
+                summary = privacy.protect(state).value
+            if review := reviews.get(anchor["position"]):
+                summary = review.notice if review.replaced else review.notice + "\n" + summary
+                summary = privacy.protect(summary).value
+            results.append({"session_ref": PREFIX + anchor["receipt_id"], "summary": summary})
+        return results
 
     def _session_markdown(self, scope_id, *, session_ref, cursor, privacy):
         try:

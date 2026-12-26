@@ -440,6 +440,15 @@ class GovernanceJournal:
         with self._connection() as db:
             return self._head(db, scope)
 
+    def cache_heads(self, scopes):
+        """One authenticated journal snapshot. Never return intent targets."""
+        with self._connection() as db:
+            heads = {}
+            for scope in scopes:
+                head = self._head(db, self._scope(scope))
+                heads[scope] = [head.sequence, head.digest]
+            return {"ledger_id": self.ledger_id, "scopes": heads}
+
     def scopes(self) -> tuple[str, ...]:
         """Include orphan scopes too so a damaged head cannot hide an intent."""
         with self._connection() as db:

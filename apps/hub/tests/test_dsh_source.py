@@ -3,9 +3,7 @@ import base64
 import json
 from uuid import uuid4
 
-import pytest
 import zstandard
-from cloud_memory_hub.capture_store import CaptureError
 from cloud_memory_hub.local_outbox import LocalOutbox
 from cloud_memory_hub.source_capture import (
     SourceConfiguration,
@@ -18,14 +16,14 @@ def _line(value):
     return json.dumps(value, ensure_ascii=False)
 
 
-def session_file(root, workspace, records):
-    directory = root / "session-synthetic"
+def session_file(root, workspace, records, *, session="session-synthetic"):
+    directory = root / session
     directory.mkdir(mode=0o700)
     path = directory / "session.v3.jsonl.zstd"
     header = {
         "type": "session",
         "version": 3,
-        "id": "session-synthetic",
+        "id": session,
         "createdAt": 1_789_000_000_000,
         "cwd": workspace,
     }
@@ -130,11 +128,15 @@ def _records(workspace, *, attachment=None):
     ]
 
 
-def _capture(tmp_path, *, workspace=None, header_workspace=None, media_text_extraction=False):
+def _capture(
+    tmp_path, *, workspace=None, header_workspace=None, media_text_extraction=False, records=None
+):
     root = tmp_path / "dsh-sessions"
     root.mkdir(mode=0o700)
     workspace = workspace or str(tmp_path / "project")
-    session_file(root, header_workspace or workspace, _records(workspace))
+    session_file(
+        root, header_workspace or workspace, _records(workspace) if records is None else records
+    )
     config = SourceConfiguration(
         adapter_id="deepseek-harness",
         source_id=str(uuid4()),
@@ -214,9 +216,15 @@ def test_dsh_media_is_rejected_by_default(tmp_path):
         device_id=str(uuid4()),
     )
     initialize_capture(outbox, config)
-    with pytest.raises(CaptureError) as error:
-        asyncio.run(collect_source(outbox, config))
-    assert str(error.value) == "source_media_not_supported"
+    result = asyncio.run(collect_source(outbox, config))
+    assert result["skipped"]["source_media_not_supported"] == 1
+    assert result["queued"] == 3
+    assert "Please inspect the project." not in json.dumps(_payloads(outbox))
+    enabled = config.model_copy(update={"media_text_extraction": True})
+    replay = asyncio.run(collect_source(outbox, enabled))
+    assert replay["queued"] == 1
+    assert replay["duplicates"] == 3
+    assert "hello attachment" in json.dumps(_payloads(outbox))
 
 
 def test_dsh_media_text_extraction_is_opt_in(tmp_path):

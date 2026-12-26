@@ -409,6 +409,23 @@ def test_real_launchagent_delivery_exit_and_uninstall(tmp_path):
         invoke("stop", binding)
         assert not invoke("status", binding)["loaded"]
         assert (settings.state_dir / "outbox.sqlite3").read_bytes() == before
+        # A device with a cached reply must notice revocation even without a
+        # pending event. A separate process must see the invalidation too.
+        service = settings.open()
+        key = (settings.scope_id, "history-list", {"limit": 3})
+        service.cache.put(*key, {"items": ["synthetic"]})
+        assert service.cache.get(*key) is not None
+        assert not service.outbox.pending()
+        invoke("start", binding)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and invoke("status", binding)["last_exit_code"] != 2:
+            time.sleep(0.05)
+        assert invoke("status", binding)["last_exit_code"] == 2
+        assert requests == ["/hub/v1/session"]
+        assert settings.open().cache.get(*key) is None
+        invoke("stop", binding)
+        requests.clear()
+
         outbox = settings.open().outbox
         outbox.enqueue(
             {

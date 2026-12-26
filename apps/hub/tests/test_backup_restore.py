@@ -743,3 +743,42 @@ def test_real_hub_startup_replays_newer_forget_and_keeps_rotated_credential(tmp_
             app.core.state.cmh_governance.require_writes_ready()
 
     asyncio.run(scenario())
+
+
+def test_drill_rejects_unresolved_write_even_when_manifest_is_valid(layout):
+    from cloud_memory_hub.backup_restore import drill_backup
+
+    config, root = layout
+    queue_job(config, state="unknown")
+    selected, _ = saved(layout)
+    before = set(root.iterdir())
+    with pytest.raises(backup_store.BackupError, match="backup_restore_write_uncertain"):
+        drill_backup(selected, root)
+    assert set(root.iterdir()) == before
+
+
+@pytest.mark.parametrize("failure", ["install", "cleanup"])
+def test_drill_never_reports_success_on_partial_install_or_failed_cleanup(
+    layout, monkeypatch, failure
+):
+    config, root = layout
+    selected, _ = saved(layout)
+    before = set(root.iterdir())
+    if failure == "install":
+        replace_contents = backup_restore._replace_contents
+
+        def fail_after_first(source, target):
+            assert root in target.parents and target not in roots(config)
+            replace_contents(source, target)
+            raise OSError("simulated write failure")
+
+        monkeypatch.setattr(backup_restore, "_replace_contents", fail_after_first)
+        code = "backup_drill_failed"
+    else:
+        monkeypatch.setattr(backup_restore, "_cleanup", lambda *_: True)
+        code = "backup_drill_cleanup_failed"
+    with pytest.raises(backup_store.BackupError, match=code):
+        backup_restore.drill_backup(selected, root)
+    if failure == "install":
+        assert set(root.iterdir()) == before
+    assert all(not (path / RESTORE_MARKER).exists() for path in roots(config))

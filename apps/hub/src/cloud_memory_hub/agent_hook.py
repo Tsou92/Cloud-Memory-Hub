@@ -228,6 +228,14 @@ async def process_message(
         "request_id": _identity(*binding, native_session, native_prompt, role),
         "session_id": _identity(*binding, native_session),
     }
+    # Project DSH uses distinct message IDs; Antigravity may report different step
+    # indices. Only link hooks with the same native turn key in both callbacks.
+    if (
+        role == "assistant"
+        and adapter in TURN_FIELDS
+        and (adapter != "deepseek-harness" or automatic)
+    ):
+        arguments["reply_to_record_id"] = _identity(*binding, native_session, native_prompt, "user")
     saved = await service.capture_message(**arguments)
     status = {
         "event": event,

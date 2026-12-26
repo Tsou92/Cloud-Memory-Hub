@@ -85,6 +85,10 @@ def _run(args):
                 args.output,
                 passphrase=_passphrase(args, required=args.encrypt) if args.encrypt else None,
             )
+        if args.command == "drill":
+            from cloud_memory_hub.backup_restore import drill_backup
+
+            return drill_backup(version, args.backup_dir)
         if args.command == "inspect":
             manifest = store.inspect_backup(version)
             return {
@@ -113,7 +117,7 @@ def _run(args):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description="Cloud Memory Hub 完整备份离线维护")
-    parser.add_argument("command", choices=["export", "inspect", "import", "restore"])
+    parser.add_argument("command", choices=["export", "inspect", "drill", "import", "restore"])
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--version", help="已完成版本的备份 ID")
     source.add_argument("--archive", type=Path, help="私有 .cmh.tar 完整归档")

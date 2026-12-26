@@ -334,6 +334,11 @@
       "path": "patches/0066-resilient-blank-records-and-qa-tokens.patch",
       "scope": "skip_legacy_blank_content_memory_rows_in_search_and_list_and_raise_qa_token_budget_when_thinking_is_enabled",
       "digest": "sha256:b353deab1133352b353a262c4195640d6da7a4489aa99aec77ea323d2ef13b78"
+    },
+    {
+      "path": "patches/0067-observe-realtime-at-yield.patch",
+      "scope": "observe_import_realtime_waiter_at_cooperative_yield_in_core_test_only",
+      "digest": "sha256:517d64f9676477e5e86cbe2f6eb97d9215b8dccbca2780873020880203ebb3e1"
     }
   ]
 }
