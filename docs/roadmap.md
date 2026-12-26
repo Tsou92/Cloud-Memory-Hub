@@ -4,13 +4,15 @@
 
 ## 开发与验收队列（2026-12-26）
 
-按表中顺序逐项领取。每次只分配一个 Issue，完成验收、记录证据并关闭后，再领取下一项。需合入的变更以主线合并为准。若设备、权限或 CI 阻塞，在原 Issue 记录原因并保留待验收状态。实际进度见 [GitHub Issues](https://github.com/Tsou92/Cloud-Memory-Hub/issues)。
+每次只领取一个 Issue，为它新建独立分支。本地验证通过、提交并记录证据后，标记为待合入，再领取下一项。每完成 5 项，汇总到一个批次分支，向 `main` 提交一个 PR。合并后关闭对应 Issue。首批为 #69～#73，后续按优先级和依赖安排。实际进度见 [GitHub Issues](https://github.com/Tsou92/Cloud-Memory-Hub/issues)。
+
+多设备验证使用新建的隔离虚拟机，分别记录各端系统、身份、网络和测试结果。需要特定硬件的结论须标明覆盖范围。未通过或受阻的项目不计入批次完成数。
 
 每项的需求编号、验收标准和证据入口见对应 Issue。[验证计划](verification.md)区分了合成用例、真实客户端和跨设备验收。表中的目标版本用于规划，发布内容以 [GitHub Releases](https://github.com/Tsou92/Cloud-Memory-Hub/releases) 为准。
 
 | Issue | 编号 | 优先级 | 目标阶段 | 交付与验收重点 |
 | --- | --- | --- | --- | --- |
-| [#69](https://github.com/Tsou92/Cloud-Memory-Hub/issues/69) | I-01 | P0 | 近期 | 补齐 PR #68 的接续、补授权、缓存失效及隔离恢复回归，完整 CI 通过后合入主线。 |
+| [#69](https://github.com/Tsou92/Cloud-Memory-Hub/issues/69) | I-01 | P0 | 近期 | 补齐 PR #68 的接续、补授权、缓存失效及隔离恢复回归，纳入首批合并。 |
 | [#70](https://github.com/Tsou92/Cloud-Memory-Hub/issues/70) | I-02 | P0 | 近期 | 两种 Antigravity 转写文件名均可采集，保留路径、权限和可见内容检查。 |
 | [#71](https://github.com/Tsou92/Cloud-Memory-Hub/issues/71) | I-03 | P0 | 近期 | 修复备份页停服后无法执行的命令，在隔离卷验证加密导出、演练及恢复。 |
 | [#78](https://github.com/Tsou92/Cloud-Memory-Hub/issues/78) | F-01 | P0 | v0.2.0 门槛 | 在已登录的 DSH、Antigravity、WorkBuddy 和 Windows Codex 桌面逐项验收。 |
