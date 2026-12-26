@@ -21,6 +21,7 @@ def create_hub(config: HubConfig):
     from cloud_memory_hub.console_api import console_routes, correct_routes, usage_routes
     from cloud_memory_hub.console_qa import ConsoleQuestions, console_question_routes
     from cloud_memory_hub.console_read import ConsoleRead
+    from cloud_memory_hub.decision_conflicts import DecisionConflictStore
     from cloud_memory_hub.governance_authority import open_authority
     from cloud_memory_hub.governance_execution import GovernanceExecutor
     from cloud_memory_hub.governance_inflight import InflightGovernance
@@ -125,7 +126,9 @@ def create_hub(config: HubConfig):
     core.state.cmh_ingest = ingest
     core.state.cmh_governance = governance
     core.state.cmh_generation = generation
-    originals = SourceHistory(ingest)
+    conflicts = DecisionConflictStore(devices)
+    core.state.cmh_decision_conflicts = conflicts
+    originals = SourceHistory(ingest, resolutions=conflicts)
     reads = RemoteRead(
         devices,
         lambda: UnifiedReadBridge(_sdk_library_bridge(core), originals, lineage),
@@ -180,6 +183,7 @@ def create_hub(config: HubConfig):
         ingest,
         reads,
         CredentialFilter(known_credentials_source=admin_credentials.known_credentials),
+        conflicts=conflicts,
     )
     core.state.cmh_console = console
     remote_api = create_remote_api(

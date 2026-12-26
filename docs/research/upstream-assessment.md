@@ -1,5 +1,7 @@
 # Hy-Memory / MemHub 复用评估
 
+2026-12-26 控制台项目决定冲突审阅与裁决（FR-09、FR-12）。固定上游 `b7d9f0e` 未提供面向跨设备会话原文的竞争决定审阅或管理员裁决审计，继续复用 Hub 既有 `decision_state.py`、`SourceHistory`、`DeviceAccessStore`、`CredentialFilter`、`OriginalDrawer` 与 `Purger`，不新增上游补丁或独立数据库，详见 [ADR-0087](../adr/0087-decision-conflict-adjudication.md)。
+
 2026-12-14 重连与恢复（FR-06、FR-10、FR-11、FR-13）。固定上游 `b7d9f0e` 的 `one_memory.live_capture` 和 `one_memory.managed_restore` 分别处理宿主采集与单主库恢复。Hub 复用设备授权、签名治理日志和三卷安装流程，详见 [ADR-0084](../adr/0084-offline-cache-invalidation.md) 与 [ADR-0085](../adr/0085-isolated-backup-drill.md)。本轮未修改上游。
 
 2026-12-14 项目状态与冲突（FR-01、FR-09）。固定上游的首页统计、SDK 版本字段、会话原文与接续读取复用边界见 [ADR-0083](../adr/0083-project-state-and-decision-conflicts.md)。

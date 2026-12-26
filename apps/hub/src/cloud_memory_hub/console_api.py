@@ -8,6 +8,7 @@ from starlette.routing import Route
 from cloud_memory_hub.console_correct import CorrectRequest, correct_memory
 from cloud_memory_hub.console_read import ConsolePageRequest
 from cloud_memory_hub.cost_report import build_cost_report
+from cloud_memory_hub.decision_conflicts import ResolveDecisionConflictRequest
 from cloud_memory_hub.read_contract import READ_OPERATIONS, ListRequest, ScopeRequest
 from cloud_memory_hub.remote_access import AccessError
 from cloud_memory_hub.remote_api import read_body, require_admin, response
@@ -92,6 +93,14 @@ def console_routes(console):
         body = await read_body(request, ScopeRequest)
         return await console.latest_handoff(body, session_credential=cookie)
 
+    async def list_conflicts(request, cookie):
+        body = await read_body(request, ScopeRequest)
+        return await console.list_decision_conflicts(body, session_credential=cookie)
+
+    async def resolve_conflict(request, cookie):
+        body = await read_body(request, ResolveDecisionConflictRequest, max_bytes=16384)
+        return await console.resolve_decision_conflict(body, session_credential=cookie)
+
     def reading(operation, model):
         async def read(request, cookie):
             body = await read_body(request, model)
@@ -104,6 +113,12 @@ def console_routes(console):
         Route("/hub/v1/console/summary", endpoint(summary), methods=["POST"]),
         Route("/hub/v1/console/dashboard", endpoint(dashboard), methods=["POST"]),
         Route("/hub/v1/console/latest-handoff", endpoint(latest_handoff), methods=["POST"]),
+        Route("/hub/v1/console/decision-conflicts", endpoint(list_conflicts), methods=["POST"]),
+        Route(
+            "/hub/v1/console/decision-conflicts/resolve",
+            endpoint(resolve_conflict),
+            methods=["POST"],
+        ),
         *[
             Route(
                 "/hub/v1/console/read/" + operation,

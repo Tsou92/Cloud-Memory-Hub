@@ -14,7 +14,12 @@ from one_memory.hy_memory_bridge import HySdkRawRecord, _joined_thread
 from pydantic import ValidationError
 
 from cloud_memory_hub.agent_access import AgentAccessError, decode_handoff
-from cloud_memory_hub.decision_state import review_decisions
+from cloud_memory_hub.decision_state import (
+    conflict_fingerprint,
+    decision,
+    is_disputed_group,
+    review_decisions,
+)
 from cloud_memory_hub.events import canonical_uuid
 from cloud_memory_hub.original_archive import validate_original
 from cloud_memory_hub.privacy import CredentialFilter, PrivacyError
@@ -278,9 +283,10 @@ def _semantic_scores(embedder, query, summaries):
 
 
 class SourceHistory:
-    def __init__(self, ingest, *, embedder="default"):
+    def __init__(self, ingest, *, embedder="default", resolutions=None):
         self.ingest = ingest
         self._embedder = embedder
+        self.resolutions = resolutions
 
     def _accepted_times(self, rows):
         """Hub acceptance time per receipt, the same source the dashboard trend uses."""
@@ -494,13 +500,16 @@ class SourceHistory:
         except (PrivacyError, ValidationError):
             raise AccessError("read_unavailable", 503) from None
 
-    def _confirm_session_rows(self, scope_id, rows):
-        # A new revision or forget can land after the first read transaction.
+    def _confirm_session_rows(self, scope_id, rows, *, resolution_revisions=None):
+        # A new revision, forget, or decision adjudication can land after the first read.
         hidden = self.ingest.suppressed(scope_id)
         with self.ingest._database() as db:
             for position, expected in rows.items():
                 if self._current(db, scope_id, position, hidden) != expected:
                     raise AccessError("session_changed", 409)
+        if resolution_revisions is not None and self.resolutions is not None:
+            if self.resolutions.resolution_revisions(scope_id) != resolution_revisions:
+                raise AccessError("session_changed", 409)
 
     def _session_candidates(self, scope_id, exclude_conversation_id, privacy):
         hidden = self.ingest.suppressed(scope_id)
@@ -625,6 +634,54 @@ class SourceHistory:
             return [(item[3], item[4], item[5]) for item in filtered[:limit]]
         return []
 
+    def _active_resolutions(
+        self, scope_id, prepared, declarations, exclude_conversation_id, privacy
+    ):
+        if self.resolutions is None:
+            return {}, {}, None
+        stored = self.resolutions.stored_resolutions(scope_id)
+        revision_snapshot = {topic: res.revision for topic, res in stored.items()}
+        if not stored:
+            return {}, {}, revision_snapshot
+        if exclude_conversation_id is None:
+            full_prepared, full_declarations = prepared, declarations
+        else:
+            full_prepared, full_declarations = self._session_candidates(scope_id, None, privacy)
+        by_anchor = {
+            anchor["position"]: (anchor, excerpts) for _, anchor, excerpts in full_prepared
+        }
+        grouped = {}
+        extra_evidence = {}
+        for anchor_pos, text in full_declarations.items():
+            choice = decision(text)
+            if choice is None or anchor_pos not in by_anchor:
+                continue
+            anchor, excerpts = by_anchor[anchor_pos]
+            user_row = excerpts["user"][1]
+            rec_id = PREFIX + canonical_uuid(user_row["receipt_id"])
+            grouped.setdefault(choice.topic, []).append(
+                (rec_id, int(user_row["revision"]), choice, anchor, excerpts)
+            )
+        active = {}
+        for topic, resolution in stored.items():
+            group = grouped.get(topic)
+            if not group or not is_disputed_group([item[2] for item in group]):
+                continue
+            fp = conflict_fingerprint(
+                [(item[0], item[1], item[2].value, item[2].correction) for item in group]
+            )
+            if fp != resolution.evidence_fingerprint:
+                continue
+            if resolution.action == "adopt" and resolution.selected_record_id not in {
+                item[0] for item in group
+            }:
+                continue
+            active[topic] = resolution
+            for _, _, _, anchor, excerpts in group:
+                extra_evidence[anchor["position"]] = anchor
+                extra_evidence.update((row["position"], row) for _, row in excerpts.values())
+        return active, extra_evidence, revision_snapshot
+
     def _session_briefs(self, scope_id, *, limit, query, exclude_conversation_id, privacy):
         if type(limit) is not int or not 1 <= limit <= 3:
             raise AccessError("invalid_request", 422)
@@ -638,7 +695,23 @@ class SourceHistory:
         prepared, requests = self._session_candidates(scope_id, exclude_conversation_id, privacy)
         resume = _is_continuation_query(query)
         show_status = resume or is_status_query(query)
-        reviews = review_decisions(requests) if query else {}
+        active_resolutions = {}
+        extra_evidence = {}
+        resolution_revisions = None
+        if query:
+            active_resolutions, extra_evidence, resolution_revisions = self._active_resolutions(
+                scope_id, prepared, requests, exclude_conversation_id, privacy
+            )
+            record_ids = {
+                anchor["position"]: PREFIX + canonical_uuid(excerpts["user"][1]["receipt_id"])
+                for _, anchor, excerpts in prepared
+                if "user" in excerpts
+            }
+            reviews = review_decisions(
+                requests, record_ids=record_ids, resolutions=active_resolutions
+            )
+        else:
+            reviews = {}
 
         # A bare continuation keeps its own anchor, including a supersession notice.
         replaced = {position for position, review in reviews.items() if review.replaced}
@@ -647,17 +720,30 @@ class SourceHistory:
             eligible.sort(key=lambda item: item[1]["position"], reverse=True)
             selected = eligible[:1] if resume else eligible[:limit]
         else:
-            selected = self._rank_by_topic(eligible, query, limit)
+            # Let topic search also match administrator-confirmed decision values.
+            searchable = [
+                (
+                    reviews[anchor["position"]].notice + "\n" + summary
+                    if anchor["position"] in reviews
+                    and not reviews[anchor["position"]].replaced
+                    and active_resolutions
+                    else summary,
+                    anchor,
+                    excerpts,
+                )
+                for summary, anchor, excerpts in eligible
+            ]
+            selected = self._rank_by_topic(searchable, query, limit)
 
         # A decision outside the returned page can change the meaning of a
         # selected record. Recheck its authority and current revision too.
         required = reviews.keys() | {anchor["position"] for _, anchor, _ in selected}
-        evidence = {}
+        evidence = dict(extra_evidence)
         for _, anchor, excerpts in prepared:
             if anchor["position"] in required:
                 evidence[anchor["position"]] = anchor
                 evidence.update((row["position"], row) for _, row in excerpts.values())
-        self._confirm_session_rows(scope_id, evidence)
+        self._confirm_session_rows(scope_id, evidence, resolution_revisions=resolution_revisions)
         results = []
         for summary, anchor, excerpts in selected:
             if show_status:
@@ -667,7 +753,10 @@ class SourceHistory:
                 )
                 summary = privacy.protect(state).value
             if review := reviews.get(anchor["position"]):
-                summary = review.notice if review.replaced else review.notice + "\n" + summary
+                if review.replaced:
+                    summary = review.notice
+                elif not summary.startswith(review.notice + "\n"):
+                    summary = review.notice + "\n" + summary
                 summary = privacy.protect(summary).value
             results.append({"session_ref": PREFIX + anchor["receipt_id"], "summary": summary})
         return results

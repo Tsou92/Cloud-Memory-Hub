@@ -47,11 +47,12 @@ class ConsoleReadReply(ScopeRequest):
 class ConsoleRead:
     """Called only after require_admin; never registers or impersonates a device."""
 
-    def __init__(self, access, ingest, reads, privacy: CredentialFilter):
+    def __init__(self, access, ingest, reads, privacy: CredentialFilter, *, conflicts=None):
         self.access = access
         self.ingest = ingest
         self.reads = reads
         self.privacy = privacy
+        self.conflicts = conflicts
         try:
             self.version = version("cloud-memory-hub")
         except PackageNotFoundError:
@@ -121,6 +122,7 @@ class ConsoleRead:
                     "scoped_console_reads",
                     "scoped_console_ask",
                     "latest_project_handoff",
+                    *(["decision_conflicts"] if self.conflicts is not None else []),
                 ],
                 "projects": [dict(row) for row in rows[: request.limit]],
                 "next_offset": request.offset + request.limit
@@ -215,6 +217,20 @@ class ConsoleRead:
                 "handoff": latest,
             },
             privacy,
+        )
+
+    async def list_decision_conflicts(self, request, *, session_credential=""):
+        if self.conflicts is None:
+            raise AccessError("not_found", 404)
+        return await self.conflicts.list_conflicts(
+            self, request.scope_id, session_credential=session_credential
+        )
+
+    async def resolve_decision_conflict(self, request, *, session_credential=""):
+        if self.conflicts is None:
+            raise AccessError("not_found", 404)
+        return await self.conflicts.resolve_conflict(
+            self, request, session_credential=session_credential
         )
 
     async def read(self, operation, request, *, session_credential=""):

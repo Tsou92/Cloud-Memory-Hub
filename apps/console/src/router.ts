@@ -7,10 +7,12 @@ export type ConsoleView =
   | "settings";
 
 export type SettingsTab = "model" | "usage" | "backups" | "security" | "updates";
+export type MemoriesSection = "memories" | "conflicts";
 
 export interface RouteState {
   view: ConsoleView;
   tab: SettingsTab;
+  section?: MemoriesSection;
 }
 
 const VIEWS = new Set<ConsoleView>([
@@ -41,15 +43,23 @@ export function parseRoute(search: string): RouteState {
   const tab: SettingsTab = TABS.has(rawTab as SettingsTab)
     ? (rawTab as SettingsTab)
     : "model";
-  return { view, tab };
+  const rawSection = params.get("section") ?? "";
+  const section: MemoriesSection | undefined =
+    view === "memories" && rawSection === "conflicts" ? "conflicts" : undefined;
+  return section ? { view, tab, section } : { view, tab };
 }
 
 export function pushRoute(next: {
   view: ConsoleView;
   tab?: SettingsTab;
+  section?: MemoriesSection;
 }): RouteState {
   const current = parseRoute(window.location.search);
   const tab = next.tab ?? (next.view === "settings" ? current.tab : "model");
+  const section: MemoriesSection | undefined =
+    next.view === "memories" && next.section === "conflicts"
+      ? "conflicts"
+      : undefined;
   const url = new URL(window.location.href);
   if (next.view === "overview") {
     url.searchParams.delete("view");
@@ -61,8 +71,13 @@ export function pushRoute(next: {
   } else {
     url.searchParams.delete("tab");
   }
+  if (section === "conflicts") {
+    url.searchParams.set("section", "conflicts");
+  } else {
+    url.searchParams.delete("section");
+  }
   if (url.href !== window.location.href) {
     window.history.pushState({}, "", url);
   }
-  return { view: next.view, tab };
+  return section ? { view: next.view, tab, section } : { view: next.view, tab };
 }

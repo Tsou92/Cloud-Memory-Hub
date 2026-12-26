@@ -31,6 +31,7 @@ import {
   backupErrorMessage,
   getBackupStatus,
 } from "../api/hub-backups";
+import { listDecisionConflicts } from "../api/hub-conflicts";
 import {
   type DeviceInventory,
   effectiveHubSources,
@@ -47,7 +48,7 @@ import {
   formatTimestamp,
 } from "../components/ui";
 import { useHub } from "../context/HubContext";
-import type { ConsoleView, SettingsTab } from "../router";
+import type { ConsoleView, MemoriesSection, SettingsTab } from "../router";
 
 type Resource<T> = { data: T | null; error: string; loading: boolean };
 type ProjectConnections = { rows: HubSource[]; inventory: DeviceInventory };
@@ -75,17 +76,23 @@ export function OverviewView({
   onNavigate,
 }: {
   project: HubProject;
-  onNavigate(view: ConsoleView, tab?: SettingsTab): void;
+  onNavigate(
+    view: ConsoleView,
+    tab?: SettingsTab,
+    section?: MemoriesSection,
+  ): void;
 }) {
   const { bootstrap } = useHub();
   const instance = bootstrap.instance_id;
   const scope = project.scope_id;
   const isGlobal = scope === "global";
   const showHandoff = !isGlobal && bootstrap.features.includes("latest_project_handoff");
+  const showConflicts = bootstrap.features.includes("decision_conflicts");
 
   const [dashboard, setDashboard] =
     useState<Resource<HubDashboardData>>(initialResource);
   const [handoff, setHandoff] = useState<Resource<LatestHandoff | null>>(initialResource);
+  const [pendingConflicts, setPendingConflicts] = useState(0);
   const [sources, setSources] = useState<Resource<ProjectConnections>>(initialResource);
   const [activity, setActivity] = useState<Resource<HubPage>>(initialResource);
   const [backups, setBackups] = useState<Resource<BackupStatus>>(initialResource);
@@ -139,8 +146,19 @@ export function OverviewView({
     run(getBackupStatus(signal), setBackups, backupErrorMessage);
     run(getModelProfiles(signal), setModels, () => "无法读取模型状态");
 
+    if (showConflicts) {
+      setPendingConflicts(0);
+      void listDecisionConflicts(instance, scope, signal)
+        .then((res) => {
+          if (!signal.aborted) setPendingConflicts(res.pending_count);
+        })
+        .catch(() => {
+          /* Non-blocking overview hint. */
+        });
+    }
+
     return () => controller.abort();
-  }, [instance, scope, showHandoff]);
+  }, [instance, scope, showHandoff, showConflicts]);
 
   const stats = dashboard.data?.statistics;
   const latestDays = dashboard.data?.daily_activity.slice(-2) ?? [];
@@ -296,6 +314,25 @@ export function OverviewView({
         <p role="alert" className="cmh-alert cmh-alert--danger">
           {dashboard.error}
         </p>
+      ) : null}
+
+      {pendingConflicts > 0 ? (
+        <section className="cmh-callout cmh-callout--amber" aria-label="待确认项目决定冲突">
+          <div className="cmh-callout__body">
+            <strong>
+              当前范围存在 {pendingConflicts} 项待确认的项目决定冲突。
+            </strong>
+            <p>
+              请并排核对原文与来源后选择采纳、更正或忽略；未裁决的分歧不会静默变成已确认结论。
+            </p>
+          </div>
+          <Button
+            variant="primary"
+            onClick={() => onNavigate("memories", undefined, "conflicts")}
+          >
+            审阅并裁决 <ArrowRight size={15} />
+          </Button>
+        </section>
       ) : null}
 
       {showHandoff && (handoff.data || handoff.error) ? (

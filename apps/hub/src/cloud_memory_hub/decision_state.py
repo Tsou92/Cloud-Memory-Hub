@@ -1,5 +1,7 @@
 """Conservative interpretation of direct, single-statement user decisions."""
 
+import hashlib
+import json
 import re
 from collections import defaultdict
 from dataclasses import dataclass
@@ -46,20 +48,75 @@ def decision(text: str) -> Decision | None:
     )
 
 
+def conflict_fingerprint(entries: list[tuple[str, int, str, bool]]) -> str:
+    """Deterministic digest over visible (record_id, revision, value, correction) tuples."""
+    canonical = json.dumps(sorted(entries), ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def is_disputed_group(choices: list[Decision]) -> bool:
+    """True when ADR-0083 marks this topic's choices as unresolved competition."""
+    corrections = {choice.value for choice in choices if choice.correction}
+    return len(corrections or {choice.value for choice in choices}) > 1
+
+
+@dataclass(frozen=True)
+class Resolution:
+    topic: str
+    revision: int
+    action: str  # "adopt" | "correct" | "ignore"
+    selected_record_id: str | None
+    resolved_value: str | None
+    evidence_fingerprint: str
+
+
 @dataclass(frozen=True)
 class Review:
     notice: str
     replaced: bool = False
 
 
-def review_decisions(requests: dict[int, str]) -> dict[int, Review]:
+def review_decisions(
+    requests: dict[int, str],
+    *,
+    record_ids: dict[int, str] | None = None,
+    resolutions: dict[str, Resolution] | None = None,
+) -> dict[int, Review]:
     """Resolve only within this request's verified, current project candidates."""
     topics = defaultdict(list)
     for position, text in requests.items():
         if choice := decision(text):
             topics[choice.topic].append((position, choice))
     reviews = {}
-    for group in topics.values():
+    for topic, group in topics.items():
+        resolved = resolutions.get(topic) if resolutions else None
+        if resolved is not None:
+            if resolved.action == "ignore":
+                continue
+            if resolved.action == "adopt" and resolved.selected_record_id:
+                for position, _ in group:
+                    rec_id = record_ids.get(position) if record_ids else None
+                    if rec_id == resolved.selected_record_id:
+                        reviews[position] = Review(
+                            f"管理员已确认决定（已采纳）:{topic}={resolved.resolved_value}"
+                        )
+                    else:
+                        reviews[position] = Review(
+                            "此决定已有管理员裁决，旧值不再作为当前依据。", replaced=True
+                        )
+                continue
+            if resolved.action == "correct" and resolved.resolved_value:
+                newest_pos = max(position for position, _ in group)
+                for position, _ in group:
+                    if position == newest_pos:
+                        reviews[position] = Review(
+                            f"管理员已更正确认:{topic}={resolved.resolved_value}"
+                        )
+                    else:
+                        reviews[position] = Review(
+                            "此决定已有管理员裁决，旧值不再作为当前依据。", replaced=True
+                        )
+                continue
         corrections = {choice.value for _, choice in group if choice.correction}
         disputed = len(corrections or {choice.value for _, choice in group}) > 1
         for position, choice in group:
