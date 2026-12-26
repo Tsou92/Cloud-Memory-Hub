@@ -1,4 +1,5 @@
 import { Coins, Cpu, Download, HardDrive, ShieldCheck } from "lucide-react";
+import { useI18n } from "../i18n/I18nContext";
 import type { SettingsTab } from "../router";
 import { BackupsSettingsTab } from "./settings/BackupsSettingsTab";
 import { ModelSettingsTab } from "./settings/ModelSettingsTab";
@@ -8,14 +9,14 @@ import { UpdatesSettingsTab, type useUpdateStatus } from "./settings/UpdatesSett
 
 const TABS: {
   id: SettingsTab;
-  label: string;
+  labelKey: string;
   Icon: typeof Cpu;
 }[] = [
-  { id: "model", label: "记忆整理模型", Icon: Cpu },
-  { id: "usage", label: "用量与费用估算", Icon: Coins },
-  { id: "backups", label: "备份与恢复", Icon: HardDrive },
-  { id: "security", label: "账户与安全", Icon: ShieldCheck },
-  { id: "updates", label: "版本更新", Icon: Download },
+  { id: "model", labelKey: "settings.tab.model", Icon: Cpu },
+  { id: "usage", labelKey: "settings.tab.usage", Icon: Coins },
+  { id: "backups", labelKey: "settings.tab.backups", Icon: HardDrive },
+  { id: "security", labelKey: "settings.tab.security", Icon: ShieldCheck },
+  { id: "updates", labelKey: "settings.tab.updates", Icon: Download },
 ];
 
 export function SettingsView({
@@ -27,17 +28,18 @@ export function SettingsView({
   onSelectTab(next: SettingsTab): void;
   updates: ReturnType<typeof useUpdateStatus>;
 }) {
+  const { t } = useI18n();
   return (
     <div className="cmh-page">
       <header className="cmh-page-header">
         <div>
-          <h1>系统设置</h1>
-          <p>管理 Hub 全局生效的记忆提炼模型、调用开销统计、NAS 受控备份策略与管理员凭证。</p>
+          <h1>{t("settings.title")}</h1>
+          <p>{t("settings.subtitle")}</p>
         </div>
       </header>
 
-      <nav className="cmh-tabs cmh-tabs--bar" aria-label="系统设置分组">
-        {TABS.map(({ id, label, Icon }) => {
+      <nav className="cmh-tabs cmh-tabs--bar" aria-label={t("settings.tabsAria")}>
+        {TABS.map(({ id, labelKey, Icon }) => {
           const active = tab === id;
           return (
             <button
@@ -48,7 +50,7 @@ export function SettingsView({
               onClick={() => onSelectTab(id)}
             >
               <Icon size={15} />
-              <span>{label}</span>
+              <span>{t(labelKey)}</span>
             </button>
           );
         })}

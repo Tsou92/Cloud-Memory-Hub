@@ -23,6 +23,7 @@ import {
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { isAuthExpiredError } from "../api/hub-api";
 import { useHub } from "../context/HubContext";
+import { LanguageSwitch, useI18n } from "../i18n/I18nContext";
 import type { ConsoleView, SettingsTab } from "../router";
 import { CreateProjectModal } from "./CreateProjectModal";
 import { Badge, Button, Modal } from "./ui";
@@ -39,50 +40,50 @@ function readMobileNavMatches(): boolean {
 
 const NAV_ITEMS: {
   id: ConsoleView;
-  label: string;
-  subtitle: string;
+  labelKey: string;
+  subtitleKey: string;
   Icon: typeof LayoutDashboard;
   projectScoped: boolean;
 }[] = [
   {
     id: "overview",
-    label: "总览",
-    subtitle: "当前项目协同态势、近期动态与健康度",
+    labelKey: "shell.nav.overview",
+    subtitleKey: "shell.nav.overviewSub",
     Icon: LayoutDashboard,
     projectScoped: true,
   },
   {
     id: "memories",
-    label: "记忆库",
-    subtitle: "浏览、语义检索、原地纠错与治理长期记忆",
+    labelKey: "shell.nav.memories",
+    subtitleKey: "shell.nav.memoriesSub",
     Icon: Database,
     projectScoped: true,
   },
   {
     id: "history",
-    label: "历史原文",
-    subtitle: "追溯已接纳的原始对话、任务交接与显式记录",
+    labelKey: "shell.nav.history",
+    subtitleKey: "shell.nav.historySub",
     Icon: MessageSquareText,
     projectScoped: true,
   },
   {
     id: "ask",
-    label: "问记忆",
-    subtitle: "基于当前范围记忆流式问答并核查引用来源",
+    labelKey: "shell.nav.ask",
+    subtitleKey: "shell.nav.askSub",
     Icon: Sparkles,
     projectScoped: true,
   },
   {
     id: "devices",
-    label: "设备与接入",
-    subtitle: "配对新 Agent、查看已授权设备与管理访问权限",
+    labelKey: "shell.nav.devices",
+    subtitleKey: "shell.nav.devicesSub",
     Icon: Laptop,
     projectScoped: false,
   },
   {
     id: "settings",
-    label: "系统设置",
-    subtitle: "记忆整理模型、调用费用估算、备份恢复与账户安全",
+    labelKey: "shell.nav.settings",
+    subtitleKey: "shell.nav.settingsSub",
     Icon: Settings2,
     projectScoped: false,
   },
@@ -109,6 +110,7 @@ export function Shell({
     loading,
     error,
   } = useHub();
+  const { locale, t } = useI18n();
 
   const [isMobileNav, setIsMobileNav] = useState<boolean>(readMobileNavMatches);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -205,32 +207,37 @@ export function Shell({
 
   const navToggleLabel = isMobileNav
     ? mobileMenuOpen
-      ? "收起导航菜单"
-      : "打开导航菜单"
+      ? t("shell.closeNavMenu")
+      : t("shell.openNavMenu")
     : sidebarCollapsed
-      ? "展开侧边栏"
-      : "收起侧边栏";
+      ? t("shell.expandSidebar")
+      : t("shell.collapseSidebar");
+
+  const docsUrl =
+    locale === "en"
+      ? "https://github.com/Tsou92/Cloud-Memory-Hub#readme"
+      : "https://github.com/Tsou92/Cloud-Memory-Hub/blob/main/README.zh-CN.md";
 
   return (
     <div
       className={`cmh-shell${!isMobileNav && sidebarCollapsed ? " is-sidebar-collapsed" : ""}`}
     >
       <a className="cmh-skip-link" href="#main-content">
-        跳到主要内容
+        {t("shell.skipToContent")}
       </a>
 
       {isMobileNav && mobileMenuOpen ? (
         <button
           type="button"
           className="cmh-sidebar-backdrop"
-          aria-label="关闭侧栏导航"
+          aria-label={t("shell.closeSidebarBackdrop")}
           onClick={() => setMobileMenuOpen(false)}
         />
       ) : null}
 
       <aside
         className={`cmh-sidebar${isMobileNav && mobileMenuOpen ? " is-open" : ""}`}
-        aria-label="Cloud Memory Hub 导航"
+        aria-label={t("shell.sidebarAria")}
         hidden={!isMobileNav && sidebarCollapsed}
       >
         <div className="cmh-sidebar__brand">
@@ -245,14 +252,14 @@ export function Shell({
             <img className="cmh-brand-glyph" src="/brand-icon.svg" alt="" />
             <span className="cmh-brand-text">
               <strong>Cloud Memory Hub</strong>
-              <small>共享记忆中枢</small>
+              <small>{t("shell.brandSubtitle")}</small>
             </span>
           </button>
           {isMobileNav ? (
             <button
               type="button"
               className="cmh-icon-btn cmh-sidebar__close"
-              aria-label="收起导航"
+              aria-label={t("shell.closeNav")}
               onClick={() => setMobileMenuOpen(false)}
             >
               <X size={18} />
@@ -262,13 +269,13 @@ export function Shell({
 
         {/* Prominent Project / Scope Switcher */}
         <div className="cmh-switcher" ref={switcherRef}>
-          <div className="cmh-switcher__label">当前记忆空间</div>
+          <div className="cmh-switcher__label">{t("shell.currentSpace")}</div>
           <button
             type="button"
             className="cmh-switcher__trigger"
             aria-haspopup="listbox"
             aria-expanded={switcherOpen}
-            aria-label="切换当前项目"
+            aria-label={t("shell.switchProject")}
             onClick={() => setSwitcherOpen((open) => !open)}
           >
             <span className="cmh-switcher__icon" aria-hidden="true">
@@ -279,18 +286,22 @@ export function Shell({
               )}
             </span>
             <span className="cmh-switcher__current">
-              {project ? project.display_name : "选择或创建项目…"}
+              {project ? project.display_name : t("shell.selectOrCreateProject")}
             </span>
             <ChevronDown size={15} className="cmh-switcher__chevron" />
           </button>
 
           {switcherOpen ? (
-            <div className="cmh-switcher__popover" role="listbox" aria-label="项目列表">
+            <div
+              className="cmh-switcher__popover"
+              role="listbox"
+              aria-label={t("shell.projectList")}
+            >
               {bootstrap.projects.length > 4 ? (
                 <div className="cmh-switcher__search">
                   <input
                     className="cmh-input cmh-input--sm"
-                    placeholder="筛选项目名称…"
+                    placeholder={t("shell.filterProjects")}
                     value={projectFilter}
                     onChange={(event) => setProjectFilter(event.target.value)}
                   />
@@ -298,7 +309,9 @@ export function Shell({
               ) : null}
 
               <div className="cmh-switcher__list">
-                <div className="cmh-switcher__group-title">共享项目</div>
+                <div className="cmh-switcher__group-title">
+                  {t("shell.sharedProjects")}
+                </div>
                 {filteredProjects.length > 0 ? (
                   filteredProjects.map((row) => {
                     const selected = project?.scope_id === row.scope_id;
@@ -323,8 +336,8 @@ export function Shell({
                 ) : (
                   <p className="cmh-switcher__empty">
                     {bootstrap.projects.length === 0
-                      ? "暂无共享项目"
-                      : "无匹配项目"}
+                      ? t("shell.noProjects")
+                      : t("shell.noMatchingProjects")}
                   </p>
                 )}
 
@@ -335,12 +348,14 @@ export function Shell({
                     disabled={loading}
                     onClick={moreProjects}
                   >
-                    加载更多项目…
+                    {t("shell.loadMoreProjects")}
                   </button>
                 ) : null}
 
                 <div className="cmh-switcher__divider" />
-                <div className="cmh-switcher__group-title">特殊范围</div>
+                <div className="cmh-switcher__group-title">
+                  {t("shell.specialScopes")}
+                </div>
                 <button
                   type="button"
                   role="option"
@@ -352,7 +367,7 @@ export function Shell({
                   }}
                 >
                   <Globe2 size={15} />
-                  <span>全局偏好（跨项目独立范围）</span>
+                  <span>{t("shell.globalPreference")}</span>
                   {project?.scope_id === "global" ? <Check size={14} /> : null}
                 </button>
               </div>
@@ -367,15 +382,15 @@ export function Shell({
                   }}
                 >
                   <Plus size={15} />
-                  新建共享项目
+                  {t("shell.createProject")}
                 </button>
               </div>
             </div>
           ) : null}
         </div>
 
-        <nav className="cmh-nav" aria-label="主要功能导航">
-          {NAV_ITEMS.map(({ id, label, Icon }) => {
+        <nav className="cmh-nav" aria-label={t("shell.mainNavAria")}>
+          {NAV_ITEMS.map(({ id, labelKey, Icon }) => {
             const active = view === id;
             return (
               <button
@@ -389,7 +404,7 @@ export function Shell({
                 }}
               >
                 <Icon size={18} strokeWidth={1.85} />
-                <span>{label}</span>
+                <span>{t(labelKey)}</span>
               </button>
             );
           })}
@@ -397,27 +412,39 @@ export function Shell({
 
         {/* Single consolidated status pod (eliminates triple duplication) */}
         <div className="cmh-sidebar__footer">
-          <div className="cmh-service-pod" aria-label="NAS 服务连接状态">
+          <div className="cmh-service-pod" aria-label={t("shell.servicePodAria")}>
             <div className="cmh-service-pod__row">
               <span className="cmh-service-pod__status">
                 <i
                   className={`cmh-dot${error ? " is-offline" : loading ? " is-loading" : " is-online"}`}
                 />
-                {error ? "无法连接 NAS" : loading ? "正在同步…" : "NAS 服务已连接"}
+                {error
+                  ? t("shell.statusOffline")
+                  : loading
+                    ? t("shell.statusLoading")
+                    : t("shell.statusOnline")}
               </span>
               {newVersion ? (
                 <button
                   type="button"
                   className="cmh-service-pod__update"
-                  aria-label={`版本更新，当前 ${currentVersion}，新版 ${newVersion}`}
-                  title={`当前 ${currentVersion}，新版 ${newVersion}`}
+                  aria-label={t("shell.updateAria", {
+                    current: currentVersion,
+                    latest: newVersion,
+                  })}
+                  title={t("shell.updateTitle", {
+                    current: currentVersion,
+                    latest: newVersion,
+                  })}
                   onClick={() => {
                     onNavigate("settings", "updates");
                     setMobileMenuOpen(false);
                   }}
                 >
                   <span className="cmh-mono cmh-service-pod__ver">{currentVersion}</span>
-                  <span className="cmh-service-pod__update-label">更新</span>
+                  <span className="cmh-service-pod__update-label">
+                    {t("shell.updateBadge")}
+                  </span>
                 </button>
               ) : (
                 <span className="cmh-mono cmh-service-pod__ver" title={currentVersion}>
@@ -429,19 +456,19 @@ export function Shell({
 
           <div className="cmh-sidebar__links">
             <a
-              href="https://github.com/Tsou92/Cloud-Memory-Hub#readme"
+              href={docsUrl}
               target="_blank"
               rel="noreferrer"
               className="cmh-sidebar__link"
             >
-              使用文档 <ArrowUpRight size={13} />
+              {t("shell.docs")} <ArrowUpRight size={13} />
             </a>
             <button
               type="button"
               className="cmh-sidebar__link"
               onClick={() => void handleLogout()}
             >
-              <LogOut size={13} /> 退出登录
+              <LogOut size={13} /> {t("shell.logout")}
             </button>
           </div>
         </div>
@@ -468,33 +495,34 @@ export function Shell({
             </button>
             <div className="cmh-breadcrumbs">
               <span className="cmh-breadcrumbs__scope">
-                {project ? project.display_name : "未选择项目"}
+                {project ? project.display_name : t("shell.noProjectSelected")}
               </span>
               <span className="cmh-breadcrumbs__sep">/</span>
-              <span className="cmh-breadcrumbs__view">{currentNav.label}</span>
+              <span className="cmh-breadcrumbs__view">{t(currentNav.labelKey)}</span>
             </div>
           </div>
 
           <div className="cmh-topbar__right">
+            <LanguageSwitch />
             <button
               type="button"
               className="cmh-exp-pill"
               onClick={() => setNoticeOpen(true)}
-              title="查看实验版本与数据隐私边界说明"
+              title={t("shell.expPillTitle")}
             >
               <Info size={13} />
-              <span>实验版本 · 数据说明</span>
+              <span>{t("shell.expPill")}</span>
             </button>
             <Button
               variant="ghost"
               size="sm"
               disabled={loading}
               onClick={refresh}
-              aria-label="刷新服务与项目列表"
-              title="刷新服务与项目列表"
+              aria-label={t("shell.refreshAria")}
+              title={t("shell.refreshAria")}
             >
               <RefreshCw size={15} className={loading ? "cmh-spin" : ""} />
-              <span className="cmh-hide-sm">刷新</span>
+              <span className="cmh-hide-sm">{t("shell.refresh")}</span>
             </Button>
           </div>
         </header>
@@ -506,7 +534,7 @@ export function Shell({
               <span>{error}</span>
               {needsLogin ? (
                 <a className="cmh-btn cmh-btn--secondary cmh-btn--sm" href="/hub/login">
-                  重新登录
+                  {t("shell.relogin")}
                 </a>
               ) : null}
             </div>
@@ -536,8 +564,8 @@ export function Shell({
 
       <Modal
         open={noticeOpen}
-        title="实验版本与数据流向说明"
-        subtitle="了解记忆存储在哪里、何时发给外部模型，以及备份边界"
+        title={t("shell.noticeModalTitle")}
+        subtitle={t("shell.noticeModalSub")}
         onClose={() => setNoticeOpen(false)}
         footer={
           <div className="cmh-inline-actions">
@@ -547,28 +575,31 @@ export function Shell({
               target="_blank"
               rel="noreferrer"
             >
-              阅读完整《数据会去到哪里》 <ArrowUpRight size={14} />
+              {t("shell.noticeReadFull")} <ArrowUpRight size={14} />
             </a>
             <Button variant="primary" onClick={() => setNoticeOpen(false)}>
-              知道了
+              {t("shell.noticeAck")}
             </Button>
           </div>
         }
       >
         <div className="cmh-stack cmh-prose-sm">
           <p>
-            <strong>请勿把这里当作唯一备份来源。</strong>{" "}
-            Cloud Memory Hub 目前处于实验阶段，重要工作资料与原始文档仍应通过 Git 或独立备份保存。
+            <strong>{t("shell.noticeLeadStrong")}</strong>{" "}
+            {t("shell.noticeLeadBody")}
           </p>
           <ul className="cmh-bullet-list">
             <li>
-              <strong>存储位置：</strong>所有接纳的原文、提炼记忆、设备授权与加密后的模型密钥均保存在你自己的 NAS（或本机）Docker 数据卷中。
+              <strong>{t("shell.noticeStoreTitle")}</strong>
+              {t("shell.noticeStoreBody")}
             </li>
             <li>
-              <strong>外部模型调用：</strong>当你启用了外部记忆整理模型或使用「问记忆」时，经凭证过滤后的当前范围文本会发送给你所配置的模型服务商。
+              <strong>{t("shell.noticeModelTitle")}</strong>
+              {t("shell.noticeModelBody")}
             </li>
             <li>
-              <strong>离线读取缓存：</strong>客户端显式读取成功后会在本机保留 30 天明文缓存副本（权限 0600），Hub 上的忘记／删除不会主动广播清除离线设备上的旧缓存。
+              <strong>{t("shell.noticeCacheTitle")}</strong>
+              {t("shell.noticeCacheBody")}
             </li>
           </ul>
         </div>
@@ -588,16 +619,17 @@ function WorkspaceOnboardingEmpty({
   onCreate(): void;
   onNavigate(view: ConsoleView, tab?: SettingsTab): void;
 }) {
+  const { t } = useI18n();
   return (
-    <section className="cmh-onboarding-hero" aria-label="选择或创建共享项目">
+    <section className="cmh-onboarding-hero" aria-label={t("shell.heroAria")}>
       <div className="cmh-onboarding-hero__head">
-        <Badge tone="indigo">开始使用 Cloud Memory Hub</Badge>
+        <Badge tone="indigo">{t("shell.heroBadge")}</Badge>
         <h1>
-          {projects.length > 0 ? "选择一个记忆空间" : "让 Agent 接续你的记忆"}
+          {projects.length > 0
+            ? t("shell.heroSelectTitle")
+            : t("shell.heroEmptyTitle")}
         </h1>
-        <p>
-          每台电脑配对一次，支持的 Agent 就能在新会话里自动同步。也可以按项目隔离团队资料。
-        </p>
+        <p>{t("shell.heroDesc")}</p>
       </div>
 
       {projects.length > 0 ? (
@@ -612,7 +644,7 @@ function WorkspaceOnboardingEmpty({
               <FolderKanban size={20} />
               <div>
                 <strong>{item.display_name}</strong>
-                <span>点击进入项目空间</span>
+                <span>{t("shell.heroEnterProject")}</span>
               </div>
             </button>
           ))}
@@ -623,35 +655,35 @@ function WorkspaceOnboardingEmpty({
           >
             <Plus size={20} />
             <div>
-              <strong>新建另一个项目</strong>
-              <span>为独立事务创建隔离空间</span>
+              <strong>{t("shell.heroNewProject")}</strong>
+              <span>{t("shell.heroNewProjectSub")}</span>
             </div>
           </button>
         </div>
       ) : (
         <div className="cmh-steps-grid">
           <div className="cmh-step-card">
-            <h3>连接电脑</h3>
-            <p>生成一次配对链接，为这台电脑开启个人记忆和会话接续。</p>
+            <h3>{t("shell.heroStep1Title")}</h3>
+            <p>{t("shell.heroStep1Desc")}</p>
             <Button variant="primary" onClick={() => onNavigate("devices")}>
-              前往设备接入
+              {t("shell.heroStep1Btn")}
             </Button>
           </div>
           <div className="cmh-step-card">
-            <h3>创建共享项目</h3>
-            <p>为需要独立授权的工作创建记忆空间。</p>
+            <h3>{t("shell.heroStep2Title")}</h3>
+            <p>{t("shell.heroStep2Desc")}</p>
             <Button variant="secondary" onClick={onCreate}>
-              <Plus size={15} /> 创建第一个项目
+              <Plus size={15} /> {t("shell.heroStep2Btn")}
             </Button>
           </div>
           <div className="cmh-step-card">
-            <h3>配置整理模型（可选）</h3>
-            <p>无模型也可会话接续；配置 API 后可自动提炼长期结构化记忆。</p>
+            <h3>{t("shell.heroStep3Title")}</h3>
+            <p>{t("shell.heroStep3Desc")}</p>
             <Button
               variant="secondary"
               onClick={() => onNavigate("settings", "model")}
             >
-              配置模型服务
+              {t("shell.heroStep3Btn")}
             </Button>
           </div>
         </div>

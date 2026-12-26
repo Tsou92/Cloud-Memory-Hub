@@ -11,6 +11,13 @@ from importlib.resources import files
 
 from starlette.responses import HTMLResponse, Response
 
+from cloud_memory_hub.web_i18n import (
+    DEFAULT_LOCALE,
+    connect_client_messages,
+    normalize_locale,
+    translate,
+)
+
 PUBLIC_CONNECT_PATHS = frozenset(
     {
         "/hub/connect",
@@ -30,43 +37,41 @@ def _client_release_tag():
     return f"v{release}" if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", release) else None
 
 
-PAGE = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+PAGE = """<!doctype html><html lang="__LANG__"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>连接 Agent · Cloud Memory Hub</title><style>__STYLE__</style>
-<main><h1>把你的 Agent 连接到 Cloud Memory Hub</h1>
-<p>记忆保存在 NAS。连接组件会为所选 Agent 配置 MCP 和 Skill，并按需准备本机运行环境。</p>
-<p>请确保这台设备能访问你的 NAS，例如已加入同一个 Tailscale 网络。</p>
-<p id="notice" role="status">正在检查连接链接……</p>
-<label for="agent">你要使用的 Agent</label>
+<title>__TITLE__</title><style>__STYLE__</style>
+<main><div class="topbar"><div class="orb" aria-hidden="true"></div>
+<div class="lang-switch" role="group" aria-label="__LANG_SWITCH_LABEL__">
+<button type="button" id="lang-zh" aria-pressed="__ZH_PRESSED__">中文</button>
+<button type="button" id="lang-en" aria-pressed="__EN_PRESSED__">EN</button>
+</div></div>
+<h1 id="heading">__HEADING__</h1>
+<p id="intro1">__INTRO1__</p>
+<p id="intro2">__INTRO2__</p>
+<p id="notice" role="status">__NOTICE__</p>
+<label for="agent" id="agent-label">__AGENT_LABEL__</label>
 <select id="agent"><option value="claude">Claude Code</option><option value="codex">Codex</option>
 <option id="agent-antigravity" value="antigravity">T3 Code (Antigravity)</option>
 <option value="opencode">OpenCode</option><option value="hermes">Hermes</option>
 <option value="workbuddy">WorkBuddy</option>
-<option value="generic">其他支持 HTTP MCP 的 Agent</option></select>
-<h2>方法一：交给 Agent 安装</h2>
-<p>把下方的安装话术交给你要连接的 Agent。</p>
+<option id="agent-generic" value="generic">__AGENT_GENERIC__</option></select>
+<h2 id="method1-heading">__METHOD1_HEADING__</h2>
+<p id="method1-desc">__METHOD1_DESC__</p>
 <textarea id="prompt" rows="5" readonly></textarea>
-<button id="copy-prompt">复制安装话术</button>
-<h2>方法二：运行一条命令</h2>
-<label for="platform">运行命令的位置</label>
-<select id="platform"><option value="unix">Mac / Linux 终端</option>
-<option value="windows">Windows PowerShell</option></select>
+<button id="copy-prompt">__COPY_PROMPT__</button>
+<h2 id="method2-heading">__METHOD2_HEADING__</h2>
+<label for="platform" id="platform-label">__PLATFORM_LABEL__</label>
+<select id="platform"><option id="platform-unix" value="unix">__PLATFORM_UNIX__</option>
+<option id="platform-windows" value="windows">__PLATFORM_WINDOWS__</option></select>
 <p id="automation-capability"></p>
 <textarea id="command" rows="5" readonly></textarea>
-<button id="copy-command">复制命令</button>
-<p>按安装提示重载配置。Codex 首次使用需要审查并信任钩子。</p>
-<h2>开始接续</h2><p>启用自动记忆后，可在同一记忆空间开启新会话或继续已有会话。</p>
-<details><summary>Agent 安装说明与高级入口</summary>
-<p>只使用当前 Hub 提供的同源安装脚本。
-Mac/Linux 调用 /hub/install.sh，Windows 调用 /hub/install.ps1。
-脚本接受 --link 与 --agent（PowerShell 为 -Link 与 -Agent）。
-在 Apple Silicon Mac 上使用 --managed-workspace 可为 Hub 项目准备专用目录。
-若要绑定已有项目，请改用 --workspace 并指定项目目录。不要输出长期设备凭证。
-有 Python 3.11 以上时，可下载同源 /hub/connect.py，以隔离模式 python -I 执行同样参数。
-保留其他 MCP 连接；安装失败时重试原链接以恢复进度。没有合适适配器时选择 generic 生成私有配置。</p>
-<p>设备级自动记忆采集接入后的可见提问与最终回复。项目模式采集绑定目录中的会话。
-断网时由本机队列保留待传记录。</p>
-</details><p><a href="/">返回 NAS 管理页面</a></p></main>
+<button id="copy-command">__COPY_COMMAND__</button>
+<p id="reload-hint">__RELOAD_HINT__</p>
+<h2 id="handoff-heading">__HANDOFF_HEADING__</h2><p id="handoff-desc">__HANDOFF_DESC__</p>
+<details><summary id="details-summary">__DETAILS_SUMMARY__</summary>
+<p id="details-p1">__DETAILS_P1__</p>
+<p id="details-p2">__DETAILS_P2__</p>
+</details><p><a id="back-admin" href="/">__BACK_ADMIN__</a></p></main>
 <script>__SCRIPT__</script></html>"""
 
 STYLE = (
@@ -77,9 +82,17 @@ STYLE = (
     "main{max-width:800px;margin:auto;overflow-wrap:anywhere;background:"
     "linear-gradient(145deg,#222840e8,#151a2de8);border:1px solid #a0a6dc26;"
     "border-radius:22px;padding:40px;box-shadow:0 28px 90px #03061066}"
+    ".topbar{display:flex;align-items:center;justify-content:space-between;"
+    "gap:16px;margin-bottom:20px;flex-wrap:wrap}"
+    ".orb{width:54px;height:54px;background:url('/brand-icon.svg') center/contain no-repeat}"
+    ".lang-switch{display:inline-flex;gap:4px;padding:3px;border-radius:999px;"
+    "background:#101528;border:1px solid #a0a6dc3b}"
+    ".lang-switch button{margin-top:0;padding:4px 12px;border-radius:999px;"
+    "font-size:12px;font-weight:600;border:1px solid transparent;background:transparent;"
+    "color:#b4b8d0;width:auto}"
+    ".lang-switch button[aria-pressed='true']"
+    "{background:#7775dc55;color:#fff;border-color:#c8bcff55}"
     "h1{font-size:28px;line-height:1.35;letter-spacing:-.02em;margin:0 0 20px}"
-    "h1:before{content:'';display:block;width:54px;height:54px;margin-bottom:20px;"
-    "background:url('/brand-icon.svg') center/contain no-repeat}"
     "h2{font-size:20px;margin-top:32px}p,li{color:#b4b8d0}"
     "label{display:block;color:#e4e5f4;margin:16px 0 8px;font-weight:600}"
     "textarea,select{font:inherit;color:#f3f4fc;background:#101528;"
@@ -95,7 +108,7 @@ STYLE = (
     "border-radius:10px;color:#ddd3ff}details{border-top:1px solid #a0a6dc26;"
     "margin-top:32px;padding-top:20px}summary{cursor:pointer;color:#c9b8ff}"
     "@media(max-width:600px){body{padding:16px 12px}main{padding:24px 20px}"
-    "h1{font-size:23px}button,select{width:100%}}"
+    "h1{font-size:23px}button,select{width:100%}.lang-switch button{width:auto}}"
 )
 
 
@@ -229,6 +242,8 @@ HUB_POWERSHELL_FETCH = r"""function Get-CmhHubFile {
 
 SCRIPT = r"""'use strict';
 const origin = __ORIGIN__;
+const MESSAGES = __MESSAGES__;
+let lang = __INITIAL_LANG__;
 const fragment = new URLSearchParams(location.hash.slice(1));
 const id = fragment.get('pairing_id');
 const secret = fragment.get('secret');
@@ -243,19 +258,61 @@ history.replaceState(null, '', location.pathname);
 const byId = (id) => document.getElementById(id);
 const shellQuote = (s) => "'" + s.replaceAll("'", "'\\''") + "'";
 const psQuote = (s) => "'" + s.replaceAll("'", "''") + "'";
-byId('notice').textContent = valid
-  ? (deviceMode
-      ? '请在同一台电脑使用设备配对链接。支持的 Agent 安装后可直接打开新会话。'
-      : '这是一条限时、一次性配对链接。请只在要连接的设备使用；配对结果以脚本检查为准。')
-  : '链接不完整。请在 NAS 管理页的连接入口生成新的链接。';
+const msg = () => MESSAGES[lang] || MESSAGES['zh-CN'];
 if (navigator.userAgent.includes('Windows')) byId('platform').value = 'windows';
+let autoOption = null;
 if (deviceMode) {
-  const auto = new Option('自动检测本机 Agent', 'installed', true, true);
-  byId('agent').prepend(auto);
+  autoOption = new Option(msg().agent_auto, 'installed', true, true);
+  byId('agent').prepend(autoOption);
   byId('agent').append(new Option('DeepSeek Harness', 'dsh'));
   byId('agent-antigravity').textContent = 'Antigravity';
 }
+function setAria(el, attr, value) {
+  if (el && typeof el.setAttribute === 'function') el.setAttribute(attr, value);
+}
+function applyLocale() {
+  const m = msg();
+  if (document.documentElement) document.documentElement.lang = lang;
+  document.title = m.title;
+  setAria(byId('lang-zh'), 'aria-pressed', String(lang === 'zh-CN'));
+  setAria(byId('lang-en'), 'aria-pressed', String(lang === 'en'));
+  const group = typeof document.querySelector === 'function'
+    ? document.querySelector('.lang-switch')
+    : null;
+  setAria(group, 'aria-label', m['lang.switch_label']);
+  const textMap = {
+    heading: m.heading,
+    intro1: m.intro1,
+    intro2: m.intro2,
+    'agent-label': m.agent_label,
+    'agent-generic': m.agent_generic,
+    'method1-heading': m.method1_heading,
+    'method1-desc': m.method1_desc,
+    'copy-prompt': m.copy_prompt,
+    'method2-heading': m.method2_heading,
+    'platform-label': m.platform_label,
+    'platform-unix': m.platform_unix,
+    'platform-windows': m.platform_windows,
+    'copy-command': m.copy_command,
+    'reload-hint': m.reload_hint,
+    'handoff-heading': m.handoff_heading,
+    'handoff-desc': m.handoff_desc,
+    'details-summary': m.details_summary,
+    'details-p1': m.details_p1,
+    'details-p2': m.details_p2,
+    'back-admin': m.back_admin,
+  };
+  for (const [elId, value] of Object.entries(textMap)) {
+    const el = byId(elId);
+    if (el) el.textContent = value;
+  }
+  if (autoOption) autoOption.text = m.agent_auto;
+  byId('notice').textContent = valid
+    ? (deviceMode ? m.notice_device : m.notice_project)
+    : m.notice_invalid;
+}
 function render() {
+  const m = msg();
   const agent = byId('agent').value;
   const windows = byId('platform').value === 'windows';
   const projectAutomation = !deviceMode
@@ -266,11 +323,11 @@ function render() {
   const deviceAutomation = deviceMode && deviceAgents.includes(agent)
     && (!windows || agent !== 'workbuddy');
   const capability = deviceAutomation
-    ? (windows ? 'Windows x64' : 'Apple Silicon Mac') + ' 可配置用户级自动记忆。'
-      + (agent === 'dsh' ? '桌面版请先打开一次并完全退出，再在系统终端执行下方命令。' : '')
+    ? (windows ? 'Windows x64' : 'Apple Silicon Mac') + m.cap_device_suffix
+      + (agent === 'dsh' ? m.cap_dsh_extra : '')
     : projectAutomation && !windows
-      ? 'Apple Silicon Mac 可配置项目钩子。安装后请在提示的目录打开会话。'
-      : '当前接入方式通过 MCP 按需读写。';
+      ? m.cap_project
+      : m.cap_mcp;
   byId('automation-capability').textContent = valid ? capability : '';
   const unixProgram = 'umask 077; cmh_file=$(mktemp) || exit 1; '
     + 'trap \'rm -f -- "$cmh_file"\' EXIT; '
@@ -295,38 +352,94 @@ function render() {
       + ' ' + shellQuote(link) + ' ' + agent;
   byId('command').value = valid ? command : '';
   byId('prompt').value = valid && agent !== 'dsh'
-    ? '请按此 Cloud Memory Hub 连接页的说明，使用官方连接器为 '
+    ? m.prompt_head
     + byId('agent').selectedOptions[0].text
-    + ' 安装 MCP 和 Skill 并验证连接。请打开下面的连接页。\n' + link + '\n'
+    + m.prompt_mid + link + '\n'
     + (deviceAutomation
-      ? '请按设备级自动记忆方式启用，完成宿主设置后我会直接开启新会话。'
+      ? m.prompt_device
       : projectAutomation && !windows
-      ? '在 Apple Silicon Mac 上，如果我已明确打开要共享的本地项目目录，'
-        + '请用 --workspace 指定该目录。'
-        + '其他情况下请用 --managed-workspace 为这个 Hub 项目准备专用目录。'
-        + '完成后告诉我在 Agent 中打开哪个目录。'
-        + (agent === 'codex' ? 'Codex 首次由我按界面提示审查并信任钩子。' : '')
+      ? m.prompt_project + (agent === 'codex' ? m.prompt_codex : '')
       : '')
-    + '保留其他配置，不要输出长期凭证。网络或代理问题请按 '
-    + 'https://github.com/Tsou92/Cloud-Memory-Hub/blob/main/docs/proxy-and-network.md '
-    + '排查，按诊断选择此 Hub 直连或代理，不改其他服务设置。' : '';
+    + m.prompt_tail : '';
   byId('copy-prompt').disabled = !valid || agent === 'dsh';
   byId('copy-command').disabled = !valid;
 }
+byId('lang-zh').addEventListener('click', () => { lang = 'zh-CN'; applyLocale(); render(); });
+byId('lang-en').addEventListener('click', () => { lang = 'en'; applyLocale(); render(); });
 for (const id of ['agent', 'platform']) byId(id).addEventListener('change', render);
 for (const id of ['prompt', 'command']) byId('copy-' + id).addEventListener('click', async () => {
   try {
     await navigator.clipboard.writeText(byId(id).value);
-    byId('notice').textContent = '已复制。';
+    byId('notice').textContent = msg().copied;
   } catch {
     byId(id).focus(); byId(id).select();
-    byId('notice').textContent = '请复制已选中的文字。';
+    byId('notice').textContent = msg().select_copy;
   }
 });
+applyLocale();
 render();"""
 
 
-def public_connection_response(path: str, method: str, origin: str) -> Response:
+def _render_connect_page(origin: str, locale: str) -> tuple[str, dict[str, str]]:
+    resolved = normalize_locale(locale) or DEFAULT_LOCALE
+    esc = html.escape
+    t = lambda key: translate(resolved, key)  # noqa: E731
+    messages_json = json.dumps(connect_client_messages(), ensure_ascii=False).replace(
+        "<", "\\u003c"
+    )
+    script = SCRIPT.replace("__ORIGIN__", json.dumps(origin).replace("<", "\\u003c"))
+    script = script.replace("__MESSAGES__", messages_json)
+    script = script.replace("__INITIAL_LANG__", json.dumps(resolved))
+    script = script.replace("__CMH_HUB_SHELL_FETCH__", json.dumps(HUB_SHELL_FETCH))
+    script = script.replace("__CMH_HUB_POWERSHELL_FETCH__", json.dumps(HUB_POWERSHELL_FETCH))
+    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+    style_digest = base64.b64encode(hashlib.sha256(STYLE.encode()).digest()).decode()
+    csp_headers = {
+        "Content-Security-Policy": (
+            f"default-src 'none'; img-src 'self'; script-src 'sha256-{digest}'; "
+            f"style-src 'sha256-{style_digest}'; "
+            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        )
+    }
+    replacements = {
+        "__LANG__": esc(resolved),
+        "__TITLE__": esc(t("connect.title")),
+        "__LANG_SWITCH_LABEL__": esc(t("lang.switch_label")),
+        "__ZH_PRESSED__": "true" if resolved == "zh-CN" else "false",
+        "__EN_PRESSED__": "true" if resolved == "en" else "false",
+        "__HEADING__": esc(t("connect.heading")),
+        "__INTRO1__": esc(t("connect.intro1")),
+        "__INTRO2__": esc(t("connect.intro2")),
+        "__NOTICE__": esc(t("connect.notice_checking")),
+        "__AGENT_LABEL__": esc(t("connect.agent_label")),
+        "__AGENT_GENERIC__": esc(t("connect.agent_generic")),
+        "__METHOD1_HEADING__": esc(t("connect.method1_heading")),
+        "__METHOD1_DESC__": esc(t("connect.method1_desc")),
+        "__COPY_PROMPT__": esc(t("connect.copy_prompt")),
+        "__METHOD2_HEADING__": esc(t("connect.method2_heading")),
+        "__PLATFORM_LABEL__": esc(t("connect.platform_label")),
+        "__PLATFORM_UNIX__": esc(t("connect.platform_unix")),
+        "__PLATFORM_WINDOWS__": esc(t("connect.platform_windows")),
+        "__COPY_COMMAND__": esc(t("connect.copy_command")),
+        "__RELOAD_HINT__": esc(t("connect.reload_hint")),
+        "__HANDOFF_HEADING__": esc(t("connect.handoff_heading")),
+        "__HANDOFF_DESC__": esc(t("connect.handoff_desc")),
+        "__DETAILS_SUMMARY__": esc(t("connect.details_summary")),
+        "__DETAILS_P1__": esc(t("connect.details_p1")),
+        "__DETAILS_P2__": esc(t("connect.details_p2")),
+        "__BACK_ADMIN__": esc(t("connect.back_admin")),
+        "__STYLE__": STYLE,
+        "__SCRIPT__": script,
+    }
+    page = PAGE
+    for token, value in replacements.items():
+        page = page.replace(token, value)
+    return page, csp_headers
+
+
+def public_connection_response(
+    path: str, method: str, origin: str, *, locale: str = DEFAULT_LOCALE
+) -> Response:
     """The boundary has already checked Host/Origin; no credential is consulted."""
     headers = {
         "Cache-Control": "no-store",
@@ -346,18 +459,8 @@ def public_connection_response(path: str, method: str, origin: str) -> Response:
             headers={**headers, "Cache-Control": "public, max-age=86400"},
         )
     if path == "/hub/connect":
-        script = SCRIPT.replace("__ORIGIN__", json.dumps(origin).replace("<", "\\u003c"))
-        script = script.replace("__CMH_HUB_SHELL_FETCH__", json.dumps(HUB_SHELL_FETCH))
-        script = script.replace("__CMH_HUB_POWERSHELL_FETCH__", json.dumps(HUB_POWERSHELL_FETCH))
-        digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
-        style_digest = base64.b64encode(hashlib.sha256(STYLE.encode()).digest()).decode()
-        headers["Content-Security-Policy"] = (
-            f"default-src 'none'; img-src 'self'; script-src 'sha256-{digest}'; "
-            f"style-src 'sha256-{style_digest}'; "
-            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-        )
-        page = PAGE.replace("__SCRIPT__", script).replace("__STYLE__", STYLE)
-        return HTMLResponse(page, headers=headers)
+        page, csp_headers = _render_connect_page(origin, locale)
+        return HTMLResponse(page, headers={**headers, **csp_headers})
     resource = files("cloud_memory_hub.onboarding")
     try:
         connector = resource.joinpath("connect.py").read_bytes()

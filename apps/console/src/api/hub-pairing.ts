@@ -1,4 +1,5 @@
 /** Administrator onboarding over existing Hub identities; never persist credentials. */
+import { t } from "../i18n";
 import type { HubProject, HubSource } from "./hub-api";
 
 export type Permission =
@@ -127,24 +128,23 @@ const phases = [
   "rotate_unknown",
 ];
 
-const messages: Record<string, string> = {
-  automatic_repository_already_assigned: "此仓库已归属另一个项目。",
-  automatic_repository_limit: "已达到自动归属仓库数量上限。",
-  automatic_project_required: "请使用有效的共享项目。",
-  revision_conflict: "设备或来源已被其他操作修改，请刷新列表核对后再继续。",
-  computer_assignment_changed: "这条授权的所属电脑已被修改，请刷新列表后重试。",
-  computer_name_in_use: "这个电脑名称已存在，请从列表中选择，或为另一台电脑填写新名称。",
-  computer_not_found: "找不到所选电脑，请刷新列表后重试。",
-  device_revoked: "此设备已撤销，请选择其他设备或新增独立设备。",
-  device_not_active: "此设备不可用，请刷新设备列表。",
-  invalid_request: "填写的名称或配对信息不符合要求，请检查后重试。",
-  administrator_required: "管理员登录已失效，请重新登录。",
-  authentication_required: "管理员登录已失效，请重新登录。",
-  invalid_device_credential: "设备凭据已失效或被轮换，需要明确重新签发。",
-  source_not_allowed: "该设备目前没有此项目来源的访问权限，请核对授权。",
-  secure_origin_required:
-    "请使用 HTTPS 管理地址（或本机 localhost）生成可导入的配对文件。",
-  unknown_scope: "当前项目已不存在，请刷新项目列表。",
+const messageKeys: Record<string, string> = {
+  automatic_repository_already_assigned: "errors.pairing.automatic_repository_already_assigned",
+  automatic_repository_limit: "errors.pairing.automatic_repository_limit",
+  automatic_project_required: "errors.pairing.automatic_project_required",
+  revision_conflict: "errors.pairing.revision_conflict",
+  computer_assignment_changed: "errors.pairing.computer_assignment_changed",
+  computer_name_in_use: "errors.pairing.computer_name_in_use",
+  computer_not_found: "errors.pairing.computer_not_found",
+  device_revoked: "errors.pairing.device_revoked",
+  device_not_active: "errors.pairing.device_not_active",
+  invalid_request: "errors.pairing.invalid_request",
+  administrator_required: "errors.pairing.administrator_required",
+  authentication_required: "errors.pairing.authentication_required",
+  invalid_device_credential: "errors.pairing.invalid_device_credential",
+  source_not_allowed: "errors.pairing.source_not_allowed",
+  secure_origin_required: "errors.pairing.secure_origin_required",
+  unknown_scope: "errors.pairing.unknown_scope",
 };
 
 export class PairingError extends Error {
@@ -153,8 +153,9 @@ export class PairingError extends Error {
     readonly rejectedBeforeWrite = false,
   ) {
     super(
-      messages[code] ??
-        "请求结果尚未确认，请刷新列表核对当前阶段，不要重复创建对象。",
+      Object.hasOwn(messageKeys, code)
+        ? t(messageKeys[code])
+        : t("errors.pairing.fallback"),
     );
   }
 }
@@ -279,7 +280,7 @@ async function request(
       /* No response body is exposed. */
     }
     throw new PairingError(
-      typeof code === "string" && code in messages ? code : "request_failed",
+      typeof code === "string" && Object.hasOwn(messageKeys, code) ? code : "request_failed",
       (response.status === 403 && code === "administrator_required") ||
         (response.status === 422 &&
           (code === "invalid_request" || code === "unknown_scope")) ||
@@ -745,7 +746,10 @@ export function saveProgress(value: PairProgress) {
 }
 
 export function pairingMessage(error: unknown): string {
-  return error instanceof PairingError
-    ? error.message
-    : "连接中断，结果尚未确认。请刷新列表核对当前阶段。";
+  if (error instanceof PairingError) {
+    return Object.hasOwn(messageKeys, error.code)
+      ? t(messageKeys[error.code])
+      : t("errors.pairing.fallback");
+  }
+  return t("errors.pairing.connection_lost");
 }

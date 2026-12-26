@@ -53,3 +53,41 @@ class SetupWizardTests(unittest.TestCase):
         guide.assert_called_once()
         preflight.assert_called_once_with(["--local", "--preflight"])
         self.assertEqual(probe.call_count, 2)
+
+    def test_english_location_menu_and_validation(self):
+        connector = install_hub.load_connector()
+        with (
+            patch("builtins.input", side_effect=["x", "1"]),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            location = setup_wizard.choose_location(install_hub, connector, None, lang="en")
+        self.assertEqual(setup_wizard.deploy_options(location), ["--local"])
+        lines = output.getvalue().splitlines()
+        self.assertEqual(
+            lines,
+            ["1 Local Docker deployment", "2 NAS deployment", "q Quit", "Enter 1, 2, or q."],
+        )
+
+    def test_language_resolution_and_fallback(self):
+        self.assertEqual(setup_wizard.resolve_lang(env={}), "zh-CN")
+        self.assertEqual(setup_wizard.resolve_lang(env={"CMH_LANG": "en_US"}), "en")
+        self.assertEqual(setup_wizard.resolve_lang(cli_lang="en", env={"CMH_LANG": "zh"}), "en")
+        self.assertEqual(setup_wizard.wizard_text("en", "nonexistent_key"), "nonexistent_key")
+        setup_wizard.WIZARD_MESSAGES["zh-CN"]["_only_zh_test"] = "中文回退"
+        try:
+            self.assertEqual(setup_wizard.wizard_text("en", "_only_zh_test"), "中文回退")
+        finally:
+            setup_wizard.WIZARD_MESSAGES["zh-CN"].pop("_only_zh_test", None)
+
+    def test_cli_lang_flag_and_invalid_lang_exit_cleanly(self):
+        with (
+            patch.object(install_hub, "main", return_value=0) as installer_main,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(setup_wizard.main(["--lang", "en", "--help"]), 0)
+        installer_main.assert_called_once_with(["--help"])
+
+        with contextlib.redirect_stdout(io.StringIO()) as err_out:
+            self.assertEqual(setup_wizard.main(["--lang", "fr"]), 2)
+        self.assertIn("Unsupported language: fr", err_out.getvalue())
+        self.assertIn("不支持的语言参数：fr", err_out.getvalue())

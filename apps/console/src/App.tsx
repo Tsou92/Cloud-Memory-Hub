@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Shell } from "./components/Shell";
 import { HubProvider, useHub } from "./context/HubContext";
+import { I18nProvider } from "./i18n/I18nContext";
 import {
   type ConsoleView,
   type MemoriesSection,
@@ -19,9 +20,11 @@ import { useUpdateStatus } from "./views/settings/UpdatesSettingsTab";
 
 export function App() {
   return (
-    <HubProvider>
-      <ConsoleRouter />
-    </HubProvider>
+    <I18nProvider>
+      <HubProvider>
+        <ConsoleRouter />
+      </HubProvider>
+    </I18nProvider>
   );
 }
 

@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import type { HubItem } from "./hub-api";
 
 type JsonObject = Record<string, unknown>;
@@ -233,26 +234,34 @@ export function summarizeHistoryItem(item: {
   const parsed = historyDisplay(item);
   if (!parsed) {
     return {
-      kindLabel: item.truncated ? "长文记录" : "原始记录",
+      kindLabel: item.truncated
+        ? t("history.summary.longRecord")
+        : t("history.summary.rawRecord"),
       badgeTone: "neutral",
-      headline: cleanPreviewSnippet(item.content, 120) || "（空白记录）",
-      subline: item.truncated ? "内容较长，点击查看并分段加载完整原文" : "原始归档记录",
+      headline:
+        cleanPreviewSnippet(item.content, 120) ||
+        t("history.summary.emptyHeadline"),
+      subline: item.truncated
+        ? t("history.summary.longSub")
+        : t("history.summary.rawSub"),
     };
   }
   if (parsed.kind === "handoff") {
     return {
-      kindLabel: "任务交接",
+      kindLabel: t("history.summary.handoff"),
       badgeTone: "blue",
       headline: cleanPreviewSnippet(parsed.handoff.goal, 120),
-      subline: `进展：${cleanPreviewSnippet(parsed.handoff.state, 90)}`,
+      subline: t("history.summary.handoffSub", {
+        state: cleanPreviewSnippet(parsed.handoff.state, 90),
+      }),
     };
   }
   if (parsed.kind === "remember") {
     return {
-      kindLabel: "保存的记忆",
+      kindLabel: t("history.summary.remember"),
       badgeTone: "emerald",
       headline: cleanPreviewSnippet(parsed.text, 120),
-      subline: "由 Agent 显式提交保存",
+      subline: t("history.summary.rememberSub"),
     };
   }
   const userMessage = parsed.messages.find((m) => m.role === "user");
@@ -260,10 +269,12 @@ export function summarizeHistoryItem(item: {
   const primary = userMessage ?? parsed.messages[0];
   const secondary =
     primary === userMessage && assistantMessage
-      ? `助手：${cleanPreviewSnippet(assistantMessage.text, 90)}`
-      : `共 ${parsed.messages.length} 条对话消息`;
+      ? t("history.summary.assistantSub", {
+          text: cleanPreviewSnippet(assistantMessage.text, 90),
+        })
+      : t("history.summary.msgCountSub", { count: parsed.messages.length });
   return {
-    kindLabel: "对话同步",
+    kindLabel: t("history.summary.conversation"),
     badgeTone: "indigo",
     headline: cleanPreviewSnippet(primary.text, 120),
     subline: secondary,

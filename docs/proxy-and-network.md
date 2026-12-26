@@ -1,3 +1,5 @@
+[English](en/proxy-and-network.md) · **简体中文**
+
 # 有代理时如何连接 Cloud Memory Hub
 
 先保留原来的 Clash、Shadowrocket 或其他代理配置。Hub 需要直连还是经过代理，取决于你的服务地址：局域网、Tailscale 上的 NAS 通常直连；外网服务可能需要代理。安装检查会区分可用路径，不能把“配置已经写入”当成 Agent 已经连通。

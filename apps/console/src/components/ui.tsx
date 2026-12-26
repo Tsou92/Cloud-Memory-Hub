@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { getActiveLocale, t } from "../i18n";
 
 export type Tone =
   | "indigo"
@@ -39,21 +40,23 @@ export function layerMeta(layer: string | null | undefined): {
   label: string;
   tone: Tone;
 } {
-  if (!layer) return { label: "长期记忆", tone: "indigo" };
-  return MEMORY_LAYER_META[layer] ?? { label: layer, tone: "neutral" };
+  if (!layer) return { label: t("ui.layer.default"), tone: "indigo" };
+  const entry = MEMORY_LAYER_META[layer];
+  if (!entry) return { label: layer, tone: "neutral" };
+  return { label: t(`ui.layer.${layer}`), tone: entry.tone };
 }
 
 export function formatTimestamp(
   secondsOrIso: number | string | null | undefined,
 ): string {
   if (secondsOrIso === null || secondsOrIso === undefined || secondsOrIso === "")
-    return "时间未知";
+    return t("ui.time.unknown");
   const date =
     typeof secondsOrIso === "number"
       ? new Date(secondsOrIso * 1000)
       : new Date(secondsOrIso);
-  if (!Number.isFinite(date.getTime())) return "时间未知";
-  return date.toLocaleString("zh-CN", {
+  if (!Number.isFinite(date.getTime())) return t("ui.time.unknown");
+  return date.toLocaleString(getActiveLocale() === "en" ? "en-US" : "zh-CN", {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
@@ -65,13 +68,13 @@ export function formatFullTimestamp(
   secondsOrIso: number | string | null | undefined,
 ): string {
   if (secondsOrIso === null || secondsOrIso === undefined || secondsOrIso === "")
-    return "暂无记录";
+    return t("ui.time.none");
   const date =
     typeof secondsOrIso === "number"
       ? new Date(secondsOrIso * 1000)
       : new Date(secondsOrIso);
-  if (!Number.isFinite(date.getTime())) return "暂无记录";
-  return date.toLocaleString("zh-CN");
+  if (!Number.isFinite(date.getTime())) return t("ui.time.none");
+  return date.toLocaleString(getActiveLocale() === "en" ? "en-US" : "zh-CN");
 }
 
 export function Button({
@@ -160,8 +163,8 @@ export function Select({
   options,
   onChange,
   disabled = false,
-  placeholder = "请选择…",
-  emptyMessage = "暂无可选项",
+  placeholder,
+  emptyMessage,
   ariaLabel,
   listboxLabel,
   className = "",
@@ -177,6 +180,8 @@ export function Select({
   listboxLabel?: string;
   className?: string;
 }) {
+  const resolvedPlaceholder = placeholder ?? t("ui.select.placeholder");
+  const resolvedEmptyMessage = emptyMessage ?? t("ui.select.empty");
   const generatedId = useId();
   const listboxId = `${generatedId}-listbox`;
   const optionId = (index: number) => `${generatedId}-opt-${index}`;
@@ -447,7 +452,7 @@ export function Select({
                   );
                 })
               ) : (
-                <p className="cmh-select__empty">{emptyMessage}</p>
+                <p className="cmh-select__empty">{resolvedEmptyMessage}</p>
               )}
             </div>
           </div>,
@@ -480,9 +485,9 @@ export function Select({
       >
         <span
           className={`cmh-select__value${selectedOption ? "" : " is-placeholder"}`}
-          title={selectedOption ? selectedOption.label : placeholder}
+          title={selectedOption ? selectedOption.label : resolvedPlaceholder}
         >
-          {selectedOption ? selectedOption.label : placeholder}
+          {selectedOption ? selectedOption.label : resolvedPlaceholder}
         </span>
         <ChevronDown
           size={15}
@@ -554,7 +559,7 @@ export function Modal({
           <button
             type="button"
             className="cmh-icon-btn"
-            aria-label="关闭弹窗"
+            aria-label={t("ui.modal.close")}
             disabled={busy}
             onClick={onClose}
           >
@@ -623,7 +628,7 @@ export function Drawer({
             <button
               type="button"
               className="cmh-icon-btn"
-              aria-label="关闭详情面板"
+              aria-label={t("ui.drawer.close")}
               onClick={onClose}
             >
               <X size={18} />
@@ -639,7 +644,7 @@ export function Drawer({
 export function CopyBlock({
   label,
   code,
-  copyLabel = "复制",
+  copyLabel,
   onCopied,
 }: {
   label?: string;
@@ -647,6 +652,7 @@ export function CopyBlock({
   copyLabel?: string;
   onCopied?(ok: boolean): void;
 }) {
+  const resolvedCopyLabel = copyLabel ?? t("ui.copy.label");
   const [copied, setCopied] = useState(false);
   async function handleCopy() {
     try {
@@ -662,14 +668,14 @@ export function CopyBlock({
   return (
     <div className="cmh-codeblock">
       <div className="cmh-codeblock__bar">
-        <span>{label ?? "命令 / 内容"}</span>
+        <span>{label ?? t("ui.copy.defaultTitle")}</span>
         <button
           type="button"
           className="cmh-btn cmh-btn--ghost cmh-btn--sm"
           onClick={() => void handleCopy()}
         >
           {copied ? <Check size={14} /> : <Copy size={14} />}
-          {copied ? "已复制" : copyLabel}
+          {copied ? t("ui.copy.copied") : resolvedCopyLabel}
         </button>
       </div>
       <pre>

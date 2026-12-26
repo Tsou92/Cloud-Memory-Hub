@@ -51,27 +51,27 @@ export interface ForgetResult {
   suppressed_count: number;
 }
 
-const messages: Record<string, string> = {
-  governance_preview_changed:
-    "影响范围已变化，本次尚未执行。请重新预览后再确认。",
-  governance_selection_not_found: "这条记忆已不可处理，请刷新当前项目。",
-  governance_scope_not_found: "当前项目已不存在，请重新选择项目。",
-  governance_reference_unresolved: "部分来源关系不完整，暂时无法确认影响范围。",
-  governance_forget_kind_unsupported:
-    "影响范围包含暂不支持忘记的工作或编程记录。",
-  governance_derivation_unmodeled:
-    "当前项目有尚未覆盖的派生记录，服务暂不能执行忘记。",
-  governance_preview_busy: "服务正在检查其他记录，请稍后重新预览。",
-  administrator_required: "管理员登录已失效，请重新登录后继续。",
-  authentication_required: "管理员登录已失效，请重新登录后继续。",
-  origin_required: "请从已配置的 Hub 管理地址打开页面后重试。",
+import { t } from "../i18n";
+
+const messageKeys: Record<string, string> = {
+  governance_preview_changed: "errors.governance.governance_preview_changed",
+  governance_selection_not_found: "errors.governance.governance_selection_not_found",
+  governance_scope_not_found: "errors.governance.governance_scope_not_found",
+  governance_reference_unresolved: "errors.governance.governance_reference_unresolved",
+  governance_forget_kind_unsupported: "errors.governance.governance_forget_kind_unsupported",
+  governance_derivation_unmodeled: "errors.governance.governance_derivation_unmodeled",
+  governance_preview_busy: "errors.governance.governance_preview_busy",
+  administrator_required: "errors.governance.administrator_required",
+  authentication_required: "errors.governance.authentication_required",
+  origin_required: "errors.governance.origin_required",
 };
 
 export class GovernanceError extends Error {
   constructor(readonly code: string) {
     super(
-      messages[code] ??
-        "服务未确认操作结果。请保留此页面并核对原操作，不要重复创建请求。",
+      Object.hasOwn(messageKeys, code)
+        ? t(messageKeys[code])
+        : t("errors.governance.fallback"),
     );
   }
 }
@@ -113,7 +113,7 @@ async function request(path: string, body: unknown, signal?: AbortSignal) {
       /* Do not echo response bodies. */
     }
     throw new GovernanceError(
-      typeof code === "string" && code in messages ? code : "request_failed",
+      typeof code === "string" && Object.hasOwn(messageKeys, code) ? code : "request_failed",
     );
   }
   try {

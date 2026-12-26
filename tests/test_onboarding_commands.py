@@ -2,6 +2,7 @@
 
 import ast
 import http.server
+import importlib.util
 import json
 import os
 import shutil
@@ -21,6 +22,18 @@ from test_onboarding_bootstrap import (
 )
 
 SOURCE = Path(__file__).resolve().parents[1] / "apps/hub/src/cloud_memory_hub/onboarding_api.py"
+I18N_SOURCE = Path(__file__).resolve().parents[1] / "apps/hub/src/cloud_memory_hub/web_i18n.py"
+
+
+def _load_connect_messages() -> dict[str, dict[str, str]]:
+    spec = importlib.util.spec_from_file_location("cmh_web_i18n_for_test", I18N_SOURCE)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Unable to load {I18N_SOURCE}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.connect_client_messages()
+
+
 NODE_HARNESS = """
 const vm = require('node:vm');
 const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
@@ -92,7 +105,7 @@ def bootstrap_server(mode, windows, *, expect_managed=None):
 
 @unittest.skipUnless(shutil.which("node"), "Command generation needs a JavaScript runtime")
 class CopiedCommandTests(unittest.TestCase):
-    def instructions(self, origin, *, windows, agent="codex", device=False):
+    def instructions(self, origin, *, windows, agent="codex", device=False, locale="zh-CN"):
         assignment = next(
             node
             for node in ast.parse(SOURCE.read_text(encoding="utf-8")).body
@@ -106,7 +119,12 @@ class CopiedCommandTests(unittest.TestCase):
             and isinstance(node.targets[0], ast.Name)
             and node.targets[0].id in {"HUB_SHELL_FETCH", "HUB_POWERSHELL_FETCH"}
         }
+        messages_json = json.dumps(_load_connect_messages(), ensure_ascii=False).replace(
+            "<", "\\u003c"
+        )
         script = ast.literal_eval(assignment.value).replace("__ORIGIN__", json.dumps(origin))
+        script = script.replace("__MESSAGES__", messages_json)
+        script = script.replace("__INITIAL_LANG__", json.dumps(locale))
         script = script.replace("__CMH_HUB_SHELL_FETCH__", json.dumps(values["HUB_SHELL_FETCH"]))
         script = script.replace(
             "__CMH_HUB_POWERSHELL_FETCH__", json.dumps(values["HUB_POWERSHELL_FETCH"])
@@ -204,6 +222,18 @@ class CopiedCommandTests(unittest.TestCase):
         self.assertIn("完全退出", dsh["capability"])
         self.assertEqual(dsh["prompt"], "")
         self.assertIn("-Agent dsh", dsh["command"])
+
+    def test_english_locale_keeps_copied_commands_identical(self):
+        origin = "https://example.invalid"
+        for windows in (False, True):
+            zh = self.instructions(origin, windows=windows, locale="zh-CN")
+            en = self.instructions(origin, windows=windows, locale="en")
+            self.assertEqual(en["command"], zh["command"])
+            self.assertIn("Follow this Cloud Memory Hub connect page", en["prompt"])
+            if windows:
+                self.assertIn("MCP", en["capability"])
+            else:
+                self.assertIn("project hooks", en["capability"])
 
     def check_download(self, *, windows, powershell_runtime=None):
         for mode in ("not_found", "partial", "empty", "redirect", "complete", "installer_failure"):

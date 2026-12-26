@@ -9,6 +9,7 @@ import {
   hubErrorMessage,
   readHub,
 } from "../api/hub-api";
+import { useI18n } from "../i18n/I18nContext";
 import { Badge, Button, CopyBlock, Drawer, formatFullTimestamp } from "./ui";
 
 export function OriginalDrawer({
@@ -24,6 +25,7 @@ export function OriginalDrawer({
   initialItem?: HubItem | null;
   onClose(): void;
 }) {
+  const { t } = useI18n();
   const [item, setItem] = useState<HubItem | null>(initialItem);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -106,12 +108,12 @@ export function OriginalDrawer({
   return (
     <Drawer
       open={Boolean(recordId)}
-      title="原始记录详情"
-      subtitle={recordId ? `记录编号：${recordId}` : undefined}
+      title={t("drawer.original.title")}
+      subtitle={recordId ? t("drawer.original.subtitle", { id: recordId }) : undefined}
       onClose={onClose}
       actions={
         parsed ? (
-          <div className="cmh-segmented" role="tablist" aria-label="视图模式">
+          <div className="cmh-segmented" role="tablist" aria-label={t("drawer.original.viewMode")}>
             <button
               type="button"
               role="tab"
@@ -119,7 +121,7 @@ export function OriginalDrawer({
               className={mode === "readable" ? "is-active" : ""}
               onClick={() => setMode("readable")}
             >
-              结构化阅读
+              {t("drawer.original.tabReadable")}
             </button>
             <button
               type="button"
@@ -128,7 +130,7 @@ export function OriginalDrawer({
               className={mode === "raw" ? "is-active" : ""}
               onClick={() => setMode("raw")}
             >
-              原始信封
+              {t("drawer.original.tabRaw")}
             </button>
           </div>
         ) : undefined
@@ -136,7 +138,7 @@ export function OriginalDrawer({
     >
       {loading ? (
         <p role="status" className="cmh-muted">
-          正在读取原始归档记录…
+          {t("drawer.original.loading")}
         </p>
       ) : error ? (
         <p role="alert" className="cmh-alert cmh-alert--danger">
@@ -146,39 +148,43 @@ export function OriginalDrawer({
         <div className="cmh-stack">
           <div className="cmh-meta-grid">
             <div>
-              <span>记录类型</span>
+              <span>{t("drawer.original.kindLabel")}</span>
               <strong>
                 <Badge tone={summary?.badgeTone ?? "neutral"}>
-                  {summary?.kindLabel ?? "原始记录"}
+                  {summary?.kindLabel ?? t("drawer.original.defaultKind")}
                 </Badge>
               </strong>
             </div>
             <div>
-              <span>接纳时间</span>
+              <span>{t("drawer.original.acceptedAt")}</span>
               <strong className="cmh-mono">
                 {formatFullTimestamp(item.memory_at)}
               </strong>
             </div>
             <div>
-              <span>来源标识</span>
-              <strong className="cmh-mono">{item.source || "未标记"}</strong>
+              <span>{t("drawer.original.sourceId")}</span>
+              <strong className="cmh-mono">
+                {item.source || t("drawer.original.untagged")}
+              </strong>
             </div>
             <div>
-              <span>会话 ID</span>
-              <strong className="cmh-mono">{item.session_id || "未提供"}</strong>
+              <span>{t("drawer.original.sessionId")}</span>
+              <strong className="cmh-mono">
+                {item.session_id || t("drawer.original.notProvided")}
+              </strong>
             </div>
           </div>
 
           {item.next_content_offset !== null ? (
             <div className="cmh-alert cmh-alert--amber">
-              <span>当前展示前段内容，完整结构化解析需加载完全部正文后生效。</span>
+              <span>{t("drawer.original.truncatedNotice")}</span>
               <Button
                 size="sm"
                 variant="secondary"
                 loading={loadingMore}
                 onClick={() => void loadMore()}
               >
-                继续读取后续正文
+                {t("drawer.original.loadMore")}
               </Button>
             </div>
           ) : null}
@@ -187,9 +193,9 @@ export function OriginalDrawer({
             <ReadableOriginalView display={parsed} />
           ) : (
             <CopyBlock
-              label="完整原始归档内容"
+              label={t("drawer.original.rawBlockLabel")}
               code={item.content}
-              copyLabel="复制原文"
+              copyLabel={t("drawer.original.copyRaw")}
             />
           )}
         </div>
@@ -199,10 +205,11 @@ export function OriginalDrawer({
 }
 
 export function ReadableOriginalView({ display }: { display: HistoryDisplay }) {
+  const { t } = useI18n();
   if (display.kind === "remember") {
     return (
       <div className="cmh-panel cmh-panel--inset">
-        <div className="cmh-panel__eyebrow">Agent 显式提交内容</div>
+        <div className="cmh-panel__eyebrow">{t("drawer.original.rememberEyebrow")}</div>
         <p className="cmh-prose">{display.text}</p>
       </div>
     );
@@ -212,17 +219,17 @@ export function ReadableOriginalView({ display }: { display: HistoryDisplay }) {
     return (
       <div className="cmh-handoff-card">
         <div className="cmh-handoff-section">
-          <h4>任务目标</h4>
+          <h4>{t("drawer.original.handoffGoal")}</h4>
           <p className="cmh-prose">{doc.goal}</p>
         </div>
         <div className="cmh-handoff-section">
-          <h4>当前进展</h4>
+          <h4>{t("drawer.original.handoffState")}</h4>
           <p className="cmh-prose">{doc.state}</p>
         </div>
         <div className="cmh-handoff-cols">
-          <HandoffGroup title="已定决策" items={doc.decisions} />
-          <HandoffGroup title="下一步计划" items={doc.next_steps} />
-          <HandoffGroup title="当前阻碍" items={doc.blockers} />
+          <HandoffGroup title={t("drawer.original.handoffDecisions")} items={doc.decisions} />
+          <HandoffGroup title={t("drawer.original.handoffNext")} items={doc.next_steps} />
+          <HandoffGroup title={t("drawer.original.handoffBlockers")} items={doc.blockers} />
         </div>
       </div>
     );
@@ -231,9 +238,9 @@ export function ReadableOriginalView({ display }: { display: HistoryDisplay }) {
     <div className="cmh-transcript">
       {display.messages.map((msg, idx) => {
         const roleMeta = {
-          user: { label: "用户", tone: "indigo" as const },
-          assistant: { label: "助手", tone: "emerald" as const },
-          tool: { label: "工具", tone: "neutral" as const },
+          user: { label: t("drawer.original.roleUser"), tone: "indigo" as const },
+          assistant: { label: t("drawer.original.roleAssistant"), tone: "emerald" as const },
+          tool: { label: t("drawer.original.roleTool"), tone: "neutral" as const },
         }[msg.role];
         return (
           <div
@@ -252,6 +259,7 @@ export function ReadableOriginalView({ display }: { display: HistoryDisplay }) {
 }
 
 function HandoffGroup({ title, items }: { title: string; items: string[] }) {
+  const { t } = useI18n();
   return (
     <div className="cmh-handoff-group">
       <h5>{title}</h5>
@@ -262,7 +270,7 @@ function HandoffGroup({ title, items }: { title: string; items: string[] }) {
           ))}
         </ul>
       ) : (
-        <p className="cmh-muted">未记录</p>
+        <p className="cmh-muted">{t("drawer.original.notRecorded")}</p>
       )}
     </div>
   );

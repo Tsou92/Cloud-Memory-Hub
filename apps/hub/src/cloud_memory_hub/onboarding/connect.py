@@ -34,6 +34,7 @@ from pathlib import Path, PurePosixPath
 
 MAX_BYTES = 1024 * 1024
 MAX_LINK_BYTES = 4096
+PROJECT_ACCESS_PERMISSIONS = ("events:write", "history:read", "memory:read")
 CLIENT_RELEASE_TAG = None  # CMH_RELEASE_TAG_PLACEHOLDER
 CLIENT_RELEASE_ROOT = "Library/Application Support/CloudMemoryHub/client-releases"
 CLIENT_RELEASE_ORIGIN = "https://github.com/Tsou92/Cloud-Memory-Hub/releases/download"
@@ -859,7 +860,7 @@ def verify_remote(remote, bundle, token):
             and g.get("scope_id") == bundle["scope_id"]
             and isinstance(g.get("permissions"), list)
             and all(isinstance(item, str) for item in g["permissions"])
-            and {"events:write", "memory:read", "history:read"}.issubset(g["permissions"])
+            and set(PROJECT_ACCESS_PERMISSIONS).issubset(g["permissions"])
             for g in device["grants"]
         )
     ):

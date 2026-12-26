@@ -28,6 +28,7 @@ import {
   updateModelProfile,
 } from "../../api/model-profiles";
 import { Badge, Button, EmptyState, Modal, Select, Switch } from "../../components/ui";
+import { useI18n } from "../../i18n/I18nContext";
 
 const PRESETS: {
   label: string;
@@ -54,37 +55,38 @@ const PRESETS: {
     placeholderModel: "gpt-4.1-mini",
   },
   {
-    label: "Gemini (OpenAI 兼容)",
+    label: "Gemini (OpenAI)",
     provider: "openai_compatible",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
     placeholderModel: "gemini-2.5-flash",
   },
   {
-    label: "本地 Ollama",
+    label: "Ollama",
     provider: "ollama",
     baseUrl: "http://host.docker.internal:11434",
     placeholderModel: "qwen2.5:14b",
   },
 ];
 
-const PROVIDER_LABELS: Record<ProviderKind, string> = {
-  openai_compatible: "OpenAI 兼容接口",
-  anthropic: "Anthropic Messages",
-  ollama: "Ollama 本地接口",
-  hy_default: "内置默认接口",
-  local_onnx: "本地 ONNX",
+const PROVIDER_KEYS: Record<ProviderKind, string> = {
+  openai_compatible: "model.provider.openai_compatible",
+  anthropic: "model.provider.anthropic",
+  ollama: "model.provider.ollama",
+  hy_default: "model.provider.hy_default",
+  local_onnx: "model.provider.local_onnx",
 };
 
-const STAGE_LABELS: Record<string, string> = {
-  endpoint: "服务端点连接",
-  provider: "协议兼容握手",
-  authentication: "API 密钥鉴权",
-  model: "模型生成响应",
-  structured_output: "JSON 结构化输出",
-  embedding: "检索向量就绪",
+const STAGE_KEYS: Record<string, string> = {
+  endpoint: "model.stage.endpoint",
+  provider: "model.stage.provider",
+  authentication: "model.stage.authentication",
+  model: "model.stage.model",
+  structured_output: "model.stage.structured_output",
+  embedding: "model.stage.embedding",
 };
 
 export function ModelSettingsTab() {
+  const { t } = useI18n();
   const [profiles, setProfiles] = useState<ModelProfile[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -125,12 +127,12 @@ export function ModelSettingsTab() {
       setError(
         reason instanceof ModelApiError
           ? reason.message
-          : "无法读取模型配置，请检查服务连接。",
+          : t("model.loadErr"),
       );
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void loadAll();
@@ -144,15 +146,13 @@ export function ModelSettingsTab() {
       const saved = await setSedimentation(next);
       setSedimentationState(saved.enabled);
       setNotice(
-        saved.enabled
-          ? "已开启自动记忆整理：新接纳的原文将由当前启用模型异步提炼。"
-          : "已暂停自动记忆整理：原文与任务交接仍正常保留，不再自动调用整理模型。",
+        saved.enabled ? t("model.sedOnNotice") : t("model.sedOffNotice"),
       );
     } catch (reason) {
       setError(
         reason instanceof ModelApiError
           ? reason.message
-          : "自动整理状态未能确认，请重试。",
+          : t("model.sedErr"),
       );
     } finally {
       setSedimentationBusy(false);
@@ -174,9 +174,9 @@ export function ModelSettingsTab() {
       setPendingProbeProfileId(readPendingProbe()?.profileId ?? null);
       const allOk = result.stages.every((s) => s.ok);
       if (allOk) {
-        setNotice(`模型「${profile.name}」连接测试全部通过！`);
+        setNotice(t("model.probeOk", { name: profile.name }));
       } else {
-        setError(`模型「${profile.name}」部分能力检查未通过，请查看下方分阶段诊断。`);
+        setError(t("model.probeWarn", { name: profile.name }));
       }
       await loadAll();
     } catch (reason) {
@@ -198,13 +198,13 @@ export function ModelSettingsTab() {
     setNotice("");
     try {
       await activateModelProfile(profile.profile_id);
-      setNotice(`已将「${profile.name}」设为当前启用模型。`);
+      setNotice(t("model.activateOk", { name: profile.name }));
       await loadAll();
     } catch (reason) {
       setError(
         reason instanceof ModelApiError
           ? reason.message
-          : "启用模型未完成，请先执行连接测试或检查密钥。",
+          : t("model.activateErr"),
       );
     } finally {
       setActivatingId(null);
@@ -217,14 +217,14 @@ export function ModelSettingsTab() {
     setError("");
     try {
       await deleteModelProfile(deletingTarget.profile_id);
-      setNotice(`已删除模型配置「${deletingTarget.name}」。`);
+      setNotice(t("model.deleteOk", { name: deletingTarget.name }));
       setDeletingTarget(null);
       await loadAll();
     } catch (reason) {
       setError(
         reason instanceof ModelApiError
           ? reason.message
-          : "删除模型未完成，请重试。",
+          : t("model.deleteErr"),
       );
       setDeletingTarget(null);
     } finally {
@@ -235,23 +235,21 @@ export function ModelSettingsTab() {
   return (
     <div className="cmh-stack">
       {/* Sedimentation Toggle Card */}
-      <section className="cmh-panel cmh-setting-banner" aria-label="自动记忆整理开关">
+      <section className="cmh-panel cmh-setting-banner" aria-label={t("model.toggleAria")}>
         <div>
-          <h3>自动提炼长期记忆</h3>
-          <p>
-            开启后，Hub 会使用下方「已启用」的模型将接纳的对话原文整理为结构化长期记忆。关闭后仍可正常同步会话摘要与任务交接，不消耗外部模型额度。
-          </p>
+          <h3>{t("model.toggleTitle")}</h3>
+          <p>{t("model.toggleDesc")}</p>
         </div>
         <div className="cmh-inline-actions">
           <Badge tone={sedimentation ? "emerald" : "neutral"}>
             {sedimentation === null
-              ? "读取中"
+              ? t("model.sedLoading")
               : sedimentation
-                ? "自动整理已开启"
-                : "已暂停"}
+                ? t("model.sedOn")
+                : t("model.sedOff")}
           </Badge>
           <Switch
-            label="自动提炼长期记忆"
+            label={t("model.toggleTitle")}
             checked={Boolean(sedimentation)}
             disabled={sedimentation === null || sedimentationBusy}
             onChange={(next) => void toggleSedimentation(next)}
@@ -272,15 +270,15 @@ export function ModelSettingsTab() {
 
       {/* Probe Result Diagnostics Card */}
       {probeResult ? (
-        <section className="cmh-panel cmh-panel--inset" aria-label="模型连接测试结果">
+        <section className="cmh-panel cmh-panel--inset" aria-label={t("model.probeAria")}>
           <div className="cmh-panel__header">
-            <h3>最近一次连接测试诊断</h3>
+            <h3>{t("model.probeTitle")}</h3>
             <Button
               variant="ghost"
               size="sm"
               onClick={() => setProbeResult(null)}
             >
-              收起
+              {t("model.collapse")}
             </Button>
           </div>
           <ul className="cmh-probe-stages">
@@ -291,7 +289,7 @@ export function ModelSettingsTab() {
                 ) : (
                   <XCircle size={16} className="cmh-text-danger" />
                 )}
-                <strong>{STAGE_LABELS[st.stage] ?? st.stage}</strong>
+                <strong>{STAGE_KEYS[st.stage] ? t(STAGE_KEYS[st.stage]) : st.stage}</strong>
                 <code className="cmh-mono">{st.code}</code>
                 <span className="cmh-mono cmh-muted">{st.latency_ms} ms</span>
               </li>
@@ -301,11 +299,11 @@ export function ModelSettingsTab() {
       ) : null}
 
       {/* Model Profiles List */}
-      <section className="cmh-panel" aria-label="模型配置列表">
+      <section className="cmh-panel" aria-label={t("model.listAria")}>
         <div className="cmh-panel__header">
           <div>
-            <h2>模型服务配置 ({profiles.length})</h2>
-            <p>API 密钥加密存储在 NAS 私有配置卷中，保存后永不向网页回显明文</p>
+            <h2>{t("model.listHeading", { count: profiles.length })}</h2>
+            <p>{t("model.listSub")}</p>
           </div>
           <div className="cmh-inline-actions">
             <Button
@@ -314,7 +312,8 @@ export function ModelSettingsTab() {
               disabled={loading}
               onClick={() => void loadAll()}
             >
-              <RefreshCw size={14} className={loading ? "cmh-spin" : ""} /> 刷新
+              <RefreshCw size={14} className={loading ? "cmh-spin" : ""} />{" "}
+              {t("model.refreshBtn")}
             </Button>
             <Button
               variant="primary"
@@ -324,18 +323,18 @@ export function ModelSettingsTab() {
                 setEditorOpen(true);
               }}
             >
-              <Plus size={14} /> 添加模型配置
+              <Plus size={14} /> {t("model.addBtn")}
             </Button>
           </div>
         </div>
 
         {loading && profiles.length === 0 ? (
-          <p className="cmh-muted">正在加载模型配置…</p>
+          <p className="cmh-muted">{t("model.loading")}</p>
         ) : profiles.length === 0 ? (
           <EmptyState
             icon={<Cpu size={24} />}
-            title="尚未添加记忆整理模型"
-            description="支持 DeepSeek、Anthropic Claude、OpenAI、Gemini 等兼容接口；默认检索向量由容器内置本地模型提供，无需额外配置 Embedding Key。"
+            title={t("model.emptyTitle")}
+            description={t("model.emptyDesc")}
             actions={
               <Button
                 variant="primary"
@@ -344,7 +343,7 @@ export function ModelSettingsTab() {
                   setEditorOpen(true);
                 }}
               >
-                <Plus size={15} /> 添加第一个模型配置
+                <Plus size={15} /> {t("model.addFirst")}
               </Button>
             }
           />
@@ -362,21 +361,27 @@ export function ModelSettingsTab() {
                       <h3>{prof.name}</h3>
                       {prof.is_active ? (
                         <Badge tone="emerald" dot>
-                          当前启用
+                          {t("model.activeBadge")}
                         </Badge>
                       ) : (
-                        <Badge tone="neutral">备用</Badge>
+                        <Badge tone="neutral">{t("model.standbyBadge")}</Badge>
                       )}
                       <Badge tone="indigo">
-                        {PROVIDER_LABELS[prof.provider_kind] ?? prof.provider_kind}
+                        {PROVIDER_KEYS[prof.provider_kind]
+                          ? t(PROVIDER_KEYS[prof.provider_kind])
+                          : prof.provider_kind}
                       </Badge>
                       <Badge tone={prof.has_api_key ? "blue" : "amber"}>
-                        {prof.has_api_key ? "密钥已保存" : "无 API 密钥"}
+                        {prof.has_api_key ? t("model.keySaved") : t("model.noKey")}
                       </Badge>
                     </div>
                     <div className="cmh-model-card__meta cmh-mono">
-                      <span>模型：{prof.model}</span>
-                      <span>端点：{prof.base_url || "默认端点"}</span>
+                      <span>{t("model.metaModel", { model: prof.model })}</span>
+                      <span>
+                        {t("model.metaEndpoint", {
+                          url: prof.base_url || t("model.defaultEndpoint"),
+                        })}
+                      </span>
                       <span>r{prof.revision}</span>
                     </div>
                   </div>
@@ -389,7 +394,7 @@ export function ModelSettingsTab() {
                       onClick={() => void handleProbe(prof)}
                     >
                       <Play size={13} />
-                      {hasPendingProbe ? "核对测试结果" : "测试连接"}
+                      {hasPendingProbe ? t("model.checkBtn") : t("model.testBtn")}
                     </Button>
                     {!prof.is_active ? (
                       <Button
@@ -398,7 +403,7 @@ export function ModelSettingsTab() {
                         loading={activatingId === prof.profile_id}
                         onClick={() => void handleActivate(prof)}
                       >
-                        设为启用
+                        {t("model.activateBtn")}
                       </Button>
                     ) : null}
                     <Button
@@ -409,7 +414,7 @@ export function ModelSettingsTab() {
                         setEditorOpen(true);
                       }}
                     >
-                      <Edit3 size={14} /> 编辑
+                      <Edit3 size={14} /> {t("model.editBtn")}
                     </Button>
                     {!prof.is_active ? (
                       <Button
@@ -417,7 +422,7 @@ export function ModelSettingsTab() {
                         size="sm"
                         onClick={() => setDeletingTarget(prof)}
                       >
-                        <Trash2 size={14} /> 删除
+                        <Trash2 size={14} /> {t("model.deleteBtn")}
                       </Button>
                     ) : null}
                   </div>
@@ -434,15 +439,15 @@ export function ModelSettingsTab() {
         onClose={() => setEditorOpen(false)}
         onSaved={async (saved) => {
           setEditorOpen(false);
-          setNotice(`模型配置「${saved.name}」已保存，建议点击「测试连接」验证可用性。`);
+          setNotice(t("model.savedNotice", { name: saved.name }));
           await loadAll();
         }}
       />
 
       <Modal
         open={Boolean(deletingTarget)}
-        title="确认删除模型配置？"
-        subtitle="删除操作会一并移除该配置关联的加密 API 密钥"
+        title={t("model.delTitle")}
+        subtitle={t("model.delSub")}
         busy={deleting}
         onClose={() => setDeletingTarget(null)}
         footer={
@@ -452,20 +457,23 @@ export function ModelSettingsTab() {
               disabled={deleting}
               onClick={() => setDeletingTarget(null)}
             >
-              取消
+              {t("model.delCancel")}
             </Button>
             <Button
               variant="danger"
               loading={deleting}
               onClick={() => void confirmDelete()}
             >
-              确认删除
+              {t("model.delConfirm")}
             </Button>
           </div>
         }
       >
         <p className="cmh-prose-sm">
-          确定要删除模型配置「{deletingTarget?.name}」（{deletingTarget?.model}）吗？
+          {t("model.delBody", {
+            name: deletingTarget?.name ?? "",
+            model: deletingTarget?.model ?? "",
+          })}
         </p>
       </Modal>
     </div>
@@ -483,6 +491,7 @@ function ModelProfileEditorModal({
   onClose(): void;
   onSaved(profile: ModelProfile): Promise<void>;
 }) {
+  const { t } = useI18n();
   const [name, setName] = useState("");
   const [providerKind, setProviderKind] =
     useState<ProviderKind>("openai_compatible");
@@ -516,7 +525,7 @@ function ModelProfileEditorModal({
       setMaxConcurrency(String(existing.max_concurrency ?? 2));
       setDisableThinking(Boolean(existing.disable_thinking));
     } else {
-      setName("DeepSeek 记忆提炼");
+      setName(t("model.defaultName", { label: "DeepSeek" }));
       setProviderKind("openai_compatible");
       setBaseUrl("https://api.deepseek.com/v1");
       setModel("deepseek-chat");
@@ -524,7 +533,7 @@ function ModelProfileEditorModal({
       setMaxConcurrency("2");
       setDisableThinking(false);
     }
-  }, [open, existing]);
+  }, [open, existing, t]);
 
   async function fetchCandidates() {
     if (!baseUrl.trim() || catalogBusy) return;
@@ -549,15 +558,15 @@ function ModelProfileEditorModal({
         if (res.models.length > 0 && !model.trim()) {
           setModel(res.models[0].id);
         }
-        setCatalogMsg(`已获取 ${res.models.length} 个候选模型，可在下方选择或手动填写。`);
+        setCatalogMsg(t("model.catalogOk", { count: res.models.length }));
       } else {
-        setCatalogMsg(`服务端返回状态：${res.code}（仍可直接手填模型名称）`);
+        setCatalogMsg(t("model.catalogCode", { code: res.code }));
       }
     } catch (reason) {
       setError(
         reason instanceof ModelApiError
           ? reason.message
-          : "获取模型列表失败，可直接手动输入模型 ID。",
+          : t("model.catalogErr"),
       );
     } finally {
       setCatalogBusy(false);
@@ -577,7 +586,7 @@ function ModelProfileEditorModal({
       concurrency < 1 ||
       concurrency > 32
     ) {
-      setError("超时须为 1–600 秒整数，并发上限须为 1–32 整数。");
+      setError(t("model.validationErr"));
       return;
     }
 
@@ -610,7 +619,7 @@ function ModelProfileEditorModal({
       setError(
         reason instanceof ModelApiError
           ? reason.message
-          : "保存模型配置未完成，请核对各字段。",
+          : t("model.saveErr"),
       );
     } finally {
       setSaving(false);
@@ -622,14 +631,18 @@ function ModelProfileEditorModal({
       open={open}
       width="lg"
       busy={saving}
-      title={existing ? `编辑模型配置：${existing.name}` : "添加记忆整理模型"}
-      subtitle="默认检索向量使用内置离线模型，此处仅需填写文本生成模型配置"
+      title={
+        existing
+          ? t("model.editorTitleEdit", { name: existing.name })
+          : t("model.editorTitleNew")
+      }
+      subtitle={t("model.editorSub")}
       onClose={onClose}
     >
       <form className="cmh-stack" onSubmit={(e) => void handleSubmit(e)}>
         {!existing ? (
           <div className="cmh-field">
-            <span className="cmh-field__label">常用服务商快速填充</span>
+            <span className="cmh-field__label">{t("model.presetsLabel")}</span>
             <div className="cmh-agent-pills">
               {PRESETS.map((preset) => (
                 <button
@@ -637,7 +650,7 @@ function ModelProfileEditorModal({
                   type="button"
                   className="cmh-agent-pill"
                   onClick={() => {
-                    setName(`${preset.label} 记忆提炼`);
+                    setName(t("model.defaultName", { label: preset.label }));
                     setProviderKind(preset.provider);
                     setBaseUrl(preset.baseUrl);
                     setModel(preset.placeholderModel);
@@ -652,7 +665,7 @@ function ModelProfileEditorModal({
 
         <div className="cmh-two-col">
           <div className="cmh-field">
-            <label htmlFor="cmh-mp-name">配置显示名称</label>
+            <label htmlFor="cmh-mp-name">{t("model.nameLabel")}</label>
             <input
               id="cmh-mp-name"
               className="cmh-input"
@@ -664,16 +677,16 @@ function ModelProfileEditorModal({
           </div>
 
           <div className="cmh-field">
-            <label htmlFor="cmh-mp-provider">接口协议</label>
+            <label htmlFor="cmh-mp-provider">{t("model.providerLabel")}</label>
             <Select
               id="cmh-mp-provider"
-              listboxLabel="接口协议"
+              listboxLabel={t("model.providerLabel")}
               value={providerKind}
               disabled={saving || Boolean(existing)}
               options={[
-                { value: "openai_compatible", label: "OpenAI 兼容接口 (/v1/chat/completions)" },
-                { value: "anthropic", label: "Anthropic Messages (/v1/messages)" },
-                { value: "ollama", label: "Ollama 本地服务" },
+                { value: "openai_compatible", label: t("model.optOpenai") },
+                { value: "anthropic", label: t("model.optAnthropic") },
+                { value: "ollama", label: t("model.optOllama") },
               ]}
               onChange={(next) => setProviderKind(next as ProviderKind)}
             />
@@ -681,7 +694,7 @@ function ModelProfileEditorModal({
         </div>
 
         <div className="cmh-field">
-          <label htmlFor="cmh-mp-url">接口地址 (Base URL)</label>
+          <label htmlFor="cmh-mp-url">{t("model.urlLabel")}</label>
           <input
             id="cmh-mp-url"
             className="cmh-input cmh-mono"
@@ -694,7 +707,7 @@ function ModelProfileEditorModal({
 
         <div className="cmh-field">
           <label htmlFor="cmh-mp-key">
-            API Key {existing?.has_api_key ? "（留空则保持原已保存密钥不变）" : ""}
+            {t("model.keyLabel")} {existing?.has_api_key ? t("model.keyKeepHint") : ""}
           </label>
           <input
             id="cmh-mp-key"
@@ -710,7 +723,7 @@ function ModelProfileEditorModal({
 
         <div className="cmh-field">
           <div className="cmh-field__row">
-            <label htmlFor="cmh-mp-model">模型 ID (Model)</label>
+            <label htmlFor="cmh-mp-model">{t("model.modelLabel")}</label>
             <Button
               variant="ghost"
               size="sm"
@@ -718,15 +731,15 @@ function ModelProfileEditorModal({
               disabled={saving || !baseUrl.trim()}
               onClick={() => void fetchCandidates()}
             >
-              <ListFilter size={13} /> 从服务端拉取候选模型
+              <ListFilter size={13} /> {t("model.fetchModels")}
             </Button>
           </div>
           {catalogModels.length > 0 ? (
             <Select
-              ariaLabel="选择候选模型"
-              listboxLabel="候选模型列表"
+              ariaLabel={t("model.selectCandidateAria")}
+              listboxLabel={t("model.selectCandidateList")}
               className="cmh-mb-2"
-              placeholder="从已拉取的列表中选择…"
+              placeholder={t("model.selectCandidatePlaceholder")}
               disabled={saving}
               value={catalogModels.some((m) => m.id === model) ? model : ""}
               options={catalogModels.map((m) => ({
@@ -742,7 +755,7 @@ function ModelProfileEditorModal({
             id="cmh-mp-model"
             className="cmh-input cmh-mono"
             required
-            placeholder="例如：deepseek-chat 或 claude-sonnet-4-20250514"
+            placeholder={t("model.modelPlaceholder")}
             value={model}
             disabled={saving}
             onChange={(e) => setModel(e.target.value)}
@@ -751,10 +764,10 @@ function ModelProfileEditorModal({
         </div>
 
         <details className="cmh-CleanDetails">
-          <summary>高级调度参数（超时、并发与推理开关）</summary>
+          <summary>{t("model.advSummary")}</summary>
           <div className="cmh-two-col cmh-mt-3">
             <div className="cmh-field">
-              <label htmlFor="cmh-mp-timeout">单次请求超时（秒）</label>
+              <label htmlFor="cmh-mp-timeout">{t("model.timeoutLabel")}</label>
               <input
                 id="cmh-mp-timeout"
                 type="number"
@@ -766,7 +779,7 @@ function ModelProfileEditorModal({
               />
             </div>
             <div className="cmh-field">
-              <label htmlFor="cmh-mp-conc">最大并发请求数</label>
+              <label htmlFor="cmh-mp-conc">{t("model.concurrencyLabel")}</label>
               <input
                 id="cmh-mp-conc"
                 type="number"
@@ -784,7 +797,7 @@ function ModelProfileEditorModal({
               checked={disableThinking}
               onChange={(e) => setDisableThinking(e.target.checked)}
             />
-            <span>关闭推理思考链（适用于混合推理模型以降低整理延迟与 Token 开销）</span>
+            <span>{t("model.disableThinking")}</span>
           </label>
         </details>
 
@@ -796,7 +809,7 @@ function ModelProfileEditorModal({
 
         <div className="cmh-modal__inline-footer">
           <Button variant="ghost" onClick={onClose} disabled={saving}>
-            取消
+            {t("model.delCancel")}
           </Button>
           <Button
             type="submit"
@@ -804,7 +817,7 @@ function ModelProfileEditorModal({
             loading={saving}
             disabled={!name.trim() || !model.trim()}
           >
-            {existing ? "保存更新" : "创建配置"}
+            {existing ? t("model.saveUpdate") : t("model.createProfile")}
           </Button>
         </div>
       </form>

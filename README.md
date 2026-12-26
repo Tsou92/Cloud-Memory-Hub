@@ -29,10 +29,10 @@ Cloud Memory Hub is an open-source, self-hosted service deployable on a **NAS or
 
 <p align="center">
   <a href="https://memoryhub.tsounas.cn/index-en.html">Website</a> ·
-  <a href="AGENT_INSTALL.md">Agent-Assisted Setup</a> ·
+  <a href="AGENT_INSTALL.en.md">Agent-Assisted Setup</a> ·
   <a href="#first-time-deployment">First-Time Deployment</a> ·
   <a href="#mcp-setup">MCP Setup</a> ·
-  <a href="docs/client-installation.md">Client Guide</a> ·
+  <a href="docs/en/client-installation.md">Client Guide</a> ·
   <a href="https://github.com/Tsou92/Cloud-Memory-Hub/issues">Issues</a>
 </p>
 
@@ -60,17 +60,17 @@ Cloud Memory Hub is an open-source, self-hosted service deployable on a **NAS or
 
 ## First-Time Deployment
 
-**AI Agent-assisted deployment (recommended).** Share this repository URL or [AGENT_INSTALL.md](AGENT_INSTALL.md) directly with Claude Code / Codex / OpenCode / Antigravity / DeepSeek Harness / WorkBuddy / Hermes. The agent performs read-only checks on your local OS, Docker, and SSH NAS aliases, confirms once with you, and runs the official locked bootstrap scripts to complete deployment, pairing, and repository binding.
+**AI Agent-assisted deployment (recommended).** Share this repository URL or [AGENT_INSTALL.en.md](AGENT_INSTALL.en.md) directly with Claude Code / Codex / OpenCode / Antigravity / DeepSeek Harness / WorkBuddy / Hermes. The agent performs read-only checks on your local OS, Docker, and SSH NAS aliases, confirms once with you, and runs the official locked bootstrap scripts to complete deployment, pairing, and repository binding.
 
-**Apple Silicon Mac setup wizard.** Download `cloud-memory-hub-setup-<tag>-macos-arm64.zip` from a release containing wizard assets. Verify its checksum, extract it, open `Cloud Memory Hub.command`, and choose Local Docker or NAS. The wizard bundles Python, checks the selected path first, and guides you through missing prerequisites. [Latest Release Assets](https://github.com/Tsou92/Cloud-Memory-Hub/releases/latest) · [Usage & Local Build](docs/nas-installation.md#从干净电脑启动安装向导)
+**Apple Silicon Mac setup wizard.** Download `cloud-memory-hub-setup-<tag>-macos-arm64.zip` from a release containing wizard assets. Verify its checksum, extract it, open `Cloud Memory Hub.command`, and choose Local Docker or NAS. The wizard bundles Python, checks the selected path first, and guides you through missing prerequisites. [Latest Release Assets](https://github.com/Tsou92/Cloud-Memory-Hub/releases/latest) · [Usage & Local Build](docs/en/nas-installation.md#start-from-a-clean-computer-setup-wizard)
 
-**Windows NAS setup wizard.** Run the command below in PowerShell, then follow the prompts to enter your NAS SSH details and run preflight checks. Docker and Python do not need to be pre-installed on Windows. [Wizard Guide](docs/nas-installation.md#windows-nas-安装向导)
+**Windows NAS setup wizard.** Run the command below in PowerShell, then follow the prompts to enter your NAS SSH details and run preflight checks. Docker and Python do not need to be pre-installed on Windows. [Wizard Guide](docs/en/nas-installation.md#windows-nas-setup-wizard)
 
 ```powershell
 & ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Wizard
 ```
 
-Existing Hub instances can be upgraded in place. Releases that support managed background updates show available versions under **System Settings → Version Updates**. [GitHub Releases](https://github.com/Tsou92/Cloud-Memory-Hub/releases) · [Upgrade Guide](docs/development-runtime.md#已有实例升级保持配置和身份)
+Existing Hub instances can be upgraded in place. Releases that support managed background updates show available versions under **System Settings → Version Updates**. [GitHub Releases](https://github.com/Tsou92/Cloud-Memory-Hub/releases) · [Upgrade Guide](docs/en/troubleshooting.md#upgrade-existing-instance)
 
 <a id="在-nas-安装发行版"></a>
 <a id="one-command-nas-deployment"></a>
@@ -103,7 +103,7 @@ You can also send the command with your NAS address filled in to an agent capabl
 2. On the initialization page opened by the installer, enter `admin` and set your own password to enter the console.
 3. Open **Devices & Connections** in the console, click **Connect Computer**, and run the generated command to pair your device.
 
-The installer detects native Tailscale on the NAS or a single official Tailscale container. [First-Install Flags & Manual Deployment](docs/nas-installation.md) · [Upgrading Existing Instances](docs/development-runtime.md#已有实例升级保持配置和身份)
+The installer detects native Tailscale on the NAS or a single official Tailscale container. [First-Install Flags & Manual Deployment](docs/en/nas-installation.md) · [Upgrading Existing Instances](docs/en/troubleshooting.md#upgrade-existing-instance)
 
 <details>
 <summary>No NAS? Deploy to local Docker</summary>
@@ -132,9 +132,9 @@ Start Docker Engine or Docker Desktop using Linux containers. The default admin 
 
 1. **Generate a pairing command.** In the Hub under **Devices & Connections**, click **Connect Computer** to generate a pairing link for each computer.
 2. **Install the connector.** Run the generated one-line command on the target computer. The installer detects supported local agents automatically. Follow host prompts to review hooks or reload plugins.
-3. **Start a session.** Open any directory or blank session in a supported agent. The Hub recalls relevant memories for your prompt and syncs visible messages once the response finishes. Check recent hooks and Hub receipts in the console. See the [Client Guide](docs/client-installation.md).
+3. **Start a session.** Open any directory or blank session in a supported agent. The Hub recalls relevant memories for your prompt and syncs visible messages once the response finishes. Check recent hooks and Hub receipts in the console. See the [Client Guide](docs/en/client-installation.md).
 
-Session handoff transfers task context across turns. Generic MCP also exposes explicit read and handoff tools; see the [Client Guide](docs/client-installation.md) for local history import and per-host capture scope.
+Session handoff transfers task context across turns. Generic MCP also exposes explicit read and handoff tools; see the [Client Guide](docs/en/client-installation.md) for local history import and per-host capture scope.
 
 <a id="mcp-setup"></a>
 
@@ -174,7 +174,7 @@ command = "/path/to/installed/bin/cloud-memory-mcp"
 args = ["--config-file", "/path/to/private/agent.json"]
 ```
 
-Connection credentials are managed by the paired private configuration. Reload MCP or start a new session after editing. See [Client Guide](docs/client-installation.md) for remote HTTP MCP, Linux/Windows setup, and background retry delivery, and [Agent Access](docs/agent-access.md) for tool parameters and authorization.
+Connection credentials are managed by the paired private configuration. Reload MCP or start a new session after editing. See [Client Guide](docs/en/client-installation.md) for remote HTTP MCP, Linux/Windows setup, and background retry delivery, and [Agent Access](docs/agent-access.md) for tool parameters and authorization.
 
 </details>
 
@@ -192,15 +192,15 @@ Memory extraction requires a working model API. When using an external provider,
 
 ## 📚 Documentation
 
-> Note: Detailed documentation under `docs/` and `AGENT_INSTALL.md` is currently maintained in Chinese.
+> Note: Core installation, client setup, network proxy, and troubleshooting guides are available in both English and Chinese; ADRs and detailed verification logs are maintained in Chinese.
 
 | What you want to do | Where to go |
 | --- | --- |
-| First-time install, upgrade, or troubleshoot NAS | [Agent & NAS Installation](docs/nas-installation.md) · [Runtime Guide](docs/development-runtime.md) |
-| Connect agents or enable local source capture | [Client & Agent Setup](docs/client-installation.md) · [Automatic Recall](docs/agent-recall.md) |
-| Configure backups or restore history | [Backup & Recovery](docs/backup-and-recovery.md) |
-| See where data lives & when external APIs are called | [Data & Privacy](docs/data-and-privacy.md) |
-| Reset a forgotten admin password | [Reset Admin Password](docs/development-runtime.md#忘记管理员密码) |
+| First-time install, upgrade, or troubleshoot NAS | [Agent & NAS Installation](docs/en/nas-installation.md) · [Troubleshooting](docs/en/troubleshooting.md) · [Runtime Guide (ZH)](docs/development-runtime.md) |
+| Connect agents or enable proxy routing | [Client & Agent Setup](docs/en/client-installation.md) · [Proxy & Network](docs/en/proxy-and-network.md) · [Automatic Recall (ZH)](docs/agent-recall.md) |
+| Configure backups or restore history | [Backup, Drill & Restore](docs/en/troubleshooting.md#backup-export-drill-and-restore) · [Backup & Recovery (ZH)](docs/backup-and-recovery.md) |
+| See where data lives & when external APIs are called | [Data & Privacy (ZH)](docs/data-and-privacy.md) |
+| Reset a forgotten admin password | [Reset Admin Password](docs/en/troubleshooting.md#reset-admin-password) |
 | Check delivered vs. planned capabilities | [Release Plan](docs/release-plan.md) · [Requirements](docs/requirements.md) |
 | Contribute or report a security issue | [Contributing](CONTRIBUTING.md) · [Engineering](docs/engineering.md) · [Security](SECURITY.md) |
 

@@ -188,3 +188,11 @@ Linux CI 随后暴露本地来源根目录 inode 复用。继续复用固定 Cor
 补丁 0044 复用用户已确认的 Hub 控制台样式修改；复制基线、来源摘要与补丁 0043 后的 CSS 完全一致，原样接入滚动、表单和深色控件调整，仅对 Hub 模型表单菜单补充普通选项透明背景和浅色文字、让主按钮规则排除菜单项，并提高服务商按钮及菜单状态的局部选择器优先级，修复既有通用样式覆盖导致的深底深字和浅色按钮。不新增组件或接口，不改变原生客户端样式。
 
 2026-12-26 用量分项与问记忆审计（#82）继续复用固定上游 `one_memory.model_request_audit` 的 `ModelRequestAuditStore`、`model_request_audit` 表及无正文解析函数，不修改上游源码、不新建审计库；仅在 Hub 层新增 `AuditedAskTransport` 与基于 `cmh_event_receipts` 元数据的只读分类估算，设计与兼容性见 [ADR-0088](../adr/0088-usage-cost-split-and-ask-audit.md)。
+
+2026-12-26 内部备份静态加密评估与校验／演练状态展示（#84）继续复用既有 `backup_store`、`backup_crypto`、`backup_runtime`、`backup_maintenance`、`backup_restore` 与 `backup_api`（无上游改动、不新建数据库或密钥服务）；新增 `<backup_root>/verification.json` 元数据状态并在 `/hub/v1/backups/status` 与控制台分开展示三类保护及下一步指引，设计与取舍见 [ADR-0089](../adr/0089-internal-backup-encryption-and-verification-status.md)。
+
+2026-12-26 四宿主历史导入适配器（#83，FR-02、FR-08）继续复用固定上游 `b7d9f0e` 的 `one_memory.imports.sources.{workbuddy,opencode,hermes}`、`JsonlSourceAdapter`、`open_sqlite_readonly`、`read_jsonl` 与可见正文清洗原语，不新增上游补丁。Hub 层仅补齐 `opencode`／`hermes` 的 `read_listed`、WAL 变更检查、解析前 `WorkspaceMismatchSkip`、ADR-0086 媒体隔离与 `state.db` 锚点，以及上游缺失的独立 `antigravity` 转写解析器（优先 `transcript_full.jsonl`、排除 `thinking`、缺失工作区 fail-closed），详见 [ADR-0090](../adr/0090-four-host-history-import.md)。
+
+2026-12-26 控制台、安装向导与核心安装排障文档中英文支持（#85，FR-12、ENG-01）在 Hub 服务端渲染页、安装向导 CLI、控制台 SPA 与双语核心文档间采用轻量零依赖翻译目录与 `cmh_lang` 偏好（`explicit -> persisted -> Accept-Language -> zh-CN -> key`），不修改固定上游 `b7d9f0e` 源码、不新增第三方 i18n 依赖，详见 [ADR-0091](../adr/0091-bilingual-console-wizard-and-docs.md)。
+
+2026-12-26 附件完整生命周期验收与 Phase 2 本地 OCR／设计稿解析／PII 过滤／逐文件授权视觉提炼（#86，FR-07、FR-15）。固定上游 `b7d9f0e` 未提供 OCR、设计稿文本解析、附件 PII 脱敏或逐文件视觉授权账本；本阶段零上游补丁、零新增第三方依赖（不改动 `pyproject.toml`/`uv.lock`），在 Hub 客户端层复用 `CredentialFilter`、`TrackedSQLiteConnection`、`O_NOFOLLOW` 私有文件校验与 `LocalOutbox` 实现，macOS 优先调用系统离线 `Vision`/`PDFKit`，其他平台支持本地 `tesseract`/`pdftoppm` 及可注入后端，详见 [ADR-0092](../adr/0092-local-ocr-design-specs-and-opt-in-vision.md)。

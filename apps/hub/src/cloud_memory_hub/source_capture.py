@@ -27,6 +27,7 @@ from one_memory.imports.sources.common import (
     is_unchanged,
     newest_first,
 )
+from one_memory.imports.sources.workbuddy import create_workbuddy_adapter
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from cloud_memory_hub.capture_store import (
@@ -37,7 +38,20 @@ from cloud_memory_hub.capture_store import (
 )
 from cloud_memory_hub.dsh_source import create_dsh_adapter
 from cloud_memory_hub.events import canonical_uuid
-from cloud_memory_hub.media_text import UNSUPPORTED_MEDIA, MediaTextError, rewrite_record_media
+from cloud_memory_hub.host_sources import (
+    create_antigravity_adapter,
+    create_hermes_history_adapter,
+    create_opencode_history_adapter,
+)
+from cloud_memory_hub.media_privacy import AttachmentPrivacyFilter
+from cloud_memory_hub.media_text import (
+    UNSUPPORTED_MEDIA,
+    MediaExtractionOptions,
+    MediaTextError,
+    is_media_block,
+    reject_unsupported_media,
+    rewrite_record_media,
+)
 from cloud_memory_hub.privacy import MAX_CONTENT_BYTES, parse_json
 from cloud_memory_hub.t3_source import WorkspaceMismatchSkip, create_t3_adapter
 
@@ -45,13 +59,24 @@ from cloud_memory_hub.t3_source import WorkspaceMismatchSkip, create_t3_adapter
 class SourceConfiguration(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     schema_version: Literal[1] = 1
-    adapter_id: Literal["claude-code", "codex", "deepseek-harness", "t3-code"]
+    adapter_id: Literal[
+        "claude-code",
+        "codex",
+        "deepseek-harness",
+        "t3-code",
+        "opencode",
+        "workbuddy",
+        "hermes",
+        "antigravity",
+    ]
     source_id: str
     scope_id: str
     source_root: str = Field(min_length=1, max_length=4096, repr=False)
     workspace: str = Field(min_length=1, max_length=4096, repr=False)
     source_version: str | None = Field(default=None, min_length=1, max_length=128)
     media_text_extraction: bool = False
+    media_ocr_extraction: bool = False
+    media_design_extraction: bool = False
 
     @field_validator("schema_version", mode="before")
     @classmethod
@@ -60,7 +85,12 @@ class SourceConfiguration(BaseModel):
             raise ValueError("unsupported_source_version")
         return value
 
-    @field_validator("media_text_extraction", mode="before")
+    @field_validator(
+        "media_text_extraction",
+        "media_ocr_extraction",
+        "media_design_extraction",
+        mode="before",
+    )
     @classmethod
     def media_text_boolean(cls, value):
         if type(value) is not bool:
@@ -91,73 +121,36 @@ class SourceConfiguration(BaseModel):
     def binding_digest(self):
         # A version upgrade or a local extraction toggle is not authorization
         # to change roots/scopes.
-        value = self.model_dump(exclude={"source_version", "media_text_extraction"})
+        value = self.model_dump(
+            exclude={
+                "source_version",
+                "media_text_extraction",
+                "media_ocr_extraction",
+                "media_design_extraction",
+            }
+        )
         return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-_MEDIA_BLOCK_TYPES = frozenset(
-    {
-        "image",
-        "document",
-        "audio",
-        "video",
-        "file",
-        "input_image",
-        "input_file",
-        "input_audio",
-        "input_video",
-    }
-)
-_MEDIA_FIELDS = frozenset({"image_url", "file_url", "file_data"})
-# A schema may declare a property *named* attachments; only real entries are files.
-_SCHEMA_KEYS = frozenset({"properties", "input_schema", "json_schema", "parameters"})
-
-
 def _is_media_block(value):
-    """True only for a real content block, not any dict carrying a 'type' key.
-
-    Tool results embed JSON Schema fragments where 'type' is a list such as
-    ["object", "null"], and schemas can declare a property called
-    'attachments'. Treating those as media aborted a whole capture batch.
-    """
-    if not isinstance(value, dict):
-        return False
-    kind = value.get("type")
-    if isinstance(kind, str) and kind in _MEDIA_BLOCK_TYPES:
-        return True
-    if _MEDIA_FIELDS.intersection(value) and not _SCHEMA_KEYS.intersection(value):
-        return True
-    attachments = value.get("attachments")
-    if isinstance(attachments, list) and attachments:
-        return not _SCHEMA_KEYS.intersection(value)
-    return False
+    return is_media_block(value)
 
 
 def _reject_unsupported_media(record):
-    # The upstream text parser intentionally omits media blocks; do not let a
-    # mixed text+image record silently pass as a complete import.
-    pending = [(record, 0)]
-    count = 0
-    while pending:
-        value, depth = pending.pop()
-        count += 1
-        if count > 20_000 or depth > 24:
-            raise CaptureError("source_record_too_complex")
-        if isinstance(value, dict):
-            if _is_media_block(value):
-                raise CaptureError("source_media_not_supported")
-            pending.extend((child, depth + 1) for child in value.values())
-        elif isinstance(value, list):
-            pending.extend((child, depth + 1) for child in value)
+    try:
+        reject_unsupported_media(record)
+    except MediaTextError as error:
+        raise CaptureError(error.code) from None
 
 
-def _guarded_adapter(adapter, *, adapter_id, media_text_extraction=False):
+def _guarded_adapter(adapter, *, adapter_id, media_text_extraction=False, media_options=None):
     original_parser = adapter.parser
+    active = media_text_extraction or (media_options is not None and media_options.any_enabled)
 
     def checked(record, context):
         try:
-            if media_text_extraction:
-                rewrite_record_media(record, adapter_id=adapter_id)
+            if active:
+                rewrite_record_media(record, adapter_id=adapter_id, options=media_options)
             _reject_unsupported_media(record)
         except (MediaTextError, CaptureError) as error:
             code = error.code if isinstance(error, MediaTextError) else str(error)
@@ -176,39 +169,98 @@ def _guarded_adapter(adapter, *, adapter_id, media_text_extraction=False):
     return adapter
 
 
-def _claude_adapter(grant, source_version, media_text_extraction=False, *, workspace=None):
+def _claude_adapter(
+    grant, source_version, media_text_extraction=False, *, workspace=None, media_options=None
+):
     del workspace
     return _guarded_adapter(
         create_claude_code_adapter(grant, source_version=source_version),
         adapter_id="claude-code",
         media_text_extraction=media_text_extraction,
+        media_options=media_options,
     )
 
 
-def _codex_adapter(grant, source_version, media_text_extraction=False, *, workspace=None):
+def _codex_adapter(
+    grant, source_version, media_text_extraction=False, *, workspace=None, media_options=None
+):
     del workspace
     return _guarded_adapter(
         create_codex_adapter(grant, source_version=source_version),
         adapter_id="codex",
         media_text_extraction=media_text_extraction,
+        media_options=media_options,
     )
 
 
-def _dsh_adapter(grant, source_version, media_text_extraction=False, *, workspace=None):
+def _dsh_adapter(
+    grant, source_version, media_text_extraction=False, *, workspace=None, media_options=None
+):
     del workspace
     return _guarded_adapter(
         create_dsh_adapter(grant, source_version=source_version),
         adapter_id="deepseek-harness",
         media_text_extraction=media_text_extraction,
+        media_options=media_options,
     )
 
 
-def _t3_adapter(grant, source_version, media_text_extraction=False, *, workspace=None):
+def _t3_adapter(
+    grant, source_version, media_text_extraction=False, *, workspace=None, media_options=None
+):
     return create_t3_adapter(
         grant,
         source_version=source_version,
         media_text_extraction=media_text_extraction,
         workspace=workspace,
+        media_options=media_options,
+    )
+
+
+def _workbuddy_adapter(
+    grant, source_version, media_text_extraction=False, *, workspace=None, media_options=None
+):
+    del workspace
+    return _guarded_adapter(
+        create_workbuddy_adapter(grant, source_version=source_version),
+        adapter_id="workbuddy",
+        media_text_extraction=media_text_extraction,
+        media_options=media_options,
+    )
+
+
+def _opencode_adapter(
+    grant, source_version, media_text_extraction=False, *, workspace=None, media_options=None
+):
+    return create_opencode_history_adapter(
+        grant,
+        source_version=source_version,
+        media_text_extraction=media_text_extraction,
+        workspace=workspace,
+        media_options=media_options,
+    )
+
+
+def _hermes_adapter(
+    grant, source_version, media_text_extraction=False, *, workspace=None, media_options=None
+):
+    return create_hermes_history_adapter(
+        grant,
+        source_version=source_version,
+        media_text_extraction=media_text_extraction,
+        workspace=workspace,
+        media_options=media_options,
+    )
+
+
+def _antigravity_adapter(
+    grant, source_version, media_text_extraction=False, *, workspace=None, media_options=None
+):
+    return _guarded_adapter(
+        create_antigravity_adapter(grant, source_version=source_version, workspace=workspace),
+        adapter_id="antigravity",
+        media_text_extraction=media_text_extraction,
+        media_options=media_options,
     )
 
 
@@ -217,10 +269,14 @@ ADAPTERS = {
     "codex": _codex_adapter,
     "deepseek-harness": _dsh_adapter,
     "t3-code": _t3_adapter,
+    "opencode": _opencode_adapter,
+    "workbuddy": _workbuddy_adapter,
+    "hermes": _hermes_adapter,
+    "antigravity": _antigravity_adapter,
 }
 
 
-def _open_source(outbox, config, *, initialize=False):
+def _open_source(outbox, config, *, initialize=False, media_options=None):
     try:
         grant = AuthorizedSourceRoot.grant(
             source_id=config.adapter_id,
@@ -242,6 +298,7 @@ def _open_source(outbox, config, *, initialize=False):
         config.source_version,
         config.media_text_extraction,
         workspace=config.workspace,
+        media_options=media_options,
     )
 
 
@@ -334,13 +391,14 @@ def _capture_listing(adapter, store, cursors):
         # replacement and must not be mistaken for an in-place edit timestamp.
         store.changed_times[item.safe_id] = changed_ns
         previous_wal = store.wal_states.get(item.safe_id)
+        file_is_sqlite = is_sqlite and item.path.suffix.lower() in {".sqlite", ".sqlite3", ".db"}
         wal_dirty = False
-        if is_sqlite:
+        if file_is_sqlite:
             wal_state, wal_unsafe = _wal_stat(item.path)
             store.wal_states[item.safe_id] = wal_state
             wal_dirty = wal_unsafe or wal_state != previous_wal
         if previous is not None and (previous_change != changed_ns or wal_dirty):
-            if not is_sqlite and previous.observed_size >= item.size:
+            if not file_is_sqlite and previous.observed_size >= item.size:
                 # An in-place rewrite may preserve mtime and size. Re-read it,
                 # including earlier lines, with existing identity deduplication.
                 cursors.pop(item.safe_id)
@@ -353,18 +411,37 @@ def _capture_listing(adapter, store, cursors):
     return newest_first(changed)
 
 
-async def collect_source(outbox, config, *, max_messages=1000, capture_kind="history_import"):
+async def collect_source(
+    outbox,
+    config,
+    *,
+    max_messages=1000,
+    capture_kind="history_import",
+    ocr_backend=None,
+    pdf_rasterizer=None,
+    vision_handler=None,
+):
     if type(max_messages) is not int or not 1 <= max_messages <= 1000:
         raise CaptureError("invalid_capture_batch")
     if capture_kind not in {"history_import", "incremental_capture"}:
         raise CaptureError("invalid_capture_kind")
+    media_options = MediaExtractionOptions(
+        text_enabled=config.media_text_extraction,
+        ocr_enabled=config.media_ocr_extraction,
+        design_enabled=config.media_design_extraction,
+        ocr_backend=ocr_backend,
+        pdf_rasterizer=pdf_rasterizer,
+        privacy_filter=AttachmentPrivacyFilter(outbox.privacy),
+        vision_handler=vision_handler,
+    )
+    replay_media = media_options.any_enabled
     with capture_lock(outbox):
-        store, adapter = _open_source(outbox, config)
+        store, adapter = _open_source(outbox, config, media_options=media_options)
         expected_workspace = opaque_workspace_id(config.adapter_id, config.workspace)
         counts = Counter()
         skipped = Counter()
         try:
-            cursors = store.cursors(replay_media=config.media_text_extraction)
+            cursors = store.cursors(replay_media=replay_media)
             files = await asyncio.to_thread(_capture_listing, adapter, store, cursors)
             async for event in adapter.read_listed(
                 files,
@@ -398,9 +475,7 @@ async def collect_source(outbox, config, *, max_messages=1000, capture_kind="his
                     media = event.report_issue and event.reason_code == ScanIssueCode.NO_TEXT
                     reason = "source_media_not_supported" if media else event.reason_code.value
                     skipped[reason] += 1
-                    store.advance(
-                        event.cursor, defer_media=media and not config.media_text_extraction
-                    )
+                    store.advance(event.cursor, defer_media=media and not replay_media)
                 elif getattr(event, "cursor", None) is not None:
                     store.advance(event.cursor)
         except SourceAccessError:

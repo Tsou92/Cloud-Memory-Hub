@@ -3,16 +3,17 @@ import { agentCheckAccess, agentCheckKey, type AgentCheckResult, type AgentCheck
 import { hubErrorMessage, readHub } from "../api/hub-api";
 import type { PairDevice, PairSource } from "../api/hub-pairing";
 import { isHandoffTestReceipt } from "../api/history-display";
+import { useI18n } from "../i18n/I18nContext";
 import { Badge, Button, CopyBlock, Select } from "./ui";
 
 type UploadState = "waiting" | "checking" | "missing" | "error" | "received";
 
 const uploadStatus = {
-  waiting: { label: "待检查", tone: "neutral" },
-  checking: { label: "正在检查", tone: "blue" },
-  missing: { label: "未收到", tone: "amber" },
-  error: { label: "检查失败", tone: "danger" },
-  received: { label: "已收到", tone: "emerald" },
+  waiting: { labelKey: "diagCheck.statusWaiting", tone: "neutral" },
+  checking: { labelKey: "diagCheck.statusChecking", tone: "blue" },
+  missing: { labelKey: "diagCheck.statusMissing", tone: "amber" },
+  error: { labelKey: "diagCheck.statusError", tone: "danger" },
+  received: { labelKey: "diagCheck.statusReceived", tone: "emerald" },
 } as const;
 
 export function FirstConversationCheck({
@@ -32,6 +33,7 @@ export function FirstConversationCheck({
   onResult?(source: PairSource, result: AgentCheckResult): void;
   onConnect(): void;
 }) {
+  const { t } = useI18n();
   const [sourceId, setSourceId] = useState(initial?.side === "send" ? initial.sourceId : "");
   const [receiverId, setReceiverId] = useState("");
   const [confirmedReceiver, setConfirmedReceiver] = useState<string | null>(null);
@@ -81,7 +83,9 @@ export function FirstConversationCheck({
   const receiverKey = receiver && receiverDevice ? agentCheckKey(instance, scope, receiverDevice, receiver) : null;
   const received = Boolean(current && upload === "received");
   const confirmed = received && receiverKey !== null && confirmedReceiver === receiverKey;
-  const receipt = current ? uploadStatus[upload] : { label: "未开始", tone: "neutral" } as const;
+  const receipt = current
+    ? { label: t(uploadStatus[upload].labelKey), tone: uploadStatus[upload].tone }
+    : ({ label: t("diagCheck.statusNotStarted"), tone: "neutral" } as const);
 
   function resetCheck() {
     request.current?.abort();
@@ -130,7 +134,7 @@ export function FirstConversationCheck({
       setUpload(found ? "received" : "missing");
       onResult?.(selected, { upload: found ? "verified" : "missing" });
       if (!found && (page.next_offset !== null || page.candidate_limit_reached)) {
-        setError("本次测试码的匹配记录较多，请生成新测试码后重新验证。");
+        setError(t("diagCheck.tooManyMatches"));
       }
     } catch (reason) {
       if (controller.signal.aborted) return;
@@ -142,19 +146,23 @@ export function FirstConversationCheck({
 
   return (
     <section className="cmh-panel cmh-handoff-check" aria-labelledby="cmh-handoff-check-title">
-      <h2 id="cmh-handoff-check-title" ref={heading} tabIndex={-1}>接入诊断</h2>
+      <h2 id="cmh-handoff-check-title" ref={heading} tabIndex={-1}>
+        {t("diagCheck.title")}
+      </h2>
       <ol className="cmh-handoff-check__steps" role="list">
         <li className="cmh-handoff-check__step">
           <div className="cmh-handoff-check__heading">
-            <h3>配对授权</h3>
-            <Badge tone={selected ? "emerald" : "amber"}>{selected ? "可以上传" : "缺少发送来源"}</Badge>
+            <h3>{t("diagCheck.step1Title")}</h3>
+            <Badge tone={selected ? "emerald" : "amber"}>
+              {selected ? t("diagCheck.canUpload") : t("diagCheck.missingSender")}
+            </Badge>
           </div>
           {selected ? (
             <div className="cmh-field">
-              <label htmlFor="cmh-handoff-test-source">发送来源</label>
+              <label htmlFor="cmh-handoff-test-source">{t("diagCheck.senderLabel")}</label>
               <Select
                 id="cmh-handoff-test-source"
-                listboxLabel="发送来源"
+                listboxLabel={t("diagCheck.senderLabel")}
                 value={selected.source_id}
                 options={candidates.map((source) => ({
                   value: source.source_id,
@@ -168,30 +176,32 @@ export function FirstConversationCheck({
             </div>
           ) : (
             <>
-              <p>先在当前项目配对有上传权限的 Agent。已配对时，可在「连接记录」核对来源和项目授权。</p>
+              <p>{t("diagCheck.needSenderDesc")}</p>
               <div className="cmh-inline-actions">
-                <Button variant="secondary" size="sm" onClick={onConnect}>开始配对</Button>
+                <Button variant="secondary" size="sm" onClick={onConnect}>
+                  {t("diagCheck.startPairing")}
+                </Button>
               </div>
             </>
           )}
         </li>
         <li className="cmh-handoff-check__step">
           <div className="cmh-handoff-check__heading">
-            <h3>上传回执</h3>
+            <h3>{t("diagCheck.step2Title")}</h3>
             <span role="status"><Badge tone={receipt.tone}>{receipt.label}</Badge></span>
           </div>
           {selected ? (
             <>
               {current && !received ? (
                 <CopyBlock
-                  label="发送到所选来源的项目会话"
-                  code={`这个项目的接续测试码是 ${current.code}。请回复「收到」。`}
-                  copyLabel="复制测试句"
+                  label={t("diagCheck.testPromptLabel")}
+                  code={t("diagCheck.testPromptCode", { code: current.code })}
+                  copyLabel={t("diagCheck.testPromptCopy")}
                 />
               ) : null}
               <div className="cmh-inline-actions">
                 <Button variant="secondary" size="sm" onClick={startCheck}>
-                  {current ? "生成新测试码" : "生成测试码"}
+                  {current ? t("diagCheck.genNew") : t("diagCheck.gen")}
                 </Button>
                 {current && !received ? (
                   <Button
@@ -200,52 +210,64 @@ export function FirstConversationCheck({
                     disabled={upload === "checking"}
                     onClick={() => void checkUpload()}
                   >
-                    {upload === "checking" ? "正在检查上传" : "检查本次上传"}
+                    {upload === "checking"
+                      ? t("diagCheck.checkingUpload")
+                      : t("diagCheck.checkUpload")}
                   </Button>
                 ) : null}
               </div>
               {received && current ? (
                 <p>
-                  已匹配发送来源和本次测试码。 <code className="cmh-mono">{current.code}</code>
+                  {t("diagCheck.matchedPrefix")}{" "}
+                  <code className="cmh-mono">{current.code}</code>
                 </p>
               ) : null}
-              {current && upload === "waiting" ? <p>发送测试句，等待 Agent 回复，再点击「检查本次上传」。测试句会随这轮会话归档。</p> : null}
-              {current && upload === "missing" ? (
-                <p>
-                  在配对时绑定的项目目录重新打开 Agent，确认已开启自动采集，再发送测试句。使用 Codex 时，请先按宿主提示审查并信任项目钩子。
-                </p>
-              ) : null}
+              {current && upload === "waiting" ? <p>{t("diagCheck.waitingHint")}</p> : null}
+              {current && upload === "missing" ? <p>{t("diagCheck.missingHint")}</p> : null}
               {current && error ? (
-                <p role="alert">{error}{upload === "error" ? " 请重试「检查本次上传」。" : ""}</p>
+                <p role="alert">
+                  {error}
+                  {upload === "error" ? t("diagCheck.retrySuffix") : ""}
+                </p>
               ) : null}
             </>
-          ) : <p>配对后可发送测试句，检查这次会话是否已到达 Hub。</p>}
+          ) : <p>{t("diagCheck.pairFirst")}</p>}
         </li>
         <li className="cmh-handoff-check__step">
           <div className="cmh-handoff-check__heading">
-            <h3>另一端读回</h3>
+            <h3>{t("diagCheck.step3Title")}</h3>
             <span role="status">
               <Badge tone={confirmed ? "emerald" : received && !receiver ? "amber" : "neutral"}>
-                {confirmed ? "已确认" : !received ? "待上传" : receiver ? "待确认" : "缺少接收来源"}
+                {confirmed
+                  ? t("diagCheck.confirmed")
+                  : !received
+                    ? t("diagCheck.waitUpload")
+                    : receiver
+                      ? t("diagCheck.waitConfirm")
+                      : t("diagCheck.missingReceiver")}
               </Badge>
             </span>
           </div>
-          {!received ? <p>收到上传回执后，在另一端的已有会话验证接续。</p> : null}
+          {!received ? <p>{t("diagCheck.waitUploadDesc")}</p> : null}
           {received && !receiver ? (
             <>
-              <p>为当前项目接入另一个能读取历史和记忆的 Agent，启用自动召回后再验证读回。</p>
+              <p>{t("diagCheck.needReceiverDesc")}</p>
               <div className="cmh-inline-actions">
-                <Button variant="secondary" size="sm" onClick={onConnect}>接入另一端</Button>
+                <Button variant="secondary" size="sm" onClick={onConnect}>
+                  {t("diagCheck.connectOther")}
+                </Button>
               </div>
             </>
           ) : null}
           {received && receiver && receiverKey ? (
             <>
               <div className="cmh-field">
-                <label htmlFor="cmh-handoff-test-receiver">接收来源</label>
+                <label htmlFor="cmh-handoff-test-receiver">
+                  {t("diagCheck.receiverLabel")}
+                </label>
                 <Select
                   id="cmh-handoff-test-receiver"
-                  listboxLabel="接收来源"
+                  listboxLabel={t("diagCheck.receiverLabel")}
                   value={receiver.source_id}
                   options={receivers.map((source) => ({
                     value: source.source_id,
@@ -257,19 +279,19 @@ export function FirstConversationCheck({
                   }}
                 />
               </div>
-              {confirmed ? <p>接续已由你确认（本次检查）。</p> : (
+              {confirmed ? <p>{t("diagCheck.confirmedText")}</p> : (
                 <>
                   <CopyBlock
-                    label="发送到接收端已打开的会话"
-                    code="请说出同一项目最近归档的接续测试码。"
-                    copyLabel="复制读回问题"
+                    label={t("diagCheck.readbackLabel")}
+                    code={t("diagCheck.readbackCode")}
+                    copyLabel={t("diagCheck.readbackCopy")}
                   />
-                  <p>答对测试码后再确认。若读不到，先核对两端是否在同一项目，接收端是否已加载自动召回。</p>
+                  <p>{t("diagCheck.readbackHint")}</p>
                   <div className="cmh-inline-actions">
                     <Button variant="secondary" size="sm" onClick={() => {
                       setConfirmedReceiver(receiverKey);
                       onResult?.(receiver, { readback: true });
-                    }}>确认已接续</Button>
+                    }}>{t("diagCheck.confirmReadback")}</Button>
                   </div>
                 </>
               )}

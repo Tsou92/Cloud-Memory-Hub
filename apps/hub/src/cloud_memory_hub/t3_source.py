@@ -153,12 +153,14 @@ def create_t3_adapter(
     source_version: str | None = None,
     media_text_extraction: bool = False,
     workspace: str | None = None,
+    media_options=None,
 ) -> "T3CodeSourceAdapter":
     return T3CodeSourceAdapter(
         grant=grant,
         source_version=source_version,
         media_text_extraction=media_text_extraction,
         workspace=workspace,
+        media_options=media_options,
     )
 
 
@@ -174,6 +176,7 @@ class T3CodeSourceAdapter:
         source_version: str | None = None,
         media_text_extraction: bool = False,
         workspace: str | None = None,
+        media_options=None,
     ) -> None:
         if grant.source_id != T3_CODE_DESCRIPTOR.source_id:
             raise ValueError("T3 Code grant must use the t3-code source ID")
@@ -181,6 +184,7 @@ class T3CodeSourceAdapter:
         self.source_version = source_version
         self.media_text_extraction = media_text_extraction
         self.workspace = workspace
+        self.media_options = media_options
 
     @staticmethod
     def file_predicate(source_file: AuthorizedSourceFile) -> bool:
@@ -512,15 +516,22 @@ class T3CodeSourceAdapter:
         refs = _collect_media_refs(payload)
         if not refs:
             return []
-        if not self.media_text_extraction:
+        active = self.media_text_extraction or (
+            self.media_options is not None and self.media_options.any_enabled
+        )
+        if not active:
             raise CaptureError("source_media_not_supported")
         extracted = []
         for ref in refs:
-            if not _is_supported_document_ref(ref):
+            if not _is_supported_document_ref(ref, self.media_options):
                 raise CaptureError("source_media_not_supported")
             raw, name, media_type = self._read_attachment(ref)
             try:
-                extracted.append(extract_raw_document(raw, name=name, media_type=media_type))
+                extracted.append(
+                    extract_raw_document(
+                        raw, name=name, media_type=media_type, options=self.media_options
+                    )
+                )
             except MediaTextError as error:
                 raise CaptureError(error.code) from None
         return extracted
@@ -737,16 +748,32 @@ def _collect_media_refs(payload: dict) -> list[dict]:
     return refs
 
 
-def _is_supported_document_ref(ref: dict) -> bool:
+def _is_supported_document_ref(ref: dict, media_options=None) -> bool:
     kind = str(ref.get("kind") or ref.get("type") or "").strip().lower()
+    mime = str(ref.get("mimeType") or "").split(";", 1)[0].strip().lower()
+    name = str(ref.get("name") or "").strip().lower()
+    if media_options is not None:
+        from cloud_memory_hub.media_ocr import (
+            DESIGN_MIMES,
+            DESIGN_SUFFIXES,
+            OCR_IMAGE_MIMES,
+            OCR_IMAGE_SUFFIXES,
+        )
+
+        if media_options.design_enabled and (
+            mime in DESIGN_MIMES or name.endswith(DESIGN_SUFFIXES)
+        ):
+            return True
+        if (media_options.ocr_enabled or media_options.vision_handler is not None) and (
+            mime in OCR_IMAGE_MIMES or mime == "image/jpg" or name.endswith(OCR_IMAGE_SUFFIXES)
+        ):
+            return True
     if kind in {"image", "audio", "video", "input_image", "input_audio", "input_video"}:
         return False
-    mime = str(ref.get("mimeType") or "").split(";", 1)[0].strip().lower()
     if mime.startswith(("image/", "audio/", "video/")):
         return False
     if mime in _SUPPORTED_DOC_MIMES:
         return True
     if mime in {"", "application/octet-stream"}:
-        name = str(ref.get("name") or "").strip().lower()
         return name.endswith(_SUPPORTED_DOC_SUFFIXES)
     return False

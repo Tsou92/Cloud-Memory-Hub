@@ -117,6 +117,16 @@ docker compose run --rm --no-deps --entrypoint /opt/cmh/venv/bin/python hub -m c
 
 设计与兼容边界见 [ADR-0063](adr/0063-managed-backup-and-recovery.md)。本地测试包括真实 Core／SDK 文件与 HTTP 启动恢复，模型输出使用合成样例；本地回归与下述 NAS 实测分别记录。
 
+## 保护范围与控制台校验／演练状态（FR-11、FR-13，#84）
+
+控制台「设置 → 备份与恢复」将以下三项状态分开展示，并据当前状态给出下一步操作建议：
+
+1. **内部备份（`/backups` 卷）**：当前版本目录未在 Hub 层静态加密（`host_volume_only`），依赖 `0700` 私有权限与宿主 NAS 磁盘／共享文件夹加密；若需内部静态加密的未来演进与密钥托管／轮换／兼容／回退评估，见 [ADR-0089](adr/0089-internal-backup-encryption-and-verification-status.md)。
+2. **加密导出（离机副本）**：记录最近一次 `backup_maintenance export` 是否采用 `CMHBK1`（`scrypt-aes-256-gcm-v1`）加密导出、目标版本、时间、字节数或固定错误码；明文导出会提示凭证风险并引导改用 `--encrypt`。
+3. **最近一次校验或演练**：记录最近一次 `inspect` 或 `drill` 的来源（归档／内部版本、加密状态）、结果（`verified` / `isolated_import_verified` / 失败错误码）、文件数与总字节数；若已验证版本早于最新内部备份，会提醒重新导出并演练最新版本。
+
+这些元数据保存在 `<backup_root>/verification.json`（权限 `0600`、原子替换、无绝对路径／归档路径／口令／密钥／业务正文）。控制台与 `/hub/v1/backups/status` 仅返回白名单字段；当 `verification.json` 被篡改、放宽权限或替换为符号链接时接口以 `503 backup_control_unavailable` 拒绝。
+
 ## 控制台命令的本地验证（FR-12、FR-13，#71）
 
 在新建的 Ubuntu ARM64 虚拟机上使用独立 Compose 项目和合成数据。使用 v0.1.30 镜像的运行环境及当前分支 Hub 源码，实际执行 TypeScript 生成的命令。旧命令停服后无法执行。新命令的加密、明文导出和对应归档演练都成功，重复导出被拒绝。不存在的版本使回滚失败且 Hub 保持停止。合法版本回滚生成保护版本，手动启动后 `/healthz` 正常，快照后撤销的设备仍为已撤销。此项未使用日常 NAS、真实凭证或最终发行制品。忘记规则的独立验证见下节。

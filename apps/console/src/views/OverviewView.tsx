@@ -48,6 +48,7 @@ import {
   formatTimestamp,
 } from "../components/ui";
 import { useHub } from "../context/HubContext";
+import { useI18n } from "../i18n/I18nContext";
 import type { ConsoleView, MemoriesSection, SettingsTab } from "../router";
 
 type Resource<T> = { data: T | null; error: string; loading: boolean };
@@ -83,6 +84,8 @@ export function OverviewView({
   ): void;
 }) {
   const { bootstrap } = useHub();
+  const { locale, t } = useI18n();
+  const numLocale = locale === "en" ? "en-US" : "zh-CN";
   const instance = bootstrap.instance_id;
   const scope = project.scope_id;
   const isGlobal = scope === "global";
@@ -144,7 +147,7 @@ export function OverviewView({
       setActivity,
     );
     run(getBackupStatus(signal), setBackups, backupErrorMessage);
-    run(getModelProfiles(signal), setModels, () => "无法读取模型状态");
+    run(getModelProfiles(signal), setModels, () => t("overview.modelLoadErr"));
 
     if (showConflicts) {
       setPendingConflicts(0);
@@ -158,7 +161,7 @@ export function OverviewView({
     }
 
     return () => controller.abort();
-  }, [instance, scope, showHandoff, showConflicts]);
+  }, [instance, scope, showHandoff, showConflicts, t]);
 
   const stats = dashboard.data?.statistics;
   const latestDays = dashboard.data?.daily_activity.slice(-2) ?? [];
@@ -181,13 +184,20 @@ export function OverviewView({
   const memorySubtext =
     distillation?.state === "ready" && distillationQueued > 0
       ? distillationRunning > 0
-        ? `进行中 ${distillationRunning.toLocaleString("zh-CN")} · 待提炼 ${distillationPending.toLocaleString("zh-CN")}`
-        : `${distillationQueued.toLocaleString("zh-CN")} 条待提炼`
+        ? t("overview.memDistilling", {
+            running: distillationRunning.toLocaleString(numLocale),
+            pending: distillationPending.toLocaleString(numLocale),
+          })
+        : t("overview.memPending", {
+            count: distillationQueued.toLocaleString(numLocale),
+          })
       : distillation?.state === "ready" && distillationFailed > 0
-        ? `${distillationFailed.toLocaleString("zh-CN")} 条提炼失败`
+        ? t("overview.memFailed", {
+            count: distillationFailed.toLocaleString(numLocale),
+          })
         : !models.loading && !models.error && !activeModel
-          ? "尚未启用整理模型"
-          : "当前范围已提炼的长期记忆";
+          ? t("overview.memNoModel")
+          : t("overview.memDefault");
   const distillationBadge =
     distillation?.state !== "ready"
       ? null
@@ -196,12 +206,14 @@ export function OverviewView({
             tone: "blue" as const,
             text:
               distillationRunning > 0
-                ? "提炼中"
-                : `待提炼 ${distillationQueued.toLocaleString("zh-CN")}`,
+                ? t("overview.distillRunning")
+                : t("overview.distillPending", {
+                    count: distillationQueued.toLocaleString(numLocale),
+                  }),
           }
         : distillationFailed > 0
-          ? { tone: "amber" as const, text: "有失败" }
-          : { tone: "emerald" as const, text: "已同步" };
+          ? { tone: "amber" as const, text: t("overview.distillFailed") }
+          : { tone: "emerald" as const, text: t("overview.distillSynced") };
   const sourceRows = sources.data?.rows ?? [];
   const inventory = sources.data?.inventory;
   const computersById = new Map(inventory?.computers?.map((item) => [item.computer_id, item]));
@@ -247,15 +259,15 @@ export function OverviewView({
   }));
 
   const backupBadge = (() => {
-    if (backups.loading) return { text: "读取中…", tone: "neutral" as const };
+    if (backups.loading) return { text: t("overview.backupLoading"), tone: "neutral" as const };
     if (backups.error || !backups.data)
-      return { text: "待核对", tone: "amber" as const };
+      return { text: t("overview.backupCheck"), tone: "amber" as const };
     const map = {
-      completed: { text: "最近已完成", tone: "emerald" as const },
-      running: { text: "正在备份", tone: "blue" as const },
-      not_run: { text: "尚未执行", tone: "neutral" as const },
-      failed: { text: "最近失败", tone: "danger" as const },
-      interrupted: { text: "已中断", tone: "amber" as const },
+      completed: { text: t("overview.backupCompleted"), tone: "emerald" as const },
+      running: { text: t("overview.backupRunning"), tone: "blue" as const },
+      not_run: { text: t("overview.backupNotRun"), tone: "neutral" as const },
+      failed: { text: t("overview.backupFailed"), tone: "danger" as const },
+      interrupted: { text: t("overview.backupInterrupted"), tone: "amber" as const },
     };
     return map[backups.data.execution.state];
   })();
@@ -273,39 +285,35 @@ export function OverviewView({
           <div className="cmh-page-header__title-row">
             <h1>{project.display_name}</h1>
             <Badge tone={isGlobal ? "blue" : "indigo"}>
-              {isGlobal ? "全局独立偏好" : "共享项目空间"}
+              {isGlobal ? t("overview.globalBadge") : t("overview.projectBadge")}
             </Badge>
           </div>
           <p>
-            {isGlobal
-              ? "保存跨项目通用的个人偏好与习惯，不会自动混合单个项目的业务上下文。"
-              : "查看当前项目的设备连接、共享会话动态、接纳趋势与系统健康度。"}
+            {isGlobal ? t("overview.globalDesc") : t("overview.projectDesc")}
           </p>
         </div>
         <div className="cmh-page-header__actions">
           <Button variant="secondary" onClick={() => onNavigate("ask")}>
             <Sparkles size={15} />
-            问记忆
+            {t("overview.askBtn")}
           </Button>
           {!isGlobal ? (
             <Button variant="primary" onClick={() => onNavigate("devices")}>
               <Plus size={15} />
-              连接新 Agent
+              {t("overview.connectBtn")}
             </Button>
           ) : null}
         </div>
       </header>
 
       {showSetupBanner ? (
-        <section className="cmh-callout" aria-label="项目接入引导">
+        <section className="cmh-callout" aria-label={t("overview.setupBannerAria")}>
           <div className="cmh-callout__body">
-            <strong>这个项目还没有连接任何设备。</strong>
-            <p>
-              前往「设备与接入」生成 10 分钟一次性配对链接，复制一句话发给电脑上的 Claude Code 或 Codex 即可开始共享记忆与接续会话。
-            </p>
+            <strong>{t("overview.setupBannerTitle")}</strong>
+            <p>{t("overview.setupBannerDesc")}</p>
           </div>
           <Button variant="primary" onClick={() => onNavigate("devices")}>
-            生成连接链接 <ArrowRight size={15} />
+            {t("overview.setupBannerBtn")} <ArrowRight size={15} />
           </Button>
         </section>
       ) : null}
@@ -317,20 +325,18 @@ export function OverviewView({
       ) : null}
 
       {pendingConflicts > 0 ? (
-        <section className="cmh-callout cmh-callout--amber" aria-label="待确认项目决定冲突">
+        <section className="cmh-callout cmh-callout--amber" aria-label={t("overview.conflictBannerAria")}>
           <div className="cmh-callout__body">
             <strong>
-              当前范围存在 {pendingConflicts} 项待确认的项目决定冲突。
+              {t("overview.conflictBannerTitle", { count: pendingConflicts })}
             </strong>
-            <p>
-              请并排核对原文与来源后选择采纳、更正或忽略；未裁决的分歧不会静默变成已确认结论。
-            </p>
+            <p>{t("overview.conflictBannerDesc")}</p>
           </div>
           <Button
             variant="primary"
             onClick={() => onNavigate("memories", undefined, "conflicts")}
           >
-            审阅并裁决 <ArrowRight size={15} />
+            {t("overview.conflictBannerBtn")} <ArrowRight size={15} />
           </Button>
         </section>
       ) : null}
@@ -340,25 +346,31 @@ export function OverviewView({
       ) : null}
 
       {/* Metric Strip */}
-      <section className="cmh-kpi-grid" aria-label="项目统计指标">
+      <section className="cmh-kpi-grid" aria-label={t("overview.kpiAria")}>
         <button
           type="button"
           className="cmh-kpi-card"
           onClick={() => onNavigate("devices")}
         >
           <div className="cmh-kpi-card__top">
-            <span>{stats && !computerStats ? "授权连接" : "已授权设备"}</span>
+            <span>
+              {stats && !computerStats
+                ? t("overview.kpiConnections")
+                : t("overview.kpiDevices")}
+            </span>
             <Monitor size={17} />
           </div>
           <strong className="cmh-kpi-card__value">
-            {authorizedCount?.toLocaleString("zh-CN") ?? "—"}
+            {authorizedCount?.toLocaleString(numLocale) ?? "—"}
           </strong>
           <small>
             {unassignedCount > 0
-              ? `${unassignedCount.toLocaleString("zh-CN")} 条授权待归类`
+              ? t("overview.kpiUnassigned", {
+                  count: unassignedCount.toLocaleString(numLocale),
+                })
               : stats && !computerStats
-                ? "当前项目有效的授权连接"
-                : "当前项目已归类的电脑"}
+                ? t("overview.kpiActiveConnSub")
+                : t("overview.kpiGroupedSub")}
           </small>
         </button>
 
@@ -368,13 +380,13 @@ export function OverviewView({
           onClick={() => onNavigate("devices")}
         >
           <div className="cmh-kpi-card__top">
-            <span>Agent 来源</span>
+            <span>{t("overview.kpiSources")}</span>
             <Bot size={17} />
           </div>
           <strong className="cmh-kpi-card__value">
-            {stats ? stats.agent_connections.toLocaleString("zh-CN") : "—"}
+            {stats ? stats.agent_connections.toLocaleString(numLocale) : "—"}
           </strong>
-          <small>当前项目的有效 Agent 来源</small>
+          <small>{t("overview.kpiSourcesSub")}</small>
         </button>
 
         <button
@@ -383,13 +395,13 @@ export function OverviewView({
           onClick={() => onNavigate("history")}
         >
           <div className="cmh-kpi-card__top">
-            <span>共享记录</span>
+            <span>{t("overview.kpiRecords")}</span>
             <MessageSquareText size={17} />
           </div>
           <strong className="cmh-kpi-card__value">
-            {stats ? stats.shared_records.toLocaleString("zh-CN") : "—"}
+            {stats ? stats.shared_records.toLocaleString(numLocale) : "—"}
           </strong>
-          <small>当前范围已接纳且可见的原文</small>
+          <small>{t("overview.kpiRecordsSub")}</small>
         </button>
 
         <button
@@ -398,12 +410,12 @@ export function OverviewView({
           onClick={() => onNavigate("memories")}
         >
           <div className="cmh-kpi-card__top">
-            <span>长期记忆</span>
+            <span>{t("overview.kpiMemories")}</span>
             <Database size={17} />
           </div>
           <strong className="cmh-kpi-card__value">
             {memoriesStat?.state === "ready" && memoriesStat.visible_total !== null
-              ? memoriesStat.visible_total.toLocaleString("zh-CN")
+              ? memoriesStat.visible_total.toLocaleString(numLocale)
               : "—"}
           </strong>
           <small>{memorySubtext}</small>
@@ -414,31 +426,31 @@ export function OverviewView({
       <div className="cmh-overview-grid">
         <div className="cmh-stack">
           {/* Recent Activity Feed */}
-          <section className="cmh-panel" aria-label="近期共享动态">
+          <section className="cmh-panel" aria-label={t("overview.activityTitle")}>
             <div className="cmh-panel__header">
               <div>
-                <h2>近期共享动态</h2>
-                <p>按 Hub 接纳顺序展示最新记录，点击任意条目查看完整原文</p>
+                <h2>{t("overview.activityTitle")}</h2>
+                <p>{t("overview.activityDesc")}</p>
               </div>
               <Button
                 variant="ghost"
                 size="sm"
                 onClick={() => onNavigate("history")}
               >
-                全部原文 <ArrowRight size={14} />
+                {t("overview.allOriginals")} <ArrowRight size={14} />
               </Button>
             </div>
 
             {activity.loading ? (
-              <p className="cmh-muted">正在读取近期活动…</p>
+              <p className="cmh-muted">{t("overview.activityLoading")}</p>
             ) : activity.error ? (
               <p role="alert" className="cmh-alert cmh-alert--danger">
                 {activity.error}
               </p>
             ) : !activity.data?.items.length ? (
               <EmptyState
-                title="暂无共享记录"
-                description="已连接的 Agent 完成对话或调用记忆保存工具后，接纳的记录会实时显示在这里。"
+                title={t("overview.activityEmptyTitle")}
+                description={t("overview.activityEmptyDesc")}
                 actions={
                   !isGlobal ? (
                     <Button
@@ -446,7 +458,7 @@ export function OverviewView({
                       size="sm"
                       onClick={() => onNavigate("devices")}
                     >
-                      检查设备连接
+                      {t("overview.checkDevices")}
                     </Button>
                   ) : undefined
                 }
@@ -490,29 +502,31 @@ export function OverviewView({
           </section>
 
           {/* 7-Day UTC Activity Chart */}
-          <section className="cmh-panel" aria-label="七日共享记录趋势">
+          <section className="cmh-panel" aria-label={t("overview.trendPanelAria")}>
             <div className="cmh-panel__header">
               <div>
-                <h2>近 7 日接纳趋势（UTC）</h2>
-                <p>统计当前空间按日接纳的共享记录，历史补传按接纳日期计入。</p>
+                <h2>{t("overview.trendTitle")}</h2>
+                <p>{t("overview.trendDesc")}</p>
               </div>
             </div>
             {dashboard.loading ? (
-              <p className="cmh-muted">正在加载趋势统计…</p>
+              <p className="cmh-muted">{t("overview.trendLoading")}</p>
             ) : !dashboard.data ? (
-              <p className="cmh-muted">暂时无法读取趋势数据。</p>
+              <p className="cmh-muted">{t("overview.trendError")}</p>
             ) : dashboard.data.activity_state === "unavailable" ? (
               <div className="cmh-alert cmh-alert--amber">
-                有 {dashboard.data.missing_timestamps} 条可见回执缺少队列时间记录，为保持统计诚实，暂不绘制折算趋势。
+                {t("overview.trendMissing", {
+                  count: dashboard.data.missing_timestamps,
+                })}
               </div>
             ) : (
               <>
                 <ActivityBarChart days={dashboard.data.daily_activity} />
                 {showCaptureCheck ? (
                   <div className="cmh-inline-actions cmh-capture-diagnostic">
-                    <p>最近两日暂无接纳，请检查当前项目的 Agent 接入状态。</p>
+                    <p>{t("overview.trendZeroHint")}</p>
                     <Button variant="ghost" size="sm" onClick={() => onNavigate("devices")}>
-                      接入诊断 <ArrowRight size={14} aria-hidden="true" />
+                      {t("overview.trendDiag")} <ArrowRight size={14} aria-hidden="true" />
                     </Button>
                   </div>
                 ) : null}
@@ -523,14 +537,14 @@ export function OverviewView({
 
         <div className="cmh-stack">
           {/* Connected Devices Summary */}
-            <section className="cmh-panel" aria-label="已连接设备概览">
+            <section className="cmh-panel" aria-label={t("overview.devicesPanelAria")}>
             <div className="cmh-panel__header">
               <div>
-                <h2>已授权设备</h2>
+                <h2>{t("overview.devicesTitle")}</h2>
                 <p>
                   {computerStats
-                    ? "按电脑汇总当前项目的授权与来源。"
-                    : "当前项目的有效授权与来源。"}
+                    ? t("overview.devicesGroupedDesc")
+                    : t("overview.devicesFlatDesc")}
                 </p>
               </div>
               <Button
@@ -538,23 +552,27 @@ export function OverviewView({
                 size="sm"
                 onClick={() => onNavigate("devices")}
               >
-                管理 <ArrowRight size={14} />
+                {t("overview.manage")} <ArrowRight size={14} />
               </Button>
             </div>
 
             {sources.loading ? (
-              <p className="cmh-muted">正在核对设备授权…</p>
+              <p className="cmh-muted">{t("overview.devicesLoading")}</p>
             ) : sources.error ? (
               <p role="alert" className="cmh-alert cmh-alert--danger">
                 {sources.error}
               </p>
             ) : deviceCards.length === 0 ? (
               <EmptyState
-                title={isGlobal ? "全局范围不直接绑定设备" : "尚未接入设备"}
+                title={
+                  isGlobal
+                    ? t("overview.devicesEmptyGlobal")
+                    : t("overview.devicesEmpty")
+                }
                 description={
                   isGlobal
-                    ? "设备按具体项目配对授权；全局偏好由已获授权的客户端按需调用。"
-                    : "为你的 Mac 或 PC 生成连接链接，安装轻量 MCP 与项目钩子。"
+                    ? t("overview.devicesEmptyGlobalDesc")
+                    : t("overview.devicesEmptyDesc")
                 }
                 actions={
                   !isGlobal ? (
@@ -563,7 +581,7 @@ export function OverviewView({
                       size="sm"
                       onClick={() => onNavigate("devices")}
                     >
-                      <Plus size={14} /> 连接第一台设备
+                      <Plus size={14} /> {t("overview.connectFirst")}
                     </Button>
                   ) : undefined
                 }
@@ -582,18 +600,24 @@ export function OverviewView({
                         <span>
                           {dev.sourceCount > 0 ? (
                             <>
-                              {dev.sourceCount} 个来源 ·{" "}
+                              {t("overview.sourceCount", { count: dev.sourceCount })} ·{" "}
                               {dev.lastAccepted
-                                ? `最近上传 ${formatTimestamp(dev.lastAccepted)}`
+                                ? t("overview.lastUpload", {
+                                    time: formatTimestamp(dev.lastAccepted),
+                                  })
                                 : dev.lastAccepted === null
-                                  ? "尚无上传记录"
-                                  : "上传时间待确认"}
+                                  ? t("overview.noUploads")
+                                  : t("overview.uploadUnknown")}
                             </>
-                          ) : "暂无有效来源"}
+                          ) : (
+                            t("overview.noActiveSources")
+                          )}
                         </span>
                       </div>
                       <Badge tone={dev.unassigned ? "neutral" : "emerald"} dot>
-                        {dev.unassigned ? "待归类" : "已授权"}
+                        {dev.unassigned
+                          ? t("overview.unassigned")
+                          : t("overview.authorized")}
                       </Badge>
                     </li>
                   );
@@ -603,11 +627,11 @@ export function OverviewView({
           </section>
 
           {/* Service & Model Health Snapshot */}
-          <section className="cmh-panel" aria-label="运行配置状态">
+          <section className="cmh-panel" aria-label={t("overview.healthPanelAria")}>
             <div className="cmh-panel__header">
               <div>
-                <h2>核心能力状态</h2>
-                <p>模型提炼与定期备份的当前配置</p>
+                <h2>{t("overview.healthTitle")}</h2>
+                <p>{t("overview.healthDesc")}</p>
               </div>
             </div>
             <div className="cmh-health-rows">
@@ -618,17 +642,19 @@ export function OverviewView({
               >
                 <Cpu size={16} />
                 <div>
-                  <strong>记忆整理模型</strong>
+                  <strong>{t("overview.healthModel")}</strong>
                   <span>
                     {models.loading
-                      ? "正在读取配置…"
+                      ? t("overview.healthModelLoading")
                       : activeModel
                         ? `${activeModel.name} (${activeModel.model})`
-                        : "尚未启用模型（仅保留共享原文）"}
+                        : t("overview.healthModelNone")}
                   </span>
                 </div>
                 <Badge tone={activeModel ? "emerald" : "amber"}>
-                  {activeModel ? "已启用" : "未配置"}
+                  {activeModel
+                    ? t("overview.healthModelOn")
+                    : t("overview.healthModelOff")}
                 </Badge>
               </button>
 
@@ -639,8 +665,8 @@ export function OverviewView({
               >
                 <Database size={16} />
                 <div>
-                  <strong>长期记忆库</strong>
-                  <span>查看已提炼的事实、摘要与画像并支持纠正</span>
+                  <strong>{t("overview.healthMem")}</strong>
+                  <span>{t("overview.healthMemDesc")}</span>
                 </div>
                 {distillationBadge ? (
                   <Badge tone={distillationBadge.tone}>{distillationBadge.text}</Badge>
@@ -655,11 +681,13 @@ export function OverviewView({
               >
                 <HardDrive size={16} />
                 <div>
-                  <strong>NAS 受控备份</strong>
+                  <strong>{t("overview.healthBackup")}</strong>
                   <span>
                     {backups.data?.schedule.enabled
-                      ? `定期备份已开启（保留 ${backups.data.schedule.keep ?? 7} 份）`
-                      : "定期自动备份尚未开启"}
+                      ? t("overview.healthBackupOn", {
+                          keep: backups.data.schedule.keep ?? 7,
+                        })
+                      : t("overview.healthBackupOff")}
                   </span>
                 </div>
                 <Badge tone={backupBadge.tone}>{backupBadge.text}</Badge>
@@ -685,9 +713,10 @@ function ActivityBarChart({
 }: {
   days: { date: string; count: number }[];
 }) {
+  const { t } = useI18n();
   const max = Math.max(1, ...days.map((d) => d.count));
   return (
-    <div className="cmh-bar-chart" role="img" aria-label="近七日记录接纳柱状图">
+    <div className="cmh-bar-chart" role="img" aria-label={t("overview.chartAria")}>
       {days.map((day) => {
         const pct = Math.max(day.count > 0 ? 8 : 2, Math.round((day.count / max) * 100));
         return (

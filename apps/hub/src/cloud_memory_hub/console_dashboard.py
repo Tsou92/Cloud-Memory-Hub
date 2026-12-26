@@ -12,7 +12,7 @@ from one_memory.database_access import main_database
 from starlette.concurrency import run_in_threadpool
 
 from cloud_memory_hub.events import canonical_uuid, split_request_identity
-from cloud_memory_hub.remote_access import AccessError, ScopeGrant
+from cloud_memory_hub.remote_access import AccessError, ScopeGrant, has_any_project_permission
 from cloud_memory_hub.remote_read import RemoteRead
 
 RECORD_LABELS = {
@@ -46,11 +46,7 @@ def _connections(db, scope_id):
             ).permissions
         except (ValueError, TypeError):
             raise AccessError("access_store_unrecognized", 503) from None
-        if row["status"] == "active" and set(permissions) & {
-            "events:write",
-            "memory:read",
-            "history:read",
-        }:
+        if row["status"] == "active" and has_any_project_permission(permissions):
             authorized[row["device_id"]] = row["computer_id"]
 
     devices, sources = set(), set()

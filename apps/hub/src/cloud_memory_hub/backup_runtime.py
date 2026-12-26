@@ -19,6 +19,16 @@ from cloud_memory_hub.governance_authority import require_separate_directory
 from cloud_memory_hub.storage_lease import StorageLease
 
 CONTROL_RETRY_SECONDS = 60
+_SAFE_CODE = re.compile(r"^[a-z0-9_]{1,64}$")
+_VERSION_ID = re.compile(r"^cmh-backup-\d{8}T\d{12}Z-[0-9a-f]{32}$")
+EXPORT_ENCRYPTION_FORMAT = "scrypt-aes-256-gcm-v1"
+STORAGE_PROTECTION = {
+    "schema_version": 1,
+    "internal_backup_encryption": "host_volume_only",
+    "export_encryption_supported": True,
+    "export_encryption_format": EXPORT_ENCRYPTION_FORMAT,
+    "export_recommended": True,
+}
 
 
 class BackupRuntimeError(RuntimeError):
@@ -270,17 +280,183 @@ def next_due(plan, state):
     return start + timedelta(minutes=plan["interval_minutes"])
 
 
+def _validate_export_record(entry):
+    if entry is None:
+        return None
+    fields = {
+        "recorded_at",
+        "backup_id",
+        "encrypted",
+        "encryption_format",
+        "outcome",
+        "error",
+        "bytes",
+    }
+    if not isinstance(entry, dict) or set(entry) != fields:
+        raise BackupRuntimeError("backup_verification_invalid")
+    _timestamp(entry["recorded_at"])
+    if not isinstance(entry["backup_id"], str) or not _VERSION_ID.fullmatch(entry["backup_id"]):
+        raise BackupRuntimeError("backup_verification_invalid")
+    if type(entry["encrypted"]) is not bool:
+        raise BackupRuntimeError("backup_verification_invalid")
+    if entry["encryption_format"] not in {None, EXPORT_ENCRYPTION_FORMAT}:
+        raise BackupRuntimeError("backup_verification_invalid")
+    if entry["encrypted"] and entry["encryption_format"] != EXPORT_ENCRYPTION_FORMAT:
+        raise BackupRuntimeError("backup_verification_invalid")
+    if not entry["encrypted"] and entry["encryption_format"] is not None:
+        raise BackupRuntimeError("backup_verification_invalid")
+    if entry["outcome"] not in {"succeeded", "failed"}:
+        raise BackupRuntimeError("backup_verification_invalid")
+    if entry["error"] is not None and (
+        not isinstance(entry["error"], str) or not _SAFE_CODE.fullmatch(entry["error"])
+    ):
+        raise BackupRuntimeError("backup_verification_invalid")
+    if entry["bytes"] is not None and (type(entry["bytes"]) is not int or entry["bytes"] < 0):
+        raise BackupRuntimeError("backup_verification_invalid")
+    return dict(entry)
+
+
+def _validate_verification_record(entry):
+    if entry is None:
+        return None
+    fields = {
+        "recorded_at",
+        "operation",
+        "source_kind",
+        "encrypted",
+        "backup_id",
+        "outcome",
+        "state",
+        "error",
+        "file_count",
+        "total_bytes",
+    }
+    if not isinstance(entry, dict) or set(entry) != fields:
+        raise BackupRuntimeError("backup_verification_invalid")
+    _timestamp(entry["recorded_at"])
+    if entry["operation"] not in {"inspect", "drill"}:
+        raise BackupRuntimeError("backup_verification_invalid")
+    if entry["source_kind"] not in {"version", "archive"}:
+        raise BackupRuntimeError("backup_verification_invalid")
+    if entry["encrypted"] not in {True, False, None}:
+        raise BackupRuntimeError("backup_verification_invalid")
+    if entry["backup_id"] is not None and (
+        not isinstance(entry["backup_id"], str) or not _VERSION_ID.fullmatch(entry["backup_id"])
+    ):
+        raise BackupRuntimeError("backup_verification_invalid")
+    if entry["outcome"] not in {"succeeded", "failed"}:
+        raise BackupRuntimeError("backup_verification_invalid")
+    if entry["state"] not in {None, "verified", "isolated_import_verified"}:
+        raise BackupRuntimeError("backup_verification_invalid")
+    if entry["error"] is not None and (
+        not isinstance(entry["error"], str) or not _SAFE_CODE.fullmatch(entry["error"])
+    ):
+        raise BackupRuntimeError("backup_verification_invalid")
+    for name in ("file_count", "total_bytes"):
+        if entry[name] is not None and (type(entry[name]) is not int or entry[name] < 0):
+            raise BackupRuntimeError("backup_verification_invalid")
+    return dict(entry)
+
+
+def read_verification(root):
+    value = _read(root, "verification.json")
+    if value is None:
+        return {"schema_version": 1, "last_export": None, "last_check": None}
+    if set(value) != {"schema_version", "last_export", "last_check"}:
+        raise BackupRuntimeError("backup_verification_invalid")
+    return {
+        "schema_version": 1,
+        "last_export": _validate_export_record(value["last_export"]),
+        "last_check": _validate_verification_record(value["last_check"]),
+    }
+
+
+def _require_existing_private_root(root):
+    root = Path(root)
+    if not root.exists() or root.is_symlink():
+        raise BackupRuntimeError("backup_control_unsafe")
+    _private(root, directory=True)
+    return root
+
+
+def _update_verification(root, field, entry):
+    root = _require_existing_private_root(root)
+    with _control(root):
+        current = read_verification(root)
+        current[field] = entry
+        _write(root, "verification.json", current)
+    return current
+
+
+def record_export(
+    root,
+    *,
+    backup_id,
+    encrypted,
+    encryption_format=None,
+    outcome,
+    error=None,
+    size_bytes=None,
+):
+    entry = _validate_export_record(
+        {
+            "recorded_at": _now().isoformat(),
+            "backup_id": backup_id,
+            "encrypted": bool(encrypted),
+            "encryption_format": encryption_format if encrypted else None,
+            "outcome": outcome,
+            "error": error,
+            "bytes": size_bytes,
+        }
+    )
+    return _update_verification(root, "last_export", entry)
+
+
+def record_verification(
+    root,
+    *,
+    operation,
+    source_kind,
+    encrypted,
+    backup_id=None,
+    outcome,
+    state=None,
+    error=None,
+    file_count=None,
+    total_bytes=None,
+):
+    entry = _validate_verification_record(
+        {
+            "recorded_at": _now().isoformat(),
+            "operation": operation,
+            "source_kind": source_kind,
+            "encrypted": encrypted,
+            "backup_id": backup_id,
+            "outcome": outcome,
+            "state": state,
+            "error": error,
+            "file_count": file_count,
+            "total_bytes": total_bytes,
+        }
+    )
+    return _update_verification(root, "last_check", entry)
+
+
 def status(root):
     prepare_root(root)
     plan = read_plan(root)
     state = read_state(root)
     due = next_due(plan, state)
+    verification = read_verification(root)
     return {
         "schedule": plan,
         "execution": state,
         "next_due_at": due.isoformat() if due else None,
         "pending_request": _request(root, state),
         "supervisor_running": "not_checked",
+        "storage_protection": dict(STORAGE_PROTECTION),
+        "last_export": verification["last_export"],
+        "last_verification": verification["last_check"],
     }
 
 

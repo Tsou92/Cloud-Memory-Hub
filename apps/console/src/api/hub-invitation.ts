@@ -1,5 +1,19 @@
 /** ADR-0065: invitation secrets stay in memory, never browser storage or query strings. */
+import { type Locale, t, translate } from "../i18n";
 import { validLabel } from "./hub-pairing";
+
+export function getAgents(locale?: Locale): Record<Agent, string> {
+  return {
+    installed: translate(locale, "agent.installed"),
+    claude: translate(locale, "agent.claude"),
+    codex: translate(locale, "agent.codex"),
+    antigravity: translate(locale, "agent.antigravity"),
+    opencode: translate(locale, "agent.opencode"),
+    hermes: translate(locale, "agent.hermes"),
+    workbuddy: translate(locale, "agent.workbuddy"),
+    generic: translate(locale, "agent.generic"),
+  };
+}
 
 export const agents = {
   installed: "自动检测本机 Agent",
@@ -14,58 +28,82 @@ export const agents = {
 
 export type Agent = keyof typeof agents;
 
-const desktopPlatforms = "Apple Silicon Mac、Windows x64";
-const mcpOnly = { devicePlatforms: null, projectHooks: false, history: "暂无内置导入", hint: "" };
-
-export const agentCapabilities = {
-  installed: { ...mcpOnly, devicePlatforms: desktopPlatforms, history: "按检测到的宿主能力" },
-  claude: {
-    devicePlatforms: desktopPlatforms,
-    projectHooks: true,
-    history: "可按目录导入",
-    hint: "在绑定的项目目录打开 Claude Code CLI，加载已安装的项目钩子。",
-  },
-  codex: {
-    devicePlatforms: desktopPlatforms,
-    projectHooks: true,
-    history: "可按目录导入",
-    hint: "在绑定的项目目录打开会话，并按 Codex 的提示审查和信任项目钩子。",
-  },
-  antigravity: {
-    devicePlatforms: "Apple Silicon Mac",
-    projectHooks: true,
-    history: "T3 Code 本地来源导入",
-    hint: "选择 Antigravity 线程，并在绑定的项目目录加载钩子。",
-  },
-  opencode: {
-    ...mcpOnly,
-    devicePlatforms: desktopPlatforms,
-    projectHooks: true,
-    hint: "OpenCode 2.2 或更新的 2.x 版本可加载项目插件。请在绑定目录重启 OpenCode。",
-  },
-  hermes: {
-    ...mcpOnly,
-    devicePlatforms: desktopPlatforms,
-    hint: "远程 MCP 支持手动读写。Apple Silicon Mac 上的 Hermes v0.23.6 可从高级选项下载配对文件，按接入指南启用终端插件。",
-  },
-  workbuddy: {
-    ...mcpOnly,
-    devicePlatforms: "Apple Silicon Mac",
-    hint: "添加 MCP 后重新加载 WorkBuddy。使用「连接电脑」可在 Apple Silicon Mac 上安装用户级自动记忆插件。",
-  },
-  generic: {
-    ...mcpOnly,
-    hint: "将生成的 MCP 配置导入宿主。额外自动化取决于所用扩展。",
-  },
-} satisfies Record<Agent, {
+export interface AgentCapability {
   devicePlatforms: string | null;
   projectHooks: boolean;
   history: string;
   hint: string;
-}>;
+}
 
-export function agentLabel(agent: Agent, deviceMode: boolean) {
-  return deviceMode && agent === "antigravity" ? "Antigravity" : agents[agent];
+export function getAgentCapabilities(
+  locale?: Locale,
+): Record<Agent, AgentCapability> {
+  const desktop = translate(locale, "agentCap.desktopPlatforms");
+  const macOnly = translate(locale, "agentCap.macOnly");
+  const noHistory = translate(locale, "agentCap.noHistory");
+  const mcpOnly: AgentCapability = {
+    devicePlatforms: null,
+    projectHooks: false,
+    history: noHistory,
+    hint: "",
+  };
+  return {
+    installed: {
+      ...mcpOnly,
+      devicePlatforms: desktop,
+      history: translate(locale, "agentCap.installed.history"),
+    },
+    claude: {
+      devicePlatforms: desktop,
+      projectHooks: true,
+      history: translate(locale, "agentCap.claude.history"),
+      hint: translate(locale, "agentCap.claude.hint"),
+    },
+    codex: {
+      devicePlatforms: desktop,
+      projectHooks: true,
+      history: translate(locale, "agentCap.codex.history"),
+      hint: translate(locale, "agentCap.codex.hint"),
+    },
+    antigravity: {
+      devicePlatforms: macOnly,
+      projectHooks: true,
+      history: translate(locale, "agentCap.antigravity.history"),
+      hint: translate(locale, "agentCap.antigravity.hint"),
+    },
+    opencode: {
+      ...mcpOnly,
+      devicePlatforms: desktop,
+      projectHooks: true,
+      history: translate(locale, "agentCap.opencode.history"),
+      hint: translate(locale, "agentCap.opencode.hint"),
+    },
+    hermes: {
+      ...mcpOnly,
+      devicePlatforms: desktop,
+      history: translate(locale, "agentCap.hermes.history"),
+      hint: translate(locale, "agentCap.hermes.hint"),
+    },
+    workbuddy: {
+      ...mcpOnly,
+      devicePlatforms: macOnly,
+      history: translate(locale, "agentCap.workbuddy.history"),
+      hint: translate(locale, "agentCap.workbuddy.hint"),
+    },
+    generic: {
+      ...mcpOnly,
+      hint: translate(locale, "agentCap.generic.hint"),
+    },
+  };
+}
+
+export const agentCapabilities = getAgentCapabilities("zh-CN");
+
+export function agentLabel(agent: Agent, deviceMode: boolean, locale?: Locale) {
+  if (deviceMode && agent === "antigravity") {
+    return translate(locale, "agent.antigravityDevice");
+  }
+  return getAgents(locale)[agent];
 }
 
 export interface Invitation {
@@ -93,17 +131,16 @@ const uuid =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 const messages: Record<string, string> = {
-  administrator_required: "管理员登录已失效，请重新登录后查询原邀请。",
-  authentication_required: "管理员登录已失效，请重新登录后查询原邀请。",
-  invalid_request: "请检查项目和设备显示名后重试。",
-  unknown_scope: "项目已不存在，请刷新并选择有效项目。",
-  pairing_not_found: "服务器已找不到此邀请。可结束本次记录，再明确创建新邀请。",
-  pairing_unavailable: "当前 Hub 尚未启用一次性接入，请升级服务后重试。",
-  pairing_origin_invalid: "Hub 的公开访问地址配置有误，请修正服务地址后重试。",
-  storage_unavailable:
-    "浏览器无法保留邀请编号，请恢复站点会话存储后继续；不会自动新建邀请。",
-  invalid_response: "邀请响应未能核对，请查询原邀请状态；不要重复生成链接。",
-  request_failed: "请求结果尚未确认，请查询原邀请状态后再继续。",
+  administrator_required: "errors.invitation.administrator_required",
+  authentication_required: "errors.invitation.authentication_required",
+  invalid_request: "errors.invitation.invalid_request",
+  unknown_scope: "errors.invitation.unknown_scope",
+  pairing_not_found: "errors.invitation.pairing_not_found",
+  pairing_unavailable: "errors.invitation.pairing_unavailable",
+  pairing_origin_invalid: "errors.invitation.pairing_origin_invalid",
+  storage_unavailable: "errors.invitation.storage_unavailable",
+  invalid_response: "errors.invitation.invalid_response",
+  request_failed: "errors.invitation.request_failed",
 };
 
 export class InvitationError extends Error {
@@ -111,14 +148,22 @@ export class InvitationError extends Error {
     readonly code: string,
     readonly rejected = false,
   ) {
-    super(messages[code] ?? messages.request_failed);
+    super(
+      Object.hasOwn(messages, code)
+        ? t(messages[code])
+        : t("errors.invitation.request_failed"),
+    );
   }
 }
 
 export function invitationMessage(reason: unknown) {
   return reason instanceof InvitationError
-    ? reason.message
-    : messages.request_failed;
+    ? t(
+        Object.hasOwn(messages, reason.code)
+          ? messages[reason.code]
+          : "errors.invitation.request_failed",
+      )
+    : t("errors.invitation.request_failed");
 }
 
 function invalid(): never {
@@ -296,27 +341,34 @@ export function invitationInstructions(
   invitation: Invitation,
   agent: Agent,
   deviceMode = false,
+  locale?: Locale,
 ) {
   const origin = safeOrigin(invitation.origin);
   const mode = deviceMode ? "&mode=device" : "";
   const link = `${origin}/hub/connect#pairing_id=${invitation.pairing_id}&secret=${invitation.invitation_secret}${mode}`;
-  const projectAutomation = !deviceMode && agentCapabilities[agent].projectHooks;
+  const caps = getAgentCapabilities(locale);
+  const projectAutomation = !deviceMode && caps[agent].projectHooks;
   const workspaceOption = projectAutomation
     ? 'if [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ]; then set -- "$@" --managed-workspace; fi; '
     : "";
   const program = unixInstallProgram + workspaceOption + 'sh "$cmh_file" "$@"';
   const codexNotice =
-    agent === "codex" ? "Codex 首次由我按界面提示审查并信任钩子。" : "";
-  const workspace = deviceMode && agentCapabilities[agent].devicePlatforms
-    ? "请按设备级自动记忆方式启用，完成后我会直接开启新会话。" + codexNotice
-    : projectAutomation
-      ? "在 Apple Silicon Mac 上，如果我已明确打开要共享的本地项目目录，请用 --workspace 指定该目录。" +
-      "其他情况下请用 --managed-workspace 为这个 Hub 项目准备专用目录。完成后告诉我在 Agent 中打开哪个目录。" +
-      codexNotice
-      : "";
+    agent === "codex" ? translate(locale, "invite.promptCodex") : "";
+  const workspace =
+    deviceMode && caps[agent].devicePlatforms
+      ? translate(locale, "invite.promptDevice") + codexNotice
+      : projectAutomation
+        ? translate(locale, "invite.promptProject") + codexNotice
+        : "";
   return {
     link,
-    prompt: `请按连接页说明，使用官方连接器为 ${agentLabel(agent, deviceMode)} 安装 MCP 和 Skill 并验证连接。请打开下面的连接页。\n${link}\n${workspace}保留其他配置，不输出长期凭证，需要重新加载时告诉我。`,
+    prompt:
+      translate(locale, "invite.promptHead", {
+        agent: agentLabel(agent, deviceMode, locale),
+        link,
+      }) +
+      workspace +
+      translate(locale, "invite.promptTail"),
     unix: `sh -c ${shellQuote(program)} cmh-connect ${shellQuote(origin)} ${shellQuote(link)} ${agent}`,
     powershell: `& { $ErrorActionPreference = 'Stop'; $cmhScript = irm -ErrorAction Stop '${origin}/hub/install.ps1'; & ([scriptblock]::Create($cmhScript)) -Link '${link}' -Agent ${agent} }`,
   };

@@ -196,7 +196,12 @@ describe("Streaming Ask workbench and History search / import modal", () => {
     });
     expect(dialog.textContent).toContain("claude-code");
     expect(dialog.textContent).toContain("codex");
+    expect(dialog.textContent).toContain("deepseek-harness");
     expect(dialog.textContent).toContain("t3-code");
+    expect(dialog.textContent).toContain("opencode");
+    expect(dialog.textContent).toContain("workbuddy");
+    expect(dialog.textContent).toContain("hermes");
+    expect(dialog.textContent).toContain("antigravity");
   });
 
   it("maps SSE ask-stream error codes to specific Chinese diagnostics", async () => {

@@ -1,3 +1,5 @@
+[English](en/client-installation.md) · **简体中文**
+
 # 设备与 Agent 自助接入
 
 Cloud Memory Hub 主体运行在 NAS Docker。电脑通过连接组件为已有 Agent 添加 MCP、Skill 和受支持的自动记忆钩子。安装器按需准备本机客户端，记忆核心和模型连接由 Hub 管理。

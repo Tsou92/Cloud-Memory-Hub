@@ -145,6 +145,8 @@ const PROVIDERS: readonly ProviderKind[] = [
   "local_onnx",
 ];
 
+import { t } from "../i18n";
+
 const CREDENTIAL_STATES = ["available", "missing", "unavailable"] as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PENDING_PROBE_KEY = "one-memory.pending-model-probe.v1";
@@ -158,29 +160,27 @@ export class ModelApiError extends Error {
   }
 }
 
+const MODEL_ERROR_KEYS: Record<string, string> = {
+  authentication_required: "errors.model.authentication_required",
+  name_invalid: "errors.model.name_invalid",
+  model_invalid: "errors.model.model_invalid",
+  base_url_invalid: "errors.model.base_url_invalid",
+  provider_kind_invalid: "errors.model.provider_kind_invalid",
+  active_model_profile: "errors.model.active_model_profile",
+  model_profile_not_found: "errors.model.model_profile_not_found",
+  revision_conflict: "errors.model.revision_conflict",
+  model_probe_in_flight: "errors.model.model_probe_in_flight",
+  model_probe_operation_pending: "errors.model.model_probe_operation_pending",
+  model_probe_other_profile_pending: "errors.model.model_probe_other_profile_pending",
+  model_probe_operation_stale: "errors.model.model_probe_operation_stale",
+  model_probe_capability_unavailable: "errors.model.model_probe_capability_unavailable",
+  sedimentation_receipt_invalid: "errors.model.sedimentation_receipt_invalid",
+};
+
 export function modelErrorMessage(code: string): string {
-  const map: Record<string, string> = {
-    authentication_required: "登录已失效，请重新登录管理网页。",
-    name_invalid: "请填写配置名称（1–128 个字符）。",
-    model_invalid: "请填写模型名称（1–256 个字符）。",
-    base_url_invalid: "请填写有效的服务接口地址（HTTPS 或本机地址）。",
-    provider_kind_invalid: "不支持的模型接口协议类型。",
-    active_model_profile: "当前已启用的模型不能直接删除，请先切换启用其他配置。",
-    model_profile_not_found: "该模型配置已不存在，请刷新列表。",
-    revision_conflict: "模型配置已被其他页面更新，请刷新后重试。",
-    model_probe_in_flight: "正在执行连接测试，请等待当前测试完成。",
-    model_probe_operation_pending:
-      "上一次连接测试尚未收到结果，请再次点击「核对测试结果」查询原测试状态。",
-    model_probe_other_profile_pending:
-      "另一个模型配置有一项未决的连接测试，请先在该配置上核对测试结果。",
-    model_probe_operation_stale:
-      "模型配置已变更或上一次探测未能完成，状态已重置，请重新发起测试。",
-    model_probe_capability_unavailable:
-      "无法发起连接测试，请检查后台服务连接状态。",
-    sedimentation_receipt_invalid:
-      "自动整理状态未能确认，仍显示上次确认的状态；请重试。",
-  };
-  return map[code] ?? "模型服务操作未完成，请检查连接或参数后重试。";
+  return Object.hasOwn(MODEL_ERROR_KEYS, code)
+    ? t(MODEL_ERROR_KEYS[code])
+    : t("errors.model.fallback");
 }
 
 function boundedValue(value: unknown, max: number): value is string {

@@ -399,3 +399,137 @@ def test_real_hub_route_registration_and_environment_configuration(tmp_path, mon
     assert HubConfig.from_environment().backup_dir == config.backup_dir
     monkeypatch.delenv("CMH_BACKUP_DIR")
     assert HubConfig.from_environment().backup_dir == Path("/backups")
+
+
+def test_status_reports_protection_export_and_verification_without_leaking_paths(layout, tmp_path):
+    import json
+    import subprocess
+    import sys
+
+    original, root = layout
+    config = replace(original, backup_dir=root)
+    manifest = backup_store.create_backup(config, root, revision="synthetic-status-1")
+    version = manifest["backup_id"]
+    phrase_file = tmp_path / "private-phrase"
+    phrase_marker = "SYNTHETIC_PASSPHRASE_MARKER_44821"
+    phrase_file.write_text(phrase_marker + "\n", encoding="utf-8")
+    phrase_file.chmod(0o600)
+    archive_file = root / "exported-private.cmh.tar.enc"
+
+    def run_cli(*args):
+        return subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "cloud_memory_hub.backup_maintenance",
+                *args,
+                "--backup-dir",
+                str(root),
+            ],
+            env={
+                "PATH": subprocess.os.environ.get("PATH", ""),
+                "HOME": str(tmp_path),
+                "CMH_DATA_DIR": str(config.data_dir),
+                "CMH_CONFIG_DIR": str(config.config_dir),
+                "CMH_GOVERNANCE_DIR": str(config.governance_dir),
+            },
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    assert (
+        run_cli(
+            "export",
+            "--version",
+            version,
+            "--output",
+            str(archive_file),
+            "--encrypt",
+            "--passphrase-file",
+            str(phrase_file),
+        ).returncode
+        == 0
+    )
+    bad_phrase = tmp_path / "wrong-phrase"
+    bad_phrase.write_text("WRONG_SYNTHETIC_PHRASE_99001\n", encoding="utf-8")
+    bad_phrase.chmod(0o600)
+    failed = run_cli("drill", "--archive", str(archive_file), "--passphrase-file", str(bad_phrase))
+    assert failed.returncode == 2
+
+    app = boundary(config)
+
+    async def scenario():
+        async with client(config, app) as web:
+            body = (await web.get(PREFIX + "status")).json()
+            assert body["storage_protection"] == {
+                "schema_version": 1,
+                "internal_backup_encryption": "host_volume_only",
+                "export_encryption_supported": True,
+                "export_encryption_format": "scrypt-aes-256-gcm-v1",
+                "export_recommended": True,
+            }
+            assert body["last_export"]["backup_id"] == version
+            assert body["last_export"]["encrypted"] is True
+            assert body["last_export"]["outcome"] == "succeeded"
+            assert body["last_verification"]["operation"] == "drill"
+            assert body["last_verification"]["source_kind"] == "archive"
+            assert body["last_verification"]["encrypted"] is True
+            assert body["last_verification"]["outcome"] == "failed"
+            assert body["last_verification"]["error"] == "backup_archive_passphrase_invalid"
+
+            serialized = json.dumps(body, ensure_ascii=False)
+            for forbidden in (
+                phrase_marker,
+                "WRONG_SYNTHETIC_PHRASE_99001",
+                str(phrase_file),
+                str(archive_file),
+                str(root),
+                config.admin_token,
+                config.encryption_key.decode(),
+            ):
+                assert forbidden not in serialized
+
+    asyncio.run(scenario())
+
+    ok = run_cli("drill", "--archive", str(archive_file), "--passphrase-file", str(phrase_file))
+    assert ok.returncode == 0, ok.stderr
+
+    async def verify_ok():
+        async with client(config, app) as web:
+            body = (await web.get(PREFIX + "status")).json()
+            assert body["last_verification"]["outcome"] == "succeeded"
+            assert body["last_verification"]["state"] == "isolated_import_verified"
+            assert body["last_verification"]["backup_id"] == version
+            assert body["last_verification"]["error"] is None
+
+    asyncio.run(verify_ok())
+    raw_file = (root / "verification.json").read_text(encoding="utf-8")
+    assert phrase_marker not in raw_file and str(archive_file) not in raw_file
+    assert (root / "verification.json").stat().st_mode & 0o077 == 0
+
+
+def test_unsafe_or_tampered_verification_file_fails_closed(setup):
+    config, app = setup
+    config.backup_dir.mkdir(mode=0o700)
+    verification = config.backup_dir / "verification.json"
+    verification.write_text('{"schema_version":1,"last_export":null,"last_check":null}')
+    verification.chmod(0o644)
+
+    async def scenario():
+        async with client(config, app) as web:
+            r1 = await web.get(PREFIX + "status")
+            assert r1.status_code == 503 and r1.json() == {"detail": "backup_control_unavailable"}
+            verification.chmod(0o600)
+            verification.write_text('{"schema_version":1,"last_export":"bad","last_check":null}')
+            r2 = await web.get(PREFIX + "status")
+            assert r2.status_code == 503 and r2.json() == {"detail": "backup_control_unavailable"}
+            verification.unlink()
+            outside = config.backup_dir / "outside.json"
+            outside.write_text('{"schema_version":1,"last_export":null,"last_check":null}')
+            outside.chmod(0o600)
+            verification.symlink_to(outside)
+            r3 = await web.get(PREFIX + "status")
+            assert r3.status_code == 503 and r3.json() == {"detail": "backup_control_unavailable"}
+
+    asyncio.run(scenario())

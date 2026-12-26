@@ -15,6 +15,7 @@ import re
 import secrets
 import sqlite3
 import stat
+from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,6 +27,12 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, f
 from cloud_memory_hub.sqlite_connection import TrackedSQLiteConnection
 
 Permission = Literal["events:write", "memory:read", "history:read", "sync:read"]
+PROJECT_ACCESS_PERMISSIONS: tuple[Permission, ...] = (
+    "events:write",
+    "history:read",
+    "memory:read",
+)
+PROJECT_ACCESS_PERMISSION_SET = frozenset(PROJECT_ACCESS_PERMISSIONS)
 MAX_REVISION = 2**53 - 1
 TOKEN_PATTERN = re.compile(r"cmhdev_v1_([0-9a-f-]{36})_([A-Za-z0-9_-]{43})\Z")
 
@@ -376,6 +383,31 @@ class DeviceAccessStore:
         except (ValidationError, ValueError, TypeError):
             raise AccessError("access_store_unrecognized", 503) from None
         return {**dict(row), "grants": grants}
+
+
+def has_any_project_permission(permissions: Iterable[str]) -> bool:
+    return bool(PROJECT_ACCESS_PERMISSION_SET.intersection(permissions))
+
+
+def has_full_project_permissions(permissions: Iterable[str]) -> bool:
+    return PROJECT_ACCESS_PERMISSION_SET.issubset(permissions)
+
+
+def has_project_access(grants: Iterable[ScopeGrant | Mapping[str, object]], scope_id: str) -> bool:
+    for grant in grants:
+        if isinstance(grant, ScopeGrant):
+            if grant.scope_id == scope_id and has_full_project_permissions(grant.permissions):
+                return True
+            continue
+        permissions = grant.get("permissions")
+        if (
+            grant.get("scope_id") == scope_id
+            and isinstance(permissions, Iterable)
+            and not isinstance(permissions, (str, bytes))
+            and has_full_project_permissions(permissions)
+        ):
+            return True
+    return False
 
 
 def _new_credential(device_id: str) -> str:

@@ -22,7 +22,7 @@ from cloud_memory_hub.automatic_memory import (
     AUTOMATIC_SOURCE_PREFIX,
     preserve_automatic_authority,
 )
-from cloud_memory_hub.config import HubConfig, read_private_file
+from cloud_memory_hub.config import HubConfig
 from cloud_memory_hub.governance_authority import open_authority
 from cloud_memory_hub.remote_access import DeviceAccessStore
 from cloud_memory_hub.remote_ingest import RemoteIngest
@@ -61,14 +61,7 @@ def _refuse(code):
 
 
 def _config(data, config, governance):
-    return HubConfig(
-        data,
-        config,
-        "http://localhost:8800",
-        read_private_file(config / "admin-token").decode("ascii").strip(),
-        read_private_file(config / "encryption-key").strip(),
-        governance_dir=governance,
-    )
+    return HubConfig.for_offline(data, config, governance)
 
 
 def _from_stage(stage):

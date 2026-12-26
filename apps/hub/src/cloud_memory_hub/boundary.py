@@ -7,6 +7,7 @@ will be a separate capability, not a reuse of the administrator credential.
 
 from __future__ import annotations
 
+import html
 import json
 from collections import deque
 from time import monotonic as login_clock
@@ -17,11 +18,17 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from cloud_memory_hub.admin_credentials import AdminCredentialError, AdminCredentials
-from cloud_memory_hub.admin_setup_page import SETUP_FORM, SETUP_SCRIPT, SETUP_SCRIPT_HASH
+from cloud_memory_hub.admin_setup_page import render_setup_form, render_setup_script
 from cloud_memory_hub.config import HubConfig
 from cloud_memory_hub.governance_boundary import guarded_call
 from cloud_memory_hub.onboarding_api import PUBLIC_CONNECT_PATHS, public_connection_response
 from cloud_memory_hub.update_state import STATUS_PATH, in_maintenance
+from cloud_memory_hub.web_i18n import (
+    DEFAULT_LOCALE,
+    LANG_COOKIE,
+    resolve_request_locale,
+    translate,
+)
 
 STATIC_PATHS = frozenset({"/", "/index.html", "/favicon.ico", "/favicon.svg", "/brand-icon.svg"})
 PUBLIC_STATIC_PATHS = frozenset({"/favicon.ico", "/favicon.svg", "/brand-icon.svg"})
@@ -29,7 +36,7 @@ ADMIN_CREDENTIAL_PATH = "/hub/v1/admin/credential"
 ADMIN_SETUP_PATH = "/hub/setup"
 AUTH_BODY_LIMIT = 4096
 
-AUTH_PAGE = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+AUTH_PAGE = """<!doctype html><html lang="{{lang}}"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>{{title}} · Cloud Memory Hub</title>
@@ -43,10 +50,19 @@ radial-gradient(ellipse 45% 35% at 15% 100%,#3862b416,transparent 65%),#090b14;
 main{width:min(100%,432px);padding:32px 30px;background:#111628;
 border:1px solid #94a3da24;border-radius:16px;
 box-shadow:0 28px 72px #00000080,inset 0 1px 0 #ffffff0a}
-.head{display:flex;align-items:center;gap:12px;margin-bottom:20px}
+.head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px;
+flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:12px;min-width:0}
 .glyph{width:38px;height:38px;border-radius:10px;display:block;object-fit:cover}
 .titles strong{display:block;font-size:17px;font-weight:650;letter-spacing:-.02em}
 .titles span{font-size:12px;color:#737c9c}
+.lang-switch{display:inline-flex;gap:4px;padding:3px;border-radius:999px;
+background:#0a0d18;border:1px solid #94a3da24}
+.lang-switch a{font-size:11.5px;font-weight:600;padding:3px 9px;border-radius:999px;
+color:#a9b1cc;text-decoration:none;white-space:nowrap}
+.lang-switch a[aria-current="true"]{background:#7467ef40;color:#f1f3fb}
+.lang-switch a:hover{color:#f1f3fb}
+.lang-switch a:focus-visible{outline:2px solid #9f92ff;outline-offset:2px}
 h1{font-size:20px;font-weight:650;letter-spacing:-.02em;margin:0 0 8px}
 p{line-height:1.65;color:#a9b1cc;margin:0 0 18px;font-size:13.5px}
 label{display:block;font-size:12.5px;font-weight:560;color:#a9b1cc;margin:14px 0 6px}
@@ -73,53 +89,99 @@ a{color:#9f92ff;text-decoration:none}a:hover{text-decoration:underline}
 [role=alert]{color:#fecaca;background:#f8717124;border:1px solid #f871714d;
 padding:10px 13px;border-radius:8px;margin-bottom:14px;font-size:13px}
 @media(max-width:440px){main{padding:24px 20px}}</style>
-<main><div class="head"><img class="glyph" src="/brand-icon.svg" alt="">
-<div class="titles"><strong>Cloud Memory Hub</strong><span>共享记忆管理中枢</span></div></div>
+<main><div class="head"><div class="brand"><img class="glyph" src="/brand-icon.svg" alt="">
+<div class="titles"><strong>Cloud Memory Hub</strong><span>{{brand_subtitle}}</span></div></div>
+<nav class="lang-switch" aria-label="{{lang_switch_label}}">
+<a href="{{path}}?lang=zh-CN" data-lang-link="zh-CN"{{zh_current}}>中文</a>
+<a href="{{path}}?lang=en" data-lang-link="en"{{en_current}}>EN</a>
+</nav></div>
 {{body}}</main>{{script}}</html>"""
 
 
-def _auth_page(title: str, body: str, script: str = "") -> str:
+def _auth_page(
+    title: str,
+    body: str,
+    script: str = "",
+    *,
+    locale: str = DEFAULT_LOCALE,
+    path: str = "/hub/login",
+) -> str:
+    zh_current = ' aria-current="true"' if locale == "zh-CN" else ""
+    en_current = ' aria-current="true"' if locale == "en" else ""
     return (
-        AUTH_PAGE.replace("{{title}}", title)
+        AUTH_PAGE.replace("{{lang}}", html.escape(locale))
+        .replace("{{title}}", html.escape(title))
+        .replace("{{brand_subtitle}}", html.escape(translate(locale, "brand.subtitle")))
+        .replace("{{lang_switch_label}}", html.escape(translate(locale, "lang.switch_label")))
+        .replace("{{path}}", html.escape(path))
+        .replace("{{zh_current}}", zh_current)
+        .replace("{{en_current}}", en_current)
         .replace("{{body}}", body)
         .replace("{{script}}", script)
     )
 
 
-LOGIN_PAGE = _auth_page(
-    "登录",
-    """<h1>登录管理后台</h1>
-<p>输入管理员密码，管理共享项目、设备接入、长期记忆与受控备份。</p>
-{{error}}
-<form method="post" action="/hub/login"><label for="credential">管理员密码</label>
-<input id="credential" name="credential" type="password" autocomplete="current-password"
-placeholder="输入当前管理员密码" required><button type="submit">进入控制台</button></form>
-<hr><small>首次部署由安装器生成的初始化链接设密。遗忘密码时可在宿主运行环境离线重置，
-不影响已连接的 Agent 与已有记忆；步骤见文档「重置管理员密码」。</small>""",
-)
-SETUP_PAGE = _auth_page("设置管理员密码", SETUP_FORM, f"<script>{SETUP_SCRIPT}</script>")
-SETUP_REQUIRED_PAGE = _auth_page(
-    "初始化",
-    """<h1>完成首次密码初始化</h1>
-<p>此实例尚未设置正式管理员密码，需通过安装器生成的一次性初始化链接完成。</p>
-<ol>
-<li>在运行 Hub 的主机安装目录执行：<code class="cmd">docker compose exec hub \
-/opt/cmh/venv/bin/python -m cloud_memory_hub setup-link</code></li>
-<li>复制命令输出的本机初始化链接并在浏览器中打开。</li>
-<li>该链接仅对当前实例有效，命令不会回显或覆盖已有密码。</li>
-</ol>
-<p><b>本机 Docker：</b>默认目录为 <code>~/.cloud-memory-hub/local-server/&lt;项目名&gt;</code>，
-也可重新运行安装命令附带 <code>--local --open-admin</code>（Windows 为
-<code>-Local -OpenAdmin</code>）。<b>NAS：</b>默认目录为
-<code>~/cloud-memory-hub-install</code>（以安装结束时打印路径为准）。</p>""",
-)
-SETUP_FINISHED_PAGE = _auth_page(
-    "初始化链接已失效",
-    (
-        "<h1>此初始化链接已失效</h1>"
-        '<p>当前实例已完成初始化，请使用管理员密码登录。<a href="/hub/login">返回登录</a></p>'
-    ),
-)
+def render_login_page(locale: str = DEFAULT_LOCALE, *, error_html: str = "") -> str:
+    esc = html.escape
+    body = (
+        f"<h1>{esc(translate(locale, 'login.heading'))}</h1>\n"
+        f"<p>{esc(translate(locale, 'login.intro'))}</p>\n"
+        f"{error_html}\n"
+        '<form method="post" action="/hub/login">'
+        f'<label for="credential">{esc(translate(locale, "login.password_label"))}</label>\n'
+        '<input id="credential" name="credential" type="password" autocomplete="current-password"\n'
+        f'placeholder="{esc(translate(locale, "login.password_placeholder"))}" required>'
+        f'<button type="submit">{esc(translate(locale, "login.submit"))}</button></form>\n'
+        f"<hr><small>{esc(translate(locale, 'login.footer'))}</small>"
+    )
+    return _auth_page(translate(locale, "login.title"), body, locale=locale, path="/hub/login")
+
+
+def render_setup_page(locale: str = DEFAULT_LOCALE) -> tuple[str, str]:
+    script, script_hash = render_setup_script(locale)
+    page = _auth_page(
+        translate(locale, "setup.title"),
+        render_setup_form(locale),
+        f"<script>{script}</script>",
+        locale=locale,
+        path=ADMIN_SETUP_PATH,
+    )
+    return page, script_hash
+
+
+def render_setup_required_page(locale: str = DEFAULT_LOCALE) -> str:
+    esc = html.escape
+    body = (
+        f"<h1>{esc(translate(locale, 'setup_required.heading'))}</h1>\n"
+        f"<p>{esc(translate(locale, 'setup_required.intro'))}</p>\n"
+        "<ol>\n"
+        f"<li>{translate(locale, 'setup_required.step1')}</li>\n"
+        f"<li>{esc(translate(locale, 'setup_required.step2'))}</li>\n"
+        f"<li>{esc(translate(locale, 'setup_required.step3'))}</li>\n"
+        "</ol>\n"
+        f"<p>{translate(locale, 'setup_required.paths_html')}</p>"
+    )
+    return _auth_page(
+        translate(locale, "setup_required.title"), body, locale=locale, path="/hub/login"
+    )
+
+
+def render_setup_finished_page(locale: str = DEFAULT_LOCALE) -> str:
+    esc = html.escape
+    body = (
+        f"<h1>{esc(translate(locale, 'setup_finished.heading'))}</h1>"
+        f"<p>{esc(translate(locale, 'setup_finished.body'))}"
+        f' <a href="/hub/login">{esc(translate(locale, "setup_finished.back_to_login"))}</a></p>'
+    )
+    return _auth_page(
+        translate(locale, "setup_finished.title"), body, locale=locale, path=ADMIN_SETUP_PATH
+    )
+
+
+LOGIN_PAGE = render_login_page(DEFAULT_LOCALE, error_html="{{error}}")
+SETUP_PAGE, _ = render_setup_page(DEFAULT_LOCALE)
+SETUP_REQUIRED_PAGE = render_setup_required_page(DEFAULT_LOCALE)
+SETUP_FINISHED_PAGE = render_setup_finished_page(DEFAULT_LOCALE)
 
 
 async def _read_auth_body(request: Request, limit: int = AUTH_BODY_LIMIT) -> bytearray | None:
@@ -201,18 +263,20 @@ class CloudBoundary:
                 headers={"Cache-Control": "no-store", "Retry-After": "5"},
             )(scope, receive, send)
             return
+        locale, explicit_lang = resolve_request_locale(
+            query_lang=request.query_params.get("lang"),
+            cookie_lang=request.cookies.get(LANG_COOKIE),
+            accept_language=request.headers.get("accept-language"),
+        )
         if path in PUBLIC_CONNECT_PATHS:
-            await public_connection_response(path, request.method, self.config.public_origin)(
-                scope, receive, send
-            )
+            await public_connection_response(
+                path, request.method, self.config.public_origin, locale=locale
+            )(scope, receive, send)
             return
         if path == ADMIN_SETUP_PATH:
-            response = await self._initial_setup(request)
-            script_hash = (
-                SETUP_SCRIPT_HASH
-                if request.method == "GET" and response.status_code == 200
-                else None
-            )
+            response, script_hash = await self._initial_setup(request, locale=locale)
+            if explicit_lang is not None and request.method == "GET":
+                self._set_lang_cookie(response, explicit_lang)
             await self._respond(response, scope, receive, send, script_hash=script_hash)
             return
         authorization = request.headers.get("authorization", "")
@@ -250,7 +314,9 @@ class CloudBoundary:
                 await self.remote_api({**scope, "state": state}, receive, send)
             return
         if path == "/hub/login":
-            response = await self._login(request)
+            response = await self._login(request, locale=locale)
+            if explicit_lang is not None and request.method == "GET":
+                self._set_lang_cookie(response, explicit_lang)
             await self._respond(response, scope, receive, send)
             return
         if not bearer and not session:
@@ -386,21 +452,21 @@ class CloudBoundary:
         response.delete_cookie("cmh_session", path="/")
         return response
 
-    async def _login(self, request: Request):
+    async def _login(self, request: Request, *, locale: str = DEFAULT_LOCALE):
         if request.method == "GET":
             return HTMLResponse(
-                SETUP_REQUIRED_PAGE
+                render_setup_required_page(locale)
                 if self.admin_credentials.setup_pending
-                else LOGIN_PAGE.replace("{{error}}", "")
+                else render_login_page(locale)
             )
         if request.method != "POST":
             return JSONResponse({"detail": "method_not_allowed"}, status_code=405)
         if request.headers.get("origin") != self.config.public_origin:
             return JSONResponse({"detail": "origin_required"}, status_code=403)
         if self.admin_credentials.setup_pending:
-            return self._login_error(request, "initial_setup_required", 409)
+            return self._login_error(request, "initial_setup_required", 409, locale=locale)
         if self._login_limited(request):
-            return self._login_error(request, "login_rate_limited", 429)
+            return self._login_error(request, "login_rate_limited", 429, locale=locale)
         content_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
         # Native form submission can percent-encode each byte into three bytes.
         limit = (
@@ -410,9 +476,9 @@ class CloudBoundary:
         )
         body = await _read_auth_body(request, limit)
         if body is None:
-            return self._login_error(request, "request_too_large", 413)
+            return self._login_error(request, "request_too_large", 413, locale=locale)
         if self._login_limited(request):
-            return self._login_error(request, "login_rate_limited", 429)
+            return self._login_error(request, "login_rate_limited", 429, locale=locale)
         try:
             if content_type == "application/json":
                 value = json.loads(body).get("credential", "")
@@ -422,32 +488,33 @@ class CloudBoundary:
             value = ""
         if not self.admin_credentials.valid_password(value):
             self._record_failure(request)
-            return self._login_error(request, "invalid_credential", 401)
+            return self._login_error(request, "invalid_credential", 401, locale=locale)
         return self._new_session(RedirectResponse("/", status_code=303))
 
-    async def _initial_setup(self, request: Request):
+    async def _initial_setup(self, request: Request, *, locale: str = DEFAULT_LOCALE):
         if request.method == "GET":
             if self.admin_credentials.setup_pending:
-                return HTMLResponse(SETUP_PAGE)
-            return HTMLResponse(SETUP_FINISHED_PAGE, status_code=409)
+                page, script_hash = render_setup_page(locale)
+                return HTMLResponse(page), script_hash
+            return HTMLResponse(render_setup_finished_page(locale), status_code=409), None
         if request.method != "POST":
-            return JSONResponse({"detail": "method_not_allowed"}, status_code=405)
+            return JSONResponse({"detail": "method_not_allowed"}, status_code=405), None
         if request.headers.get("origin") != self.config.public_origin:
-            return JSONResponse({"detail": "origin_required"}, status_code=403)
+            return JSONResponse({"detail": "origin_required"}, status_code=403), None
         if not self.admin_credentials.setup_pending:
-            return JSONResponse({"detail": "initial_setup_not_pending"}, status_code=409)
+            return JSONResponse({"detail": "initial_setup_not_pending"}, status_code=409), None
         if self._login_limited(request):
-            return JSONResponse({"detail": "login_rate_limited"}, status_code=429)
+            return JSONResponse({"detail": "login_rate_limited"}, status_code=429), None
         if (
             request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
             != "application/json"
         ):
-            return JSONResponse({"detail": "invalid_request"}, status_code=400)
+            return JSONResponse({"detail": "invalid_request"}, status_code=400), None
         body = await _read_auth_body(request)
         if body is None:
-            return JSONResponse({"detail": "request_too_large"}, status_code=413)
+            return JSONResponse({"detail": "request_too_large"}, status_code=413), None
         if self._login_limited(request):
-            return JSONResponse({"detail": "login_rate_limited"}, status_code=429)
+            return JSONResponse({"detail": "login_rate_limited"}, status_code=429), None
         try:
             value = json.loads(body)
         except (ValueError, UnicodeError):
@@ -457,9 +524,9 @@ class CloudBoundary:
             or set(value) != {"password", "proof", "new_credential", "confirm_credential"}
             or not all(isinstance(item, str) for item in value.values())
         ):
-            return JSONResponse({"detail": "invalid_request"}, status_code=400)
+            return JSONResponse({"detail": "invalid_request"}, status_code=400), None
         if value["new_credential"] != value["confirm_credential"]:
-            return JSONResponse({"detail": "invalid_new_credential"}, status_code=422)
+            return JSONResponse({"detail": "invalid_new_credential"}, status_code=422), None
         try:
             self.admin_credentials.complete_initial_setup(
                 value["password"], value["proof"], value["new_credential"]
@@ -467,9 +534,20 @@ class CloudBoundary:
         except AdminCredentialError as error:
             if error.code == "invalid_initial_credential":
                 self._record_failure(request)
-            return JSONResponse({"detail": error.code}, status_code=error.status)
+            return JSONResponse({"detail": error.code}, status_code=error.status), None
         self.sessions = UISessionStore(instance_id=self.internal_token)
-        return self._new_session(JSONResponse({"state": "initial_setup_completed"}))
+        return self._new_session(JSONResponse({"state": "initial_setup_completed"})), None
+
+    def _set_lang_cookie(self, response, locale: str) -> None:
+        response.set_cookie(
+            LANG_COOKIE,
+            locale,
+            httponly=False,
+            secure=self.config.secure_cookie,
+            samesite="lax",
+            max_age=365 * 24 * 3600,
+            path="/",
+        )
 
     def _new_session(self, response):
         code, _ = self.sessions.issue_exchange()
@@ -486,19 +564,16 @@ class CloudBoundary:
         return response
 
     @staticmethod
-    def _login_error(request: Request, detail: str, status: int):
+    def _login_error(request: Request, detail: str, status: int, *, locale: str = DEFAULT_LOCALE):
         if request.headers.get("content-type", "").startswith("application/json"):
             return JSONResponse({"detail": detail}, status_code=status)
         if detail == "initial_setup_required":
-            return HTMLResponse(SETUP_REQUIRED_PAGE, status_code=status)
-        messages = {
-            "invalid_credential": "凭证不正确，请重新输入。",
-            "login_rate_limited": "尝试次数较多，请稍后再试。建议等待一分钟。",
-            "request_too_large": "输入内容过长，请重新输入管理员密码。",
-        }
+            return HTMLResponse(render_setup_required_page(locale), status_code=status)
         # Only constant, trusted messages enter HTML; never echo submitted credentials.
-        message = '<p role="alert">' + messages[detail] + "</p>"
-        return HTMLResponse(LOGIN_PAGE.replace("{{error}}", message), status_code=status)
+        message = (
+            '<p role="alert">' + html.escape(translate(locale, f"login.err.{detail}")) + "</p>"
+        )
+        return HTMLResponse(render_login_page(locale, error_html=message), status_code=status)
 
     @staticmethod
     async def _respond(response, scope, receive, send, *, script_hash=None) -> None:

@@ -19,6 +19,12 @@ def read_private_file(path: Path) -> bytes:
         return stream.read(4097)
 
 
+def _read_credentials(config_dir: Path) -> tuple[str, bytes]:
+    admin_token = read_private_file(config_dir / "admin-token").decode("ascii").strip()
+    encryption_key = read_private_file(config_dir / "encryption-key").strip()
+    return admin_token, encryption_key
+
+
 @dataclass(frozen=True)
 class HubConfig:
     data_dir: Path
@@ -66,14 +72,35 @@ class HubConfig:
         return self.public_origin.startswith("https://")
 
     @classmethod
+    def for_offline(
+        cls,
+        data_dir: Path,
+        config_dir: Path,
+        governance_dir: Path,
+        *,
+        backup_dir: Path = Path("/backups"),
+    ) -> HubConfig:
+        admin_token, encryption_key = _read_credentials(config_dir)
+        return cls(
+            data_dir=data_dir,
+            config_dir=config_dir,
+            public_origin="http://localhost:8800",
+            admin_token=admin_token,
+            encryption_key=encryption_key,
+            governance_dir=governance_dir,
+            backup_dir=backup_dir,
+        )
+
+    @classmethod
     def from_environment(cls) -> HubConfig:
         config_dir = Path(os.environ.get("CMH_CONFIG_DIR", "/config"))
+        admin_token, encryption_key = _read_credentials(config_dir)
         return cls(
             data_dir=Path(os.environ.get("CMH_DATA_DIR", "/data")),
             config_dir=config_dir,
             public_origin=os.environ.get("CMH_PUBLIC_ORIGIN", "http://localhost:8800"),
-            admin_token=read_private_file(config_dir / "admin-token").decode("ascii").strip(),
-            encryption_key=read_private_file(config_dir / "encryption-key").strip(),
+            admin_token=admin_token,
+            encryption_key=encryption_key,
             governance_dir=Path(os.environ.get("CMH_GOVERNANCE_DIR", "/governance")),
             port=int(os.environ.get("CMH_PORT", "8800")),
             backup_dir=Path(os.environ.get("CMH_BACKUP_DIR", "/backups")),

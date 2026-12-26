@@ -43,7 +43,7 @@ from cloud_memory_hub.read_contract import (
     SessionMarkdownRequest,
     is_history_read,
 )
-from cloud_memory_hub.remote_access import TOKEN_PATTERN, ScopeGrant
+from cloud_memory_hub.remote_access import TOKEN_PATTERN, ScopeGrant, has_project_access
 
 MAX_RESPONSE_BYTES = 128 * 1024
 MAX_ORIGINAL_RESPONSE_BYTES = 64 * 1024
@@ -274,11 +274,7 @@ async def verify_connection(connection, *, scope_id, source_id, transport=None):
             grants = [ScopeGrant.model_validate(item) for item in device["grants"]]
         except (ValueError, TypeError):
             raise TransportError("remote_session_invalid") from None
-        if not any(
-            grant.scope_id == scope_id
-            and {"events:write", "memory:read", "history:read"}.issubset(grant.permissions)
-            for grant in grants
-        ):
+        if not has_project_access(grants, scope_id):
             raise TransportError("source_permission_required")
         permission = await _request(client, connection, f"/hub/v1/sources/{source_id}/access")
         _identity(permission, connection)

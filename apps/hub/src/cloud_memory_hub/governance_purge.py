@@ -23,6 +23,7 @@ from cloud_memory_hub.chroma_governance import (
     require_sequence,
 )
 from cloud_memory_hub.decision_conflicts import DecisionConflictStore
+from cloud_memory_hub.evidence_archive import encode
 from cloud_memory_hub.governance_candidates import (
     _RECEIPT,
     CandidateBudget,
@@ -64,6 +65,11 @@ _RECEIPT_TABLES = (
 # Use the same request selectors for execution and restored-cache detection.
 # Diagnostic text can differ from the source, so byte needles alone miss it.
 _REQUEST_CACHE_TABLES = ("write_outcomes", "pipeline_logs_v2", "memory_operations_v2")
+# Shared structural empty envelope carries no user text or record identity; other
+# retained first-turn receipts legitimately hold the same constant JSON string.
+_EMPTY_CHAT_CAPTURE = encode(
+    {"records": [], "rendered": "", "schema_version": 1, "status": "complete"}
+)
 
 
 def partition(records):
@@ -436,6 +442,8 @@ class Purger:
                 await _joined_thread(_vacuum, path)
         # Verify by content, not by ID: copies are what purge must remove.
         texts = [*contents, *(text for target in payload_targets for text in target.message_texts)]
-        needles = [text.encode() for text in texts if len(text) >= 16]
+        needles = [
+            text.encode() for text in texts if len(text) >= 16 and text != _EMPTY_CHAT_CAPTURE
+        ]
         await _joined_thread(self._verify, [p for p in files if p.exists()], needles)
         return {"native": len(native), "receipts": len(receipts), "snapshots": len(snapshots)}
