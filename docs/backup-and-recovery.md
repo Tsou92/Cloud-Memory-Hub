@@ -33,7 +33,7 @@ docker compose exec hub /opt/cmh/venv/bin/python -m cloud_memory_hub.backup_runt
 
 ## 手动完整导出与检查
 
-开发版控制台在「设置 → 备份与恢复」中仅为有效版本生成命令。保持 Hub 在线完成导出和隔离演练，只有同实例回滚需要停服。页面默认加密，以版本 ID 替代下文示例文件名中的 `private`，演练会读取同名归档。导出失败时不要演练残留文件，先检查错误和已有归档。回滚前保存下文的启动及失败处理步骤，停服后网页将暂时不可用。
+开发版控制台在「设置 → 备份与恢复」中仅为当前列表中的所选版本生成命令。列表状态为 `unverified`，不代表已经完成文件校验。若版本消失，须重新选择并演练。保持 Hub 在线完成导出和隔离演练，只有同实例回滚需要停服。页面默认加密，以版本 ID 替代下文示例文件名中的 `private`，演练会读取同名归档。导出失败时不要演练残留文件，先检查错误和已有归档。回滚前保存下文的启动及失败处理步骤，停服后网页将暂时不可用。
 
 先从 `backup_runtime list` 选择 `state=complete` 的版本 ID，用它替换下列 `BACKUP_ID`。导出包含三卷的完整私有归档；不覆盖已有输出文件。`/backups` 必须留有足够空间，导出后可自行把文件保存到其他设备。
 
@@ -46,10 +46,9 @@ docker compose exec hub /opt/cmh/venv/bin/python -m cloud_memory_hub.backup_main
 
 ### 加密导出（推荐）
 
-导出归档含管理员 Bearer 与 Fernet 密钥。使用 `--encrypt` 生成认证加密的 `.cmh.tar.enc`，避免明文副本离开 Hub。先在私有目录创建 0600 口令文件（例如 `install -m 600 /dev/null /backups/private-passphrase`，再用安全方式写入），不要把口令放进命令参数或 shell 历史：
+导出归档含管理员 Bearer 与 Fernet 密钥。使用 `--encrypt` 生成认证加密的 `.cmh.tar.enc`，避免明文副本离开 Hub。在容器私有目录内准备归运行用户所有、权限为 0600 的口令文件，示例使用 `/backups/private-passphrase`。请通过安全渠道写入，勿覆盖已有口令，也不要把口令放进命令参数、日志或 shell 历史。归档与口令应分开保管，勿一同复制或长期留在同一卷。
 
 ```sh
-# 口令文件必须是 0600 私有普通文件；不要把口令和归档放在同一位置
 docker compose exec hub /opt/cmh/venv/bin/python -m cloud_memory_hub.backup_maintenance export --version BACKUP_ID --output /backups/private.cmh.tar.enc --encrypt --passphrase-file /backups/private-passphrase
 docker compose exec hub /opt/cmh/venv/bin/python -m cloud_memory_hub.backup_maintenance inspect --archive /backups/private.cmh.tar.enc --passphrase-file /backups/private-passphrase
 ```

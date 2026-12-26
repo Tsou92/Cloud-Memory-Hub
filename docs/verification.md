@@ -1,5 +1,9 @@
 # 验证计划与需求追踪
 
+2026-12-26，首批控制台及来源回归（FR-07、FR-08、FR-12、FR-13、FR-15、ENG-01）。[备份页 #71](backup-and-recovery.md) 使用独立 Compose 卷验证，列表刷新导致版本消失时须重新选择。控制台另覆盖清单请求失败、空列表和复制状态切换。[来源隔离 #73](adr/0086-isolate-unsupported-media.md) 使用四种合成来源和另一台新建虚拟机，未使用日常数据。
+
+[控制台时序 #72](https://github.com/Tsou92/Cloud-Memory-Hub/issues/72) 在 Node 24 下用两个测试进程对照主线 `3f5d9e5` 和修复前分支 `96df23c`。记忆详情与设备配对两项正常响应时各连续三轮通过，在临时副本将对应响应延迟 1.25 秒后，均连续三轮超过默认的一秒查询期限。改为先同步实际请求和响应，再验证界面。原断言和超时不变，正常、延迟各三轮通过，完整套件四进程三轮、串行一轮均为 40 项通过。对照确认了测试的时间窗口，未确定历史 CI 的具体机器负载。
+
 2026-12-26，Antigravity 转写兼容 [#70](https://github.com/Tsou92/Cloud-Memory-Hub/issues/70)（FR-02、FR-03、FR-05、FR-07）。Mac 上以合成的设备钩子事件分别读取 `transcript.jsonl` 和 `transcript_full.jsonl`，经临时 Hub 接纳。新建的 Ubuntu 24.04 ARM64 虚拟机用独立凭证和连接器 CLI，经 SSH 反向转发读取同一项目的摘要和分页 Markdown。两种文件均能读回提问及最终回复，未出现合成的思考字段。初次探针误用了摘要字段名且只取一页，按 `record_id` 和 `next_cursor` 修正后通过。Hub 相关测试 87 项和固定上游可见采集测试 22 项通过。此项未验证已登录的 Antigravity 桌面或双物理机。
 
 2026-12-26，[接续与恢复集成 #69](https://github.com/Tsou92/Cloud-Memory-Hub/issues/69)，产品代码截至 `6719d2e`。对应 FR-01、FR-03～06、FR-09～11、FR-13、ENG-01。下列结果来自一台 Apple Silicon Mac 上的隔离测试。各项有重叠，不能累加为独立用例数。

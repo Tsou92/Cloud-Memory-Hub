@@ -1,6 +1,6 @@
 # ADR-0086 隔离不支持的媒体记录
 
-状态为已接受，开发分支。关联 #73、FR-07、FR-08、FR-15。调整 [ADR-0075](0075-multimodal-attachments.md)、[ADR-0077](0077-dsh-history-import.md) 和 [ADR-0079](0079-t3code-unified-source-capture.md) 中遇到不支持媒体时的停止规则。
+状态为已接受，开发分支。关联 #73、FR-07、FR-08、FR-15。调整 [ADR-0009](0009-local-source-capture.md)、[ADR-0075](0075-multimodal-attachments.md)、[ADR-0077](0077-dsh-history-import.md) 和 [ADR-0079](0079-t3code-unified-source-capture.md) 中遇到不支持媒体时的停止规则。
 
 ## 决定与边界
 
