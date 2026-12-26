@@ -1,5 +1,7 @@
 # 验证计划与需求追踪
 
+2026-12-26，Antigravity 转写兼容 [#70](https://github.com/Tsou92/Cloud-Memory-Hub/issues/70)（FR-02、FR-03、FR-05、FR-07）。Mac 上以合成的设备钩子事件分别读取 `transcript.jsonl` 和 `transcript_full.jsonl`，经临时 Hub 接纳。新建的 Ubuntu 24.04 ARM64 虚拟机用独立凭证和连接器 CLI，经 SSH 反向转发读取同一项目的摘要和分页 Markdown。两种文件均能读回提问及最终回复，未出现合成的思考字段。初次探针误用了摘要字段名且只取一页，按 `record_id` 和 `next_cursor` 修正后通过。Hub 相关测试 87 项和固定上游可见采集测试 22 项通过。此项未验证已登录的 Antigravity 桌面或双物理机。
+
 2026-12-26，[接续与恢复集成 #69](https://github.com/Tsou92/Cloud-Memory-Hub/issues/69)，产品代码截至 `6719d2e`。对应 FR-01、FR-03～06、FR-09～11、FR-13、ENG-01。下列结果来自一台 Apple Silicon Mac 上的隔离测试。各项有重叠，不能累加为独立用例数。
 
 - 在实际凭证过滤和会话摘要路径中，省略号被规范化为三个点，旧实现会把未完成的更正当作决定。授权版本和项目治理序号交错到达时，旧实现也可能放行过期缓存。修复前五个用例失败，修复后 `test_project_state.py` 与 `test_read_cache.py` 共 48 项通过，含两种到达顺序、撤销项目、日志冲突、缓存重开和合法版本号。
