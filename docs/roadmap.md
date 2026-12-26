@@ -2,7 +2,36 @@
 
 按退出条件推进，时间估算在上游基线和数据规模实测后补充。任何阶段失败都记录证据、缩小原因并修正方案，不静默降低已确认需求。
 
-## 当前阶段：跨设备接续与质量验证（2026-12-14）
+## 开发与验收队列（2026-12-26）
+
+按表中顺序逐项领取。每次只分配一个 Issue，完成验收、记录证据并关闭后，再领取下一项。需合入的变更以主线合并为准。若设备、权限或 CI 阻塞，在原 Issue 记录原因并保留待验收状态。实际进度见 [GitHub Issues](https://github.com/Tsou92/Cloud-Memory-Hub/issues)。
+
+每项的需求编号、验收标准和证据入口见对应 Issue。[验证计划](verification.md)区分了合成用例、真实客户端和跨设备验收。表中的目标版本用于规划，发布内容以 [GitHub Releases](https://github.com/Tsou92/Cloud-Memory-Hub/releases) 为准。
+
+| Issue | 编号 | 优先级 | 目标阶段 | 交付与验收重点 |
+| --- | --- | --- | --- | --- |
+| [#69](https://github.com/Tsou92/Cloud-Memory-Hub/issues/69) | I-01 | P0 | 近期 | 补齐 PR #68 的接续、补授权、缓存失效及隔离恢复回归，完整 CI 通过后合入主线。 |
+| [#70](https://github.com/Tsou92/Cloud-Memory-Hub/issues/70) | I-02 | P0 | 近期 | 两种 Antigravity 转写文件名均可采集，保留路径、权限和可见内容检查。 |
+| [#71](https://github.com/Tsou92/Cloud-Memory-Hub/issues/71) | I-03 | P0 | 近期 | 修复备份页停服后无法执行的命令，在隔离卷验证加密导出、演练及恢复。 |
+| [#78](https://github.com/Tsou92/Cloud-Memory-Hub/issues/78) | F-01 | P0 | v0.2.0 门槛 | 在已登录的 DSH、Antigravity、WorkBuddy 和 Windows Codex 桌面逐项验收。 |
+| [#79](https://github.com/Tsou92/Cloud-Memory-Hub/issues/79) | F-02 | P0 | v0.2.0 门槛 | 双物理机验证 60 秒接续、单机补授权、重连失效和 Mac 重装后补传。 |
+| [#72](https://github.com/Tsou92/Cloud-Memory-Hub/issues/72) | I-04 | P1 | 近期 | 复现并消除记忆纠正、设备配对测试的偶发超时，重复运行前端套件。 |
+| [#73](https://github.com/Tsou92/Cloud-Memory-Hub/issues/73) | I-05 | P1 | 近期 | 隔离无法安全解析的媒体事件，验证后续文本和其他会话能继续采集。 |
+| [#74](https://github.com/Tsou92/Cloud-Memory-Hub/issues/74) | I-06 | P1 | 近期 | 完善管理员登录限速及旧版认证迁移，验证可用性与兼容性。 |
+| [#75](https://github.com/Tsou92/Cloud-Memory-Hub/issues/75) | I-07 | P1 | 近期 | 按正式发行制品对齐发布计划、路线图及中英文官网的命令与下载链接。 |
+| [#80](https://github.com/Tsou92/Cloud-Memory-Hub/issues/80) | F-03 | P1 | v0.2.0 门槛 | 验证 ARM64 NAS、真实容器回退和至少 24 小时并发运行。 |
+| [#81](https://github.com/Tsou92/Cloud-Memory-Hub/issues/81) | F-04 | P1 | v0.2.x | 提供未决冲突的原文对照、裁决和审计，核对后续召回。 |
+| [#82](https://github.com/Tsou92/Cloud-Memory-Hub/issues/82) | F-05 | P1 | v0.2.x | 分列历史导入与日常费用，纳入「问记忆」用量并核实单价。 |
+| [#76](https://github.com/Tsou92/Cloud-Memory-Hub/issues/76) | I-08 | P2 | 维护 | 复核依赖更新 PR #57 和告警，只清理已核实合入且无在用工作的分支和工作树。 |
+| [#83](https://github.com/Tsou92/Cloud-Memory-Hub/issues/83) | F-06 | P2 | v0.2.x | 为 OpenCode、WorkBuddy、Hermes 和独立 Antigravity 补齐可续传的历史导入。 |
+| [#84](https://github.com/Tsou92/Cloud-Memory-Hub/issues/84) | F-07 | P2 | v0.2.x | 设计内部备份静态加密，显示校验结果、演练状态和恢复限制。 |
+| [#85](https://github.com/Tsou92/Cloud-Memory-Hub/issues/85) | F-08 | P2 | v0.2.x | 为控制台、安装向导与核心安装排障文档提供中英文支持。 |
+| [#86](https://github.com/Tsou92/Cloud-Memory-Hub/issues/86) | F-09 | P2 | v0.3.0+ | 验收附件提取、检索与删除，推进本地 OCR 与逐文件授权的视觉提炼。 |
+| [#77](https://github.com/Tsou92/Cloud-Memory-Hub/issues/77) | I-09 | P3 | 维护 | 复用归档、权限校验和离线配置构造逻辑，保留原有行为及错误语义。 |
+| [#87](https://github.com/Tsou92/Cloud-Memory-Hub/issues/87) | F-10 | P3 | v0.3.0+ | 完善生产力记录删除、旧日志审阅、长期离线设备和灾难恢复治理。 |
+| [#88](https://github.com/Tsou92/Cloud-Memory-Hub/issues/88) | F-11 | P3 | v0.3.0+ | 逐项扩展 Cursor、Windsurf、Linux 桌面和 Intel Mac，分别验证读写能力。 |
+
+## 跨设备接续与质量验证基线（2026-12-14）
 
 当前正式版为 [v0.1.30](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.30)（`5754fbd`）。`v0.1.29` 已加入总览指标、部分召回和多架构发行流程，`v0.1.30` 修复 SQLite 游标延迟释放。下载页已有两种 Linux 架构的镜像归档。实际设备的运行版本与真机复验单独记录。
 
@@ -23,7 +52,7 @@
   - `v0.1.27`（`02acb14`）：改造 `OutputLineage` 读取展示为 33 条有界广度优先追溯并复用同作用域图缓存，修复记忆库详情失败时残留旧卡内容的问题。
   - `v0.1.28`（`5b5dac5`）：统一管理后台全部 6 处下拉框为自定义深色 `<Select>` 组件（支持视口自适应翻转、键盘导航与弹窗内 `Escape` 防误关）。
 
-当前确认的产品范围边界：聚焦 **Apple Silicon Mac（arm64）与 Windows（amd64）** 个人自托管体验；不再支持 Cherry Studio；Cursor／Windsurf、Linux 桌面客户端、Intel Mac 与商业化云 SaaS 明确延期；参赛分支保持独立不与主产品线耦合。
+产品优先支持 **Apple Silicon Mac（arm64）与 Windows（amd64）** 个人自托管体验。Cherry Studio 不再支持。Cursor／Windsurf、Linux 桌面客户端与 Intel Mac 见 F-11，商业化云 SaaS 延期。
 
 仍未完成或尚未实机验证的项目（未执行项不计通过，逐项审计与可执行清单见[七类客户端能力审计与实机 GUI 验收手册](reviews/2026-12-09-gui-verification-matrix.md)）：DeepSeek Harness Desktop、Antigravity.app、WorkBuddy.app 与 Windows Codex 桌面客户端的已登录 GUI 端到端验收；GHCR 匿名拉取与 `linux/arm64` NAS 真机验收；图片／扫描件 OCR 与外部视觉语义（本地 PDF 文本层／纯文本附件抽取已实现，默认关闭）；内部 `/backups` 加密（导出副本加密已实现）；离线端忘记／删除规则广播；双物理机全新客户端、Mac arm64 重装与升级失败回退复验。
 
