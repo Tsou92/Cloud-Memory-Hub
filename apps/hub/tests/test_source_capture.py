@@ -47,6 +47,10 @@ def payloads(outbox):
 
 @pytest.fixture
 def capture(tmp_path):
+    return claude_config(tmp_path)
+
+
+def claude_config(tmp_path):
     root = tmp_path / "synthetic-source"
     root.mkdir()
     config = SourceConfiguration(
@@ -297,7 +301,7 @@ def test_plaintext_privacy_rejection_does_not_commit_cursor(capture):
 
 
 @pytest.mark.parametrize("failure", ["malformed", "media", "unknown_media", "oversized"])
-def test_failed_record_does_not_advance_and_can_be_repaired(capture, failure):
+def test_rejected_record_never_enqueues_partial_text_and_can_be_repaired(capture, failure):
     outbox, config, path = capture
     if failure == "malformed":
         path.write_text('{"type":bad}\n')
@@ -313,8 +317,13 @@ def test_failed_record_does_not_advance_and_can_be_repaired(capture, failure):
                 }
             )
         append(path, native(config, message={"role": "user", "content": blocks}))
-    with pytest.raises(CaptureError):
-        collect(outbox, config)
+    if failure in {"media", "unknown_media"}:
+        assert collect(outbox, config)["skipped"] == {"source_media_not_supported": 1}
+    else:
+        with pytest.raises(CaptureError):
+            collect(outbox, config)
+        with sqlite3.connect(outbox.path) as db:
+            assert db.execute("SELECT COUNT(*) FROM capture_cursors").fetchone()[0] == 0
     assert not outbox.pending()
     path.write_text("")
     append(path, native(config, "Now readable."))
@@ -334,9 +343,8 @@ def test_media_text_extraction_is_opt_in(capture):
         },
     }
     append(path, native(config, ["Please review", block]))
-    with pytest.raises(CaptureError) as error:
-        collect(outbox, config)
-    assert str(error.value) == "source_media_not_supported"
+    assert collect(outbox, config)["skipped"] == {"source_media_not_supported": 1}
+    assert not outbox.pending()
     enabled = config.model_copy(update={"media_text_extraction": True})
     assert collect(outbox, enabled)["queued"] == 1
     text = payloads(outbox)[0]["content"]["messages"][0]["text"]

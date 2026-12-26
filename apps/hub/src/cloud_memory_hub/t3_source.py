@@ -62,7 +62,12 @@ from one_memory.imports.sources.parsing import (
 from one_memory.imports.sqlite_access import open_sqlite_readonly
 
 from cloud_memory_hub.capture_store import CaptureError
-from cloud_memory_hub.media_text import MAX_MEDIA_BYTES, MediaTextError, extract_raw_document
+from cloud_memory_hub.media_text import (
+    MAX_MEDIA_BYTES,
+    UNSUPPORTED_MEDIA,
+    MediaTextError,
+    extract_raw_document,
+)
 from cloud_memory_hub.privacy import MAX_CONTENT_BYTES
 
 T3_CODE_DESCRIPTOR = SourceDescriptor(
@@ -436,7 +441,12 @@ class T3CodeSourceAdapter:
                 reason_code=ScanIssueCode.NOT_WRITTEN_BY_PERSON,
             )
 
-        extracted_blocks = self._process_attachments(payload)
+        try:
+            extracted_blocks = self._process_attachments(payload)
+        except CaptureError as error:
+            if str(error) not in UNSUPPORTED_MEDIA:
+                raise
+            return ScanSkip(cursor=cursor, reason_code=ScanIssueCode.NO_TEXT, report_issue=True)
         raw_text = payload.get("text")
         cleaned_text = _clean_text(raw_text) if isinstance(raw_text, str) else ""
         had_raw_text = isinstance(raw_text, str) and bool(raw_text.strip())
@@ -606,27 +616,34 @@ def _validated_watermark(
     checkpoint: str | None,
     checkpoint_anchor: str | None,
 ) -> tuple[int, tuple[int, int, str] | None]:
-    if checkpoint is None or checkpoint_anchor is None or not checkpoint.startswith("t3v2:"):
+    # Never fall back to an unrestricted scan from a lost --from-now or
+    # media replay anchor. The original boundary can predate the live cursor.
+    if checkpoint_anchor is None and checkpoint in (None, "t3v2:0:"):
         return 0, None
+    if not checkpoint or not checkpoint_anchor or not checkpoint.startswith("t3v2:"):
+        raise CaptureError("source_checkpoint_invalid")
     parts = checkpoint.split(":", 2)
     if len(parts) != 3:
-        return 0, None
+        raise CaptureError("source_checkpoint_invalid")
     try:
         last_rowid = int(parts[1])
     except ValueError:
-        return 0, None
+        raise CaptureError("source_checkpoint_invalid") from None
     last_updated_at = parts[2]
     if last_rowid <= 0 or not last_updated_at:
-        return 0, None
+        raise CaptureError("source_checkpoint_invalid")
     row = connection.execute(
         "SELECT message_id, updated_at FROM orchestration_v2_projection_messages WHERE rowid = ?",
         (last_rowid,),
     ).fetchone()
+    # Edits of the same message get a later ordering key. Check its identity
+    # against the stored timestamp and let the regular incremental scan see it.
     if (
         row is None
-        or _checkpoint_anchor(str(row["message_id"]), str(row["updated_at"])) != checkpoint_anchor
+        or _checkpoint_anchor(str(row["message_id"]), last_updated_at) != checkpoint_anchor
+        or _timestamp_sort_key(str(row["updated_at"])) < _timestamp_sort_key(last_updated_at)
     ):
-        return 0, None
+        raise CaptureError("source_checkpoint_invalid")
     return last_rowid, _timestamp_sort_key(last_updated_at)
 
 
@@ -684,26 +701,31 @@ def _collect_media_refs(payload: dict) -> list[dict]:
     refs: list[dict] = []
     seen_ids: set[str] = set()
     attachments = payload.get("attachments")
+    if attachments is not None and not isinstance(attachments, list):
+        raise CaptureError("media_source_invalid")
     if isinstance(attachments, list):
         for item in attachments:
             if not isinstance(item, dict):
-                continue
+                raise CaptureError("media_source_invalid")
             item_id = first_string(item.get("id"), item.get("attachmentId"))
             if item_id is not None:
                 seen_ids.add(item_id)
             refs.append(item)
     context = payload.get("context")
-    if isinstance(context, dict) and isinstance(context.get("records"), list):
+    if isinstance(context, dict) and context.get("records") is not None:
+        if not isinstance(context["records"], list):
+            raise CaptureError("media_source_invalid")
         for record in context["records"]:
             if not isinstance(record, dict):
-                continue
+                raise CaptureError("media_source_invalid")
             item_id = first_string(record.get("attachmentId"), record.get("id"))
             if item_id is not None and item_id in seen_ids:
                 continue
-            kind = str(record.get("kind") or "").strip().lower()
+            kind = str(record.get("kind") or record.get("type") or "").strip().lower()
             mime = str(record.get("mimeType") or "").split(";", 1)[0].strip().lower()
             is_media = (
                 kind in _MEDIA_CONTEXT_KINDS
+                or bool({"image_url", "file_url", "file_data"}.intersection(record))
                 or item_id is not None
                 or mime.startswith(("image/", "audio/", "video/"))
                 or mime in _SUPPORTED_DOC_MIMES

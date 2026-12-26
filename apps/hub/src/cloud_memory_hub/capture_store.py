@@ -85,6 +85,8 @@ class CaptureStore:
         self.source_id = source_id
         self.binding_digest = binding_digest
         self.root_identity = root_identity
+        self._positions: dict[str, SourceCursor] = {}
+        self._media_resume: dict[str, SourceCursor | None] = {}
         self.changed_times = {}
         self.wal_states = {}
         self.marker = f"cmh-capture-v1:{outbox.instance_id}:{outbox.device_id}".encode()
@@ -167,8 +169,9 @@ class CaptureStore:
         message = json.dumps([self.marker.decode(), self.source_id, kind, value]).encode()
         return hmac.new(self.mac_key, message, hashlib.sha256).hexdigest()
 
-    def cursors(self):
+    def cursors(self, *, replay_media=False):
         result = {}
+        self._media_resume.clear()
         with self.outbox._connection() as db:
             self._binding(db)
             for row in db.execute(
@@ -179,6 +182,16 @@ class CaptureStore:
                     cursor = SourceCursor.model_validate(payload["cursor"])
                     if payload["source_id"] != self.source_id or cursor.file_key != row[0]:
                         raise ValueError()
+                    if "media_resume" in payload:
+                        resume = payload["media_resume"]
+                        if resume is not None:
+                            resume = SourceCursor.model_validate(resume)
+                            if (
+                                resume.file_key != cursor.file_key
+                                or resume.file_identity != cursor.file_identity
+                            ):
+                                raise ValueError()
+                        self._media_resume[cursor.file_key] = resume
                     changed_ns = payload["changed_ns"]
                     if type(changed_ns) is not int or changed_ns < 0:
                         raise ValueError()
@@ -194,14 +207,38 @@ class CaptureStore:
                 result[cursor.file_key] = cursor
                 self.changed_times[cursor.file_key] = changed_ns
                 self.wal_states[cursor.file_key] = tuple(wal_stat) if wal_stat is not None else None
+        if replay_media:
+            # The old checkpoint stays durable until the first successful commit.
+            for key, resume in self._media_resume.items():
+                if resume is None:
+                    result.pop(key)
+                else:
+                    result[key] = resume.model_copy(update={"read_to_end": False})
+            self._media_resume.clear()
+        self._positions = result.copy()
         return result
 
-    def _save_cursor(self, db, cursor):
+    def rewind_file(self, file_key):
+        """Align in-memory retry positions with a full rescan, without a DB write."""
+        self._positions.pop(file_key, None)
+        self._media_resume.pop(file_key, None)
+
+    def _save_cursor(self, db, cursor, *, defer_media=False):
         body = {
             "source_id": self.source_id,
             "cursor": cursor.model_dump(mode="json"),
             "changed_ns": self.changed_times[cursor.file_key],
         }
+        previous = self._positions.get(cursor.file_key)
+        if previous is not None and previous.file_identity != cursor.file_identity:
+            self._media_resume.pop(cursor.file_key, None)
+            previous = None
+        if defer_media:
+            # Keep the earliest rejected record, even across interrupted batches.
+            self._media_resume.setdefault(cursor.file_key, previous)
+        if cursor.file_key in self._media_resume:
+            resume = self._media_resume[cursor.file_key]
+            body["media_resume"] = resume.model_dump(mode="json") if resume else None
         wal_stat = self.wal_states.get(cursor.file_key)
         if wal_stat is not None:
             body["wal_stat"] = list(wal_stat)
@@ -212,10 +249,12 @@ class CaptureStore:
             (self.source_id, cursor.file_key, self.cipher.encrypt(payload)),
         )
 
-    def advance(self, cursor):
+        self._positions[cursor.file_key] = cursor
+
+    def advance(self, cursor, *, defer_media=False):
         with self.outbox._connection(writing=True) as db:
             self._binding(db)
-            self._save_cursor(db, cursor)
+            self._save_cursor(db, cursor, defer_media=defer_media)
 
     def record(self, evidence, cursor, *, scope_id, content):
         # Filter before computing any persistent digest. Raw native identities
