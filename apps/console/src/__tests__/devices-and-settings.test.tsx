@@ -509,6 +509,11 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
     expect(
       screen.getByText(new RegExp(`restore --writers-stopped --version ${BACKUP_B}`)),
     ).toBeTruthy();
+    expect(screen.getByText(/export --version/).textContent).toContain(`/backups/${BACKUP_B}.cmh.tar.enc --encrypt`);
+    expect(screen.getByText(/drill --archive/).textContent).toContain(`/backups/${BACKUP_B}.cmh.tar.enc`);
+    await user.click(screen.getByRole("switch", { name: "加密导出" }));
+    expect(screen.getByText(/export --version/).textContent).toMatch(/\.tar$/);
+    expect(screen.getByText(/drill --archive/).textContent).toMatch(/\.tar$/);
   });
 
   it("supplements only the selected paired computer after registration and explicit confirmation", async () => {

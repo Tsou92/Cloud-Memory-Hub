@@ -12,6 +12,7 @@ import {
   type BackupStatus,
   type BackupVersion,
   backupErrorMessage,
+  buildDrillCommand,
   buildExportCommand,
   buildRestoreCommand,
   getBackupStatus,
@@ -54,6 +55,7 @@ export function BackupsSettingsTab() {
   const [status, setStatus] = useState<BackupStatus | null>(null);
   const [versions, setVersions] = useState<BackupVersion[] | null>(null);
   const [selectedBackupId, setSelectedBackupId] = useState<string>("");
+  const [encrypted, setEncrypted] = useState(true);
   const [statusError, setStatusError] = useState("");
   const [versionsError, setVersionsError] = useState("");
   const [statusLoading, setStatusLoading] = useState(false);
@@ -215,7 +217,7 @@ export function BackupsSettingsTab() {
   }
 
   const stateBadge = status ? STATE_META[status.execution.state] : null;
-  const effectiveId = selectedBackupId || "BACKUP_ID";
+  const canGenerate = !versionsError && versions?.some((v) => v.backup_id === selectedBackupId);
 
   return (
     <div className="cmh-stack">
@@ -404,7 +406,7 @@ export function BackupsSettingsTab() {
               历史备份版本 {versions ? `(${versions.length})` : ""}
             </h2>
             <p>
-              点击任意版本即可将其版本号自动填入下方的停服导出与恢复命令中
+              选择版本后，下方会生成对应的导出、演练和回滚命令。
             </p>
           </div>
           <Button
@@ -485,29 +487,48 @@ export function BackupsSettingsTab() {
         )}
       </section>
 
-      {/* Stop-and-Lease Export / Restore Command Generator */}
-      <section className="cmh-panel cmh-stack" aria-label="停服导出与恢复">
-        <div>
-          <h2>离线导出与版本回滚命令</h2>
-          <p className="cmh-prose-sm cmh-muted">
-            完整导出和历史版本恢复必须先停止在线 Hub 服务并获取独占存储租约，以确保三卷一致性且较新的忘记／删除约束继续生效。导出的归档包含敏感密钥，请作为私有凭证保管。
-            {selectedBackupId
-              ? ` 当前命令已自动绑定版本：${selectedBackupId}`
-              : " 若上方暂无版本，请将 BACKUP_ID 替换为实际版本编号。"}
-          </p>
-        </div>
-
-        <CopyBlock
-          label="在 NAS 安装目录执行：导出为独立归档文件"
-          code={buildExportCommand(effectiveId)}
-          copyLabel="复制导出命令"
-        />
-
-        <CopyBlock
-          label="在 NAS 安装目录执行：恢复至所选历史版本"
-          code={buildRestoreCommand(effectiveId)}
-          copyLabel="复制恢复命令"
-        />
+      <section className="cmh-panel cmh-stack" aria-label="导出、演练与回滚">
+        <h2>导出、演练与回滚</h2>
+        {canGenerate ? (
+          <>
+            <p className="cmh-prose-sm">
+              在原 Compose 安装目录执行。当前版本 <code>{selectedBackupId}</code>。
+              导出和演练期间保持 Hub 运行，避开计划备份时段。已有同名归档不会被覆盖。
+            </p>
+            <Switch label="加密导出" checked={encrypted} onChange={setEncrypted} />
+            <p className="cmh-prose-sm cmh-muted">
+              {encrypted
+                ? "先在容器私有目录准备 0600 口令文件 /backups/private-passphrase。口令与归档分开保管，勿将口令写入命令或日志。"
+                : "未加密归档包含管理员凭证和密钥，请保留在私有目录内。"}
+            </p>
+            <CopyBlock
+              label="1. 导出所选版本"
+              code={buildExportCommand(selectedBackupId, encrypted)}
+              copyLabel="复制导出命令"
+            />
+            <CopyBlock
+              label="2. 隔离演练刚导出的归档"
+              code={buildDrillCommand(selectedBackupId, encrypted)}
+              copyLabel="复制演练命令"
+            />
+            <p className="cmh-prose-sm">
+              仅在返回 isolated_import_verified 后继续。回滚使用原版本目录，请先停止其他写入和自动更新。
+              下条命令将停止 Hub，并用挂载相同卷的一次性容器恢复。
+            </p>
+            <CopyBlock
+              label="3. 仅在需要时停服回滚到所选版本"
+              code={buildRestoreCommand(selectedBackupId)}
+              copyLabel="复制恢复命令"
+            />
+            <p className="cmh-prose-sm">
+              返回 files_restored_pending_startup 后，记录 protective_backup_id，再执行
+              <code>docker compose up -d hub</code>。检查 /healthz、设备撤销和忘记规则。
+              回滚失败时保持停服，保留现场，按指南排查并用保护版本恢复，切勿删除恢复标记。
+            </p>
+          </>
+        ) : (
+          <p className="cmh-muted">请先加载并选择有效的备份版本。</p>
+        )}
 
         <div>
           <a

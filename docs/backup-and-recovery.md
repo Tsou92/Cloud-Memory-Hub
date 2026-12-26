@@ -33,6 +33,8 @@ docker compose exec hub /opt/cmh/venv/bin/python -m cloud_memory_hub.backup_runt
 
 ## 手动完整导出与检查
 
+开发版控制台在「设置 → 备份与恢复」中仅为有效版本生成命令。保持 Hub 在线完成导出和隔离演练，只有同实例回滚需要停服。页面默认加密，以版本 ID 替代下文示例文件名中的 `private`，演练会读取同名归档。导出失败时不要演练残留文件，先检查错误和已有归档。回滚前保存下文的启动及失败处理步骤，停服后网页将暂时不可用。
+
 先从 `backup_runtime list` 选择 `state=complete` 的版本 ID，用它替换下列 `BACKUP_ID`。导出包含三卷的完整私有归档；不覆盖已有输出文件。`/backups` 必须留有足够空间，导出后可自行把文件保存到其他设备。
 
 ```sh
@@ -115,6 +117,10 @@ docker compose run --rm --no-deps --entrypoint /opt/cmh/venv/bin/python hub -m c
 保持原卷停止并保留现场。可以把已验证的保护版本导入另一组空三卷，完成隔离启动和内容核对后再切换；存在未知写入或保护版本也无法验证时，需要先审阅该错误，不能自动绕过。完成恢复后若仅清理暂存失败，结果单独标明 `staging_cleanup_pending=true`，不把它误报为业务恢复失败。
 
 设计与兼容边界见 [ADR-0063](adr/0063-managed-backup-and-recovery.md)。本地测试包括真实 Core／SDK 文件与 HTTP 启动恢复，模型输出使用合成样例；本地回归与下述 NAS 实测分别记录。
+
+## 控制台命令的本地验证（FR-12、FR-13，#71）
+
+在新建的 Ubuntu ARM64 虚拟机上使用独立 Compose 项目和合成数据。使用 v0.1.30 镜像的运行环境及当前分支 Hub 源码，实际执行 TypeScript 生成的命令。旧命令停服后无法执行。新命令的加密、明文导出和对应归档演练都成功，重复导出被拒绝。不存在的版本使回滚失败且 Hub 保持停止。合法版本回滚生成保护版本，手动启动后 `/healthz` 正常，快照后撤销的设备仍为已撤销。此项未使用日常 NAS、真实凭证或最终发行制品。忘记规则的独立验证见下节。
 
 ## NAS 恢复演练记录
 

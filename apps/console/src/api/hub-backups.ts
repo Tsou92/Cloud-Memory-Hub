@@ -357,10 +357,31 @@ export async function requestBackup(): Promise<{
   return { request_id: row.request_id, requested_at: row.requested_at };
 }
 
-export function buildExportCommand(backupId = "BACKUP_ID"): string {
-  return `docker compose stop hub && docker compose exec -T hub /opt/cmh/venv/bin/python -m cloud_memory_hub.backup_maintenance export --version ${backupId} --output /backups/private.cmh.tar`;
+const python = "/opt/cmh/venv/bin/python";
+const maintenance = "-m cloud_memory_hub.backup_maintenance";
+const online = `docker compose exec -T hub ${python} ${maintenance}`;
+const passphrase = "--passphrase-file /backups/private-passphrase";
+
+function requireVersion(id: string) {
+  if (!versionId.test(id)) throw new Error("无效的备份版本编号");
 }
 
-export function buildRestoreCommand(backupId = "BACKUP_ID"): string {
-  return `docker compose stop hub && docker compose exec -T hub /opt/cmh/venv/bin/python -m cloud_memory_hub.backup_maintenance restore --writers-stopped --version ${backupId}`;
+function archivePath(id: string, encrypted: boolean) {
+  requireVersion(id);
+  return `/backups/${id}.cmh.tar${encrypted ? ".enc" : ""}`;
+}
+
+export function buildExportCommand(id: string, encrypted = true): string {
+  const output = archivePath(id, encrypted);
+  return `${online} export --version ${id} --output ${output}${encrypted ? ` --encrypt ${passphrase}` : ""}`;
+}
+
+export function buildDrillCommand(id: string, encrypted = true): string {
+  const archive = archivePath(id, encrypted);
+  return `${online} drill --archive ${archive}${encrypted ? ` ${passphrase}` : ""}`;
+}
+
+export function buildRestoreCommand(id: string): string {
+  requireVersion(id);
+  return `docker compose stop hub && docker compose run --rm --no-deps --entrypoint ${python} hub ${maintenance} restore --writers-stopped --version ${id}`;
 }
