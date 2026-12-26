@@ -29,8 +29,8 @@
 
 - `claude-code`：`source_root` 指向该项目的 `~/.claude/projects/<编码后的项目路径>`，读取其中的 `.jsonl`。
 - `codex`：`source_root` 指向 `~/.codex/sessions`，读取 `YYYY/MM/DD/rollout-*.jsonl`；工作目录取自会话头 `session_meta.payload.cwd`。
-- `deepseek-harness`：`source_root` 指向 `~/.dsh/sessions`（或该项目对应的编码目录），读取 `session-*/session.v3.jsonl.zstd`；工作目录取自会话头 `cwd`，会话 ID 取自头 `id`。zstd 流按解压后的记录序号续读，不能按字节偏移续读；含图片等媒体且未启用可抽取文本的会话保持 fail-closed。
-- `t3-code`：`source_root` 指向 `~/.t3/userdata`，以只读镜像方式扫描 `statev2.sqlite` 及 `statev2.sqlite-wal`；覆盖 T3 Code 内所有 Provider（`codex`、`claudeAgent`、`antigravity` 等）以及 Local / git worktree 线程，按 `projection_projects.workspace_root` 精确匹配 `workspace`。只采集 `streaming = 0` 的已完成 `user` / `assistant` 消息（跳过宿主通知类 `user` 行），并按 `(updated_at, rowid)` 推进游标；其他项目的截图与异常记录先行跳过，当前项目内未抽取的附件/图片继续保持 fail-closed（开启 `media_text_extraction` 后支持 `<source_root>/attachments/` 中的 `.txt`/`.md`/PDF 文本层）。
+- `deepseek-harness`：`source_root` 指向 `~/.dsh/sessions`（或该项目对应的编码目录），读取 `session-*/session.v3.jsonl.zstd`；工作目录取自会话头 `cwd`，会话 ID 取自头 `id`。zstd 流按解压后的记录序号续读，不能按字节偏移续读；含不支持媒体的记录单独拒绝。
+- `t3-code`：`source_root` 指向 `~/.t3/userdata`，以只读镜像方式扫描 `statev2.sqlite` 及 `statev2.sqlite-wal`；覆盖 T3 Code 内所有 Provider（`codex`、`claudeAgent`、`antigravity` 等）以及 Local / git worktree 线程，按 `projection_projects.workspace_root` 精确匹配 `workspace`。只采集 `streaming = 0` 的已完成 `user` / `assistant` 消息（跳过宿主通知类 `user` 行），并按 `(updated_at, rowid)` 推进游标；其他项目的截图与异常记录先行跳过，当前项目内未抽取的附件和图片按整条消息拒绝（开启 `media_text_extraction` 后支持 `<source_root>/attachments/` 中的 `.txt`/`.md`/PDF 文本层）。
 
 `workspace` 必须与原生记录的 cwd 字符串精确一致；不匹配或缺失的记录单独计入 `workspace_mismatch`，不改派到其他项目。当前采集仅接受项目 scope，global 偏好的提炼／共享另行实现。source_root 应尽量限定在该项目的会话目录。路径和原生会话标识不能替代 NAS 身份。
 
@@ -41,7 +41,11 @@
 - PDF 文本层（≤50 页、≤20 MB）；扫描件／纯图片页因没有文本层会被拒绝。
 - `text/plain`、`text/markdown` 文件（≤20 MB；抽取文本 ≤64 KiB）。
 
-图片、扫描件、加密 PDF、Office 文档与 URL 引用仍保持拒绝；任何抽取失败都会停在原记录并返回固定错误码，不越过失败位置。派生文本带文件名、MIME、页数、字节数与 sha256 前缀，便于追溯；原件仍由原 Agent／现有文件同步管理。开启前请确认 PDF／文本中的 PII 与未知凭证可能未被现有过滤器完整覆盖。
+开发分支按[ADR-0086](adr/0086-isolate-unsupported-media.md)隔离不支持的媒体。遇到图片、扫描件、加密 PDF、Office 文档或 URL 引用时，整条消息留在本机，包括其中的文字。查看 `collect` 或 `collect-watch` 输出的 `skipped.source_media_not_supported` 了解本批拒绝数量。同一会话后续文本和其他会话继续采集。要单独分享混合消息中的文字，请在来源中另发纯文本消息。
+
+如果此前关闭了抽取，开启后会从该文件最早一条被拒绝的记录前重新读取，按原生记录身份去重。仍不支持的图片继续计入跳过。请保留原始文件、状态库和密钥。文件不可访问、损坏、超限或隐私过滤失败仍需处理错误，再从上次成功位置重试。
+
+派生文本带文件名、MIME、页数、字节数与 sha256 前缀，便于追溯；原件仍由原 Agent／现有文件同步管理。开启前请确认 PDF／文本中的 PII 与未知凭证可能未被现有过滤器完整覆盖。
 
 ```sh
 cloud-memory-connector capture-init --state-dir /path/to/private-state \
@@ -52,9 +56,11 @@ cloud-memory-connector collect --state-dir /path/to/private-state \
 
 capture-init 只登记来源、创建采集扩展和私有密钥，不扫描。对于 `t3-code`，附加 `--from-now` 可仅以只读方式将水位游标推进到当前最新已提交消息位置，在不读取或导入旧历史正文的前提下直接开启后续增量采集。collect 执行一批扫描，输出入队／重复／按原因跳过的数量；不发出网络请求。NAS 离线时仍可采集。也可用明确的 `--instance-id`、`--device-id` 代替 connection 文件进行纯本地验证；这不会授予服务器写入权限。
 
-持续采集使用相同参数，将 collect 改为 collect-watch。它每批后等待两秒，再重新读取配置和扫描。网络补传 watch 在另一个进程运行，两者共享同一本地队列；本阶段尚未安装系统后台服务。Ctrl-C 结束进程，后续运行恢复已有状态。出现解析／媒体／权限／过滤错误会退出并返回固定错误码，不越过失败位置。已成功提交的前缀保留，不把部分完成报告成全量完成。
+持续采集使用相同参数，将 collect 改为 collect-watch。它每批后等待两秒，再重新读取配置和扫描。网络补传 watch 在另一个进程运行，两者共享同一本地队列；本阶段尚未安装系统后台服务。Ctrl-C 结束进程，后续运行恢复已有状态。出现解析、访问权限或过滤错误时会退出并返回固定错误码，保留失败位置。已成功提交的前缀保留，不把部分完成报告成全量完成。
 
 ## 状态和恢复
+
+- T3 若报告 `source_checkpoint_invalid`，请保留原数据库、状态库和密钥，核对原始数据库是否被替换、截短或删除了定位消息。能恢复时先恢复同一可信来源。仅开启附件抽取时遇到此错误，可关闭抽取恢复正常增量位置。无法核对时，需按下文重新登记来源，并使用 `--from-now` 限定新起点。不要清空游标来绕过历史范围。
 
 - 来源目录身份使用 `root:v3`，包含目录创建时间；Linux 文件系统未提供该字段时拒绝采集。
   旧 `root:v2` 绑定升级后会报告 `capture_binding_mismatch`，`capture-init` 不会覆盖它。

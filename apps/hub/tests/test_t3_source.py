@@ -517,8 +517,8 @@ def test_t3_media_fail_closed_and_opt_in_attachment_extraction(tmp_path):
     finally:
         con.close()
 
-    with pytest.raises(CaptureError, match="source_media_not_supported"):
-        asyncio.run(collect_source(outbox, config))
+    result = asyncio.run(collect_source(outbox, config))
+    assert result["skipped"] == {"source_media_not_supported": 1}
     assert not outbox.pending()
 
     enabled = config.model_copy(update={"media_text_extraction": True})
@@ -546,8 +546,10 @@ def test_t3_media_fail_closed_and_opt_in_attachment_extraction(tmp_path):
         con.commit()
     finally:
         con.close()
-    with pytest.raises(CaptureError, match="source_media_not_supported"):
-        asyncio.run(collect_source(outbox, enabled))
+    result = asyncio.run(collect_source(outbox, enabled))
+    assert result["skipped"] == {"source_media_not_supported": 1}
+    assert result["queued"] == 0
+    assert len(_payloads(outbox)) == 1
 
 
 def test_t3_schema_validation_secret_redaction_and_large_db(tmp_path):

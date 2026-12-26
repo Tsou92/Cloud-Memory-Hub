@@ -1,7 +1,7 @@
 """Remote source authority and receipts around the existing Core write queue."""
 
 import json
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from typing import Literal
 from uuid import uuid4
@@ -404,15 +404,16 @@ class RemoteIngest:
             # Compatibility for forget operations created before durable source
             # targets: their retained receipts still prove the stable identity.
             hidden = self.suppressed(event.scope_id)
-            if hidden and any(
-                "cmhe:" + row[0] in hidden
-                for row in db.execute(
-                    "SELECT receipt_id FROM cmh_event_receipts WHERE source_id=? "
-                    "AND conversation_id=? AND record_id=?",
-                    (event.source_id, event.conversation_id, event.record_id),
-                )
-            ):
-                raise AccessError("governance_source_suppressed", 409)
+            if hidden:
+                with closing(
+                    db.execute(
+                        "SELECT receipt_id FROM cmh_event_receipts WHERE source_id=? "
+                        "AND conversation_id=? AND record_id=?",
+                        (event.source_id, event.conversation_id, event.record_id),
+                    )
+                ) as rows:
+                    if any("cmhe:" + row[0] in hidden for row in rows):
+                        raise AccessError("governance_source_suppressed", 409)
             try:
                 if self.enroll_request is not None:
                     request = self.enroll_request(db, event)

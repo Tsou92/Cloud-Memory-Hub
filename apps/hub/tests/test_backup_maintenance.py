@@ -261,3 +261,58 @@ def test_cli_history_restore_preserves_current_security_and_creates_protective_v
     )
     assert rotated.credential.get_secret_value() not in result.stdout + result.stderr
     assert "Synthetic current CLI payload" not in result.stdout + result.stderr
+
+
+def test_cli_drill_version_and_encrypted_archive_leave_live_data_and_backup_intact(
+    layout, tmp_path
+):
+    config, root = layout
+    manifest = create_backup(config, root, revision="synthetic-drill")
+    version = manifest["backup_id"]
+    archive = root / "synthetic.cmh.tar.enc"
+    phrase = tmp_path / "private-input"
+    private_file(phrase, b"synthetic-drill-input\n")
+    private_file(config.data_dir / "later.bin", b"newer than the backup")
+    assert (
+        invoke(
+            layout,
+            "export",
+            "--version",
+            version,
+            "--output",
+            str(archive),
+            "--encrypt",
+            "--passphrase-file",
+            str(phrase),
+        ).returncode
+        == 0
+    )
+    before = set(root.iterdir())
+    for args in (
+        ("--version", version),
+        ("--archive", str(archive), "--passphrase-file", str(phrase)),
+    ):
+        result = invoke(layout, "drill", *args)
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout) == {
+            "state": "isolated_import_verified",
+            "backup_id": version,
+            "file_count": manifest["file_count"],
+            "total_bytes": manifest["total_bytes"],
+        }
+        assert set(root.iterdir()) == before
+        assert (config.data_dir / "later.bin").read_bytes() == b"newer than the backup"
+        assert inspect_backup(root / version) == manifest
+    private_file(phrase, b"synthetic-mismatch\n")
+    wrong = invoke(layout, "drill", "--archive", str(archive), "--passphrase-file", str(phrase))
+    assert wrong.returncode == 2 and not wrong.stdout
+    assert json.loads(wrong.stderr) == {"error": "backup_archive_passphrase_invalid"}
+    assert set(root.iterdir()) == before
+
+
+def test_drill_does_not_accept_overlapping_live_volume(layout):
+    config, root = layout
+    manifest = create_backup(config, root, revision="synthetic-drill")
+    result = invoke((config, config.data_dir), "drill", "--version", manifest["backup_id"])
+    assert result.returncode == 2 and not result.stdout
+    assert not list(config.data_dir.glob(".restore-drill-*"))

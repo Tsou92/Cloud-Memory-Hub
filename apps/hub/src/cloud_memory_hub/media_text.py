@@ -20,6 +20,19 @@ _TEXT_SUFFIXES = (".txt", ".md", ".markdown")
 _DOCUMENT_BLOCK_TYPES = frozenset({"document"})
 
 
+# A permanent format refusal is local to one record. Missing files, malformed
+# inputs, resource limits and access errors still stop at the failed cursor.
+UNSUPPORTED_MEDIA = frozenset(
+    {
+        "source_media_not_supported",
+        "media_source_unsupported",
+        "media_type_unsupported",
+        "media_pdf_encrypted",
+        "media_pdf_no_text",
+    }
+)
+
+
 class MediaTextError(Exception):
     """Only fixed reason codes; never retain the rejected content."""
 
@@ -144,6 +157,8 @@ def _document_text(block):
     if not isinstance(source, dict):
         raise MediaTextError("media_source_invalid")
     source_type = source.get("type")
+    if not isinstance(source_type, str) or not source_type.strip():
+        raise MediaTextError("media_source_invalid")
     if source_type not in {"base64", "text"}:
         # URL/file references are not fetched in phase 1.
         raise MediaTextError("media_source_unsupported")

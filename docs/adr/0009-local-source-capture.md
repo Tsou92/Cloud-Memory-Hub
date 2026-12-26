@@ -2,6 +2,8 @@
 
 日期：2026-10-24。状态：分步实现。关联 FR-02、FR-03、FR-06、FR-07、FR-08、ENG-01。
 
+> 开发分支已按 [ADR-0086](0086-isolate-unsupported-media.md) 调整下文的媒体拒绝规则。不支持的媒体按整条消息跳过并计数，后续文本继续采集。
+
 ## 复用与范围
 
 固定上游 `b7d9f0e` 的 `imports/sources/claude_code.py`、`sources/common.py`、`access.py`、`readers.py` 已提供原生消息解析、工具记录、宿主包装排除、受控文件读取、增量游标及尾部改写检测。直接调用这些实现，保留其原有解析／访问／读取测试；先前的[真实 CLI 探针](../reviews/2026-10-24-claude-native.md)已验证当前入口。

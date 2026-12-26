@@ -2,6 +2,8 @@
 
 日期：2026-11-24。关联 FR-01、FR-02、FR-03、FR-06、FR-07、FR-08、FR-14、FR-15、ENG-01。
 
+> 开发分支已按 [ADR-0086](0086-isolate-unsupported-media.md) 调整下文的媒体拒绝规则。不支持的媒体按整条消息跳过并计数，后续文本继续采集。
+
 ## 背景
 
 T3 Code 是多 Provider 宿主，会在同一项目下按线程切换 `codex`、`claudeAgent` 与 `antigravity`（含中转模型），且支持在独立 git worktree 目录中新建并行线程：

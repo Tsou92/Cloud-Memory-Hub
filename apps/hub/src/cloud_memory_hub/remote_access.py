@@ -23,6 +23,8 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
 
+from cloud_memory_hub.sqlite_connection import TrackedSQLiteConnection
+
 Permission = Literal["events:write", "memory:read", "history:read", "sync:read"]
 MAX_REVISION = 2**53 - 1
 TOKEN_PATTERN = re.compile(r"cmhdev_v1_([0-9a-f-]{36})_([A-Za-z0-9_-]{43})\Z")
@@ -184,7 +186,12 @@ class DeviceAccessStore:
             self._check_private(self.path.parent, directory=True)
             self._check_private(self.path)
             mode = "ro" if self.read_only else "rw"
-            db = sqlite3.connect(self.path.as_uri() + "?mode=" + mode, uri=True, timeout=10)
+            db = sqlite3.connect(
+                self.path.as_uri() + "?mode=" + mode,
+                uri=True,
+                timeout=10,
+                factory=TrackedSQLiteConnection,
+            )
             db.row_factory = sqlite3.Row
             try:
                 if self.read_only:
@@ -205,8 +212,10 @@ class DeviceAccessStore:
                         ):
                             raise AccessError("access_store_changed", 503)
                     yield db
+                    db.close_cursors()
                     db.commit()
                 except BaseException:
+                    db.close_cursors()
                     db.rollback()
                     raise
             finally:

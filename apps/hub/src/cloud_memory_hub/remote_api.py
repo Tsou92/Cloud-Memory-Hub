@@ -21,9 +21,11 @@ from cloud_memory_hub.automatic_memory import (
 from cloud_memory_hub.computer_inventory import ComputerAssignment, ComputerInventory
 from cloud_memory_hub.events import EventEnvelope
 from cloud_memory_hub.governance_execution import ExecuteRequest
+from cloud_memory_hub.governance_journal import GovernanceError
 from cloud_memory_hub.governance_plan import PreviewRequest
 from cloud_memory_hub.governance_preview import GovernancePreview
 from cloud_memory_hub.privacy import MAX_CONTENT_BYTES, PrivacyError, parse_json
+from cloud_memory_hub.read_cache import CACHE_HEADER, readable_scopes
 from cloud_memory_hub.read_contract import (
     READ_OPERATIONS,
     SESSION_MARKDOWN_PATH,
@@ -98,6 +100,7 @@ def create_remote_api(
     executor=None,
     *,
     admission=None,
+    cache_heads=None,
     public_origin=None,
 ) -> Starlette:
     pairing_store = PairingStore(ingest, public_origin) if public_origin is not None else None
@@ -229,11 +232,19 @@ def create_remote_api(
 
     async def session(request: Request):
         device = await run_in_threadpool(store.authenticate, device_credential(request))
+        extra = {}
+        if request.headers.get(CACHE_HEADER) == "1" and cache_heads is not None:
+            try:
+                extra["read_cache"] = await run_in_threadpool(cache_heads, readable_scopes(device))
+            except GovernanceError:
+                # Never present a failed journal read as an empty set of rules.
+                extra["read_cache"] = None
         return response(
             {
                 "protocol_version": 1,
                 "instance_id": store.instance_id,
                 "device": device,
+                **extra,
                 "features": [
                     "device_identity",
                     "source_registration",

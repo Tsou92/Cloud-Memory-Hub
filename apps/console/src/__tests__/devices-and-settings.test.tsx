@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { pendingResponse } from "./pending-response";
 import { App } from "../App";
 import { FirstConversationCheck } from "../components/FirstConversationCheck";
 import { DevicesView } from "../views/DevicesView";
@@ -64,6 +65,7 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
   });
 
   it("pairs a computer with no selected project and displays device hook evidence", async () => {
+    const pairing = pendingResponse();
     let issued = false;
     const invitationSecret = "Z".repeat(43);
     const expiry = "2026-12-04T00:10:00Z";
@@ -98,15 +100,18 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
           invitation_secret: invitationSecret,
         }, 201);
       }
-      if (url === `/hub/v1/pairings/${PAIRING_ID}`) return jsonResponse({
-        pairing_id: PAIRING_ID,
-        scope_id: SCOPE,
-        state: "claimed",
-        expires_at: expiry,
-        device_id: DEV_ID,
-        source_id: SRC_ID,
-        automation_mode: "device",
-      });
+      if (url === `/hub/v1/pairings/${PAIRING_ID}`) {
+        await pairing.wait();
+        return jsonResponse({
+          pairing_id: PAIRING_ID,
+          scope_id: SCOPE,
+          state: "claimed",
+          expires_at: expiry,
+          device_id: DEV_ID,
+          source_id: SRC_ID,
+          automation_mode: "device",
+        });
+      }
       return jsonResponse({}, 404);
     });
     try {
@@ -124,6 +129,9 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
       await userEvent.click(within(dialog).getByRole("radio", { name: "自动检测本机 Agent" }));
       await userEvent.type(within(dialog).getByRole("textbox"), "合成电脑");
       await userEvent.click(within(dialog).getByRole("button", { name: "生成 10 分钟连接链接" }));
+      await pairing.requested;
+      expect(within(dialog).queryByText(/已配对。设备凭证已签发/)).toBeNull();
+      await pairing.respond();
       expect(await within(dialog).findByText(/已配对。设备凭证已签发/)).toBeTruthy();
       expect(dialog.textContent).toContain("&mode=device");
       expect(dialog.textContent).not.toContain("--managed-workspace");
@@ -411,6 +419,7 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
   it("renders usage cost estimate and binds selected backup ID into export/restore commands", async () => {
     window.history.replaceState({}, "", "/?view=settings&tab=usage");
 
+    let listState: "all" | "retired" | "unavailable" | "empty" = "all";
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
       if (url.includes("/hub/v1/console/bootstrap")) {
@@ -466,25 +475,27 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
         });
       }
       if (url.includes("/hub/v1/backups/versions")) {
+        if (listState === "unavailable") return jsonResponse({}, 503);
+        const versions = [
+          {
+            backup_id: BACKUP_A,
+            state: "unverified",
+            created_at: "2026-11-18T01:00:00Z",
+            revision: "v0.1.10",
+            file_count: 9,
+            total_bytes: 5242880,
+          },
+          {
+            backup_id: BACKUP_B,
+            state: "unverified",
+            created_at: "2026-11-17T01:00:00Z",
+            revision: "v0.1.9",
+            file_count: 8,
+            total_bytes: 4194304,
+          },
+        ];
         return jsonResponse({
-          versions: [
-            {
-              backup_id: BACKUP_A,
-              state: "unverified",
-              created_at: "2026-11-18T01:00:00Z",
-              revision: "v0.1.10",
-              file_count: 9,
-              total_bytes: 5242880,
-            },
-            {
-              backup_id: BACKUP_B,
-              state: "unverified",
-              created_at: "2026-11-17T01:00:00Z",
-              revision: "v0.1.9",
-              file_count: 8,
-              total_bytes: 4194304,
-            },
-          ],
+          versions: listState === "all" ? versions : listState === "retired" ? versions.slice(0, 1) : [],
         });
       }
       return jsonResponse({}, 404);
@@ -504,11 +515,111 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
       expect(screen.getAllByText(new RegExp(BACKUP_A)).length).toBeGreaterThan(1);
     });
 
+    await user.click(screen.getByRole("button", { name: "复制恢复命令" }));
+    expect(await screen.findByRole("button", { name: "已复制" })).toBeTruthy();
+
     // Click "填入命令" on the second version row -> command updates to BACKUP_B
     await user.click(screen.getByRole("button", { name: "填入命令" }));
     expect(
       screen.getByText(new RegExp(`restore --writers-stopped --version ${BACKUP_B}`)),
     ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "复制恢复命令" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "复制导出命令" }));
+    expect(await screen.findByRole("button", { name: "已复制" })).toBeTruthy();
+    expect(screen.getByText(/export --version/).textContent).toContain(`/backups/${BACKUP_B}.cmh.tar.enc --encrypt`);
+    expect(screen.getByText(/drill --archive/).textContent).toContain(`/backups/${BACKUP_B}.cmh.tar.enc`);
+    await user.click(screen.getByRole("switch", { name: "加密导出" }));
+    expect(screen.getByText(/export --version/).textContent).toMatch(/\.tar$/);
+    expect(screen.getByText(/drill --archive/).textContent).toMatch(/\.tar$/);
+    expect(screen.getByRole("button", { name: "复制导出命令" })).toBeTruthy();
+
+    // A refresh must never replace the version that was just rehearsed.
+    const refresh = () => user.click(screen.getByRole("button", { name: "刷新版本列表" }));
+    listState = "retired";
+    await refresh();
+    expect(await screen.findByText(/所选版本已不在列表/)).toBeTruthy();
+    expect(screen.queryByText(/restore --writers-stopped/)).toBeNull();
+    await refresh();
+    expect(screen.queryByText(/restore --writers-stopped/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "填入命令" }));
+    expect(screen.getByText(/restore --writers-stopped/).textContent).toContain(BACKUP_A);
+
+    listState = "unavailable";
+    await refresh();
+    await waitFor(() => expect(screen.queryByText(/restore --writers-stopped/)).toBeNull());
+    listState = "empty";
+    await refresh();
+    expect(await screen.findByText(/当前尚未生成任何备份版本/)).toBeTruthy();
+    expect(screen.queryByText(/restore --writers-stopped/)).toBeNull();
+  });
+
+  it("supplements only the selected paired computer after registration and explicit confirmation", async () => {
+    const user = userEvent.setup();
+    const first = {
+      device_id: DEV_ID, display_name: "办公室", revision: 2, status: "active",
+      created_at: "2026-12-08T08:30:00Z",
+      grants: [{ scope_id: INSTANCE, permissions: ["memory:read", "sync:read"] }],
+    };
+    const second = {
+      ...first, device_id: READ_DEV_ID, display_name: "家中",
+      grants: [{ scope_id: SCOPE, permissions: ["memory:read"] }],
+    };
+    const inactive = { ...first, device_id: HISTORY_ONLY_DEV_ID, display_name: "已撤销电脑", status: "revoked" };
+    const manual = { ...first, device_id: SRC_ID, display_name: "手动配对" };
+    const writes: Array<{ url: string; body: unknown }> = [];
+    const original = structuredClone(first.grants);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/hub/v1/devices") return jsonResponse({ devices: [first, second, inactive, manual] });
+      if (url === "/hub/v1/sources") return jsonResponse({ sources: [] });
+      if (url === "/hub/v1/automatic/status") {
+        return jsonResponse({ devices: [first, second, inactive].map((d) => ({ ...d, agents: [] })) });
+      }
+      if (url === "/hub/v1/automatic/projects") {
+        if (init?.method === "POST") return jsonResponse(JSON.parse(String(init.body)), 201);
+        return jsonResponse({ repositories: [] });
+      }
+      if (init?.method === "PUT") {
+        const body = JSON.parse(String(init.body));
+        writes.push({ url, body });
+        first.revision++;
+        if (writes.length === 1) return jsonResponse({ detail: "revision_conflict" }, 409);
+        first.grants = body.grants;
+        return jsonResponse(first);
+      }
+      return jsonResponse({}, 404);
+    });
+    render(<DevicesView instance={INSTANCE} project={{ scope_id: SCOPE, display_name: "项目甲" }} onOpenCreateProject={vi.fn()} />);
+    await user.click(screen.getByText("让仓库自动归属当前项目"));
+    expect(screen.queryByRole("region", { name: "项目设备授权" })).toBeNull();
+    await user.type(screen.getByLabelText("Git 仓库指纹"), "a".repeat(64));
+    await user.click(screen.getByRole("button", { name: "登记仓库" }));
+    const section = within(await screen.findByRole("region", { name: "项目设备授权" }));
+    expect(section.getByText("项目未授权")).toBeTruthy();
+    expect(section.getByText("项目权限不完整")).toBeTruthy();
+    expect(section.getAllByRole("button", { name: /补授权/ })).toHaveLength(2);
+    const open = () => user.click(section.getByRole("button", { name: "为办公室补授权" }));
+    await open();
+    const dialog = within(screen.getByRole("dialog", { name: "确认项目授权" }));
+    expect(dialog.getByText(/「办公室」.*「项目甲」.*历史原文/)).toBeTruthy();
+    await user.click(dialog.getByRole("button", { name: "取消" }));
+    expect(writes).toHaveLength(0);
+    await open();
+    await user.click(screen.getByRole("button", { name: "确认补授权" }));
+    expect((await section.findByRole("alert")).textContent).toContain("已被其他操作修改");
+    expect(writes).toHaveLength(1);
+    await open();
+    await user.click(screen.getByRole("button", { name: "确认补授权" }));
+    expect(await section.findByText("项目已授权")).toBeTruthy();
+    expect(section.getByText("项目权限不完整")).toBeTruthy();
+    expect(section.queryByRole("button", { name: "为办公室补授权" })).toBeNull();
+    expect(writes).toEqual([2, 3].map((expected_revision) => ({
+      url: `/hub/v1/devices/${DEV_ID}/grants`,
+      body: { expected_revision, grants: [
+        ...original,
+        { scope_id: SCOPE, permissions: ["events:write", "memory:read", "history:read"] },
+      ] },
+    })));
   });
 
   it("renders WorkBuddy/Antigravity status and prefills one-click repository_key links", async () => {

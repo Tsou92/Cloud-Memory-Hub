@@ -4,6 +4,7 @@ import asyncio
 import json
 import sqlite3
 from collections import deque
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 
@@ -202,8 +203,10 @@ def accepted_uploads(console, scope_id, *, deadline=None):
     by_device = {}
     conversations = set()
     try:
-        with console.ingest._database() as db:
-            cursor = _receipt_cursor(db, scope_id, console.access.instance_id)
+        with (
+            console.ingest._database() as db,
+            closing(_receipt_cursor(db, scope_id, console.access.instance_id)) as cursor,
+        ):
             while batch := cursor.fetchmany(_BATCH_SIZE):
                 if monotonic() > deadline:
                     return latest, conversations
@@ -254,60 +257,60 @@ def dashboard(console, scope_id, privacy, *, now=None, deadline=None, memories=N
     with console.ingest._database() as db:
         console._project(db, scope_id)
         statistics, computers = _connections(db, scope_id)
-        cursor = _receipt_cursor(db, scope_id, console.access.instance_id)
-        while batch := cursor.fetchmany(_BATCH_SIZE):
-            if monotonic() > deadline:
-                raise AccessError("console_dashboard_busy", 503)
-            visible = []
-            for row in batch:
-                canonical_uuid(row["receipt_id"])
-                if "cmhe:" + row["receipt_id"] in hidden:
+        with closing(_receipt_cursor(db, scope_id, console.access.instance_id)) as cursor:
+            while batch := cursor.fetchmany(_BATCH_SIZE):
+                if monotonic() > deadline:
+                    raise AccessError("console_dashboard_busy", 503)
+                visible = []
+                for row in batch:
+                    canonical_uuid(row["receipt_id"])
+                    if "cmhe:" + row["receipt_id"] in hidden:
+                        continue
+                    identity = split_request_identity(row["request_id"])
+                    if (
+                        identity[:3]
+                        != (
+                            console.access.instance_id,
+                            row["device_id"],
+                            row["event_id"],
+                        )
+                        or row["record_type"] not in counts
+                    ):
+                        raise AccessError("console_dashboard_unavailable", 503)
+                    counts[row["record_type"]] += 1
+                    visible.append(row)
+                if not visible:
                     continue
-                identity = split_request_identity(row["request_id"])
-                if (
-                    identity[:3]
-                    != (
-                        console.access.instance_id,
-                        row["device_id"],
-                        row["event_id"],
-                    )
-                    or row["record_type"] not in counts
-                ):
-                    raise AccessError("console_dashboard_unavailable", 503)
-                counts[row["record_type"]] += 1
-                visible.append(row)
-            if not visible:
-                continue
-            try:
-                times = _queue_times(console.ingest._queue(), visible, deadline)
-            except (sqlite3.Error, OSError, AttributeError, AccessError):
-                # Counts remain valid, but unavailable timestamps are never drawn as zero.
-                times = {}
-                distillation_unavailable = True
-            for row in visible:
-                matched = times.get(row["request_id"])
-                if matched is None or matched[0] != row["receipt_id"]:
-                    distillation_counts["unknown"] += 1
-                else:
-                    job_state = matched[2]
-                    bucket = (
-                        job_state
-                        if job_state in ("pending", "running", "completed", "failed")
-                        else "unknown"
-                    )
-                    distillation_counts[bucket] += 1
                 try:
+                    times = _queue_times(console.ingest._queue(), visible, deadline)
+                except (sqlite3.Error, OSError, AttributeError, AccessError):
+                    # Counts remain valid, but unavailable timestamps are never drawn as zero.
+                    times = {}
+                    distillation_unavailable = True
+                for row in visible:
+                    matched = times.get(row["request_id"])
                     if matched is None or matched[0] != row["receipt_id"]:
-                        raise ValueError("timestamp_unavailable")
-                    created = datetime.fromisoformat(matched[1])
-                    if created.tzinfo is None or created > now:
-                        raise ValueError("timestamp_unavailable")
-                    day = str(created.astimezone(UTC).date())
-                except (TypeError, ValueError):
-                    missing += 1
-                    continue
-                if day in days:
-                    days[day] += 1
+                        distillation_counts["unknown"] += 1
+                    else:
+                        job_state = matched[2]
+                        bucket = (
+                            job_state
+                            if job_state in ("pending", "running", "completed", "failed")
+                            else "unknown"
+                        )
+                        distillation_counts[bucket] += 1
+                    try:
+                        if matched is None or matched[0] != row["receipt_id"]:
+                            raise ValueError("timestamp_unavailable")
+                        created = datetime.fromisoformat(matched[1])
+                        if created.tzinfo is None or created > now:
+                            raise ValueError("timestamp_unavailable")
+                        day = str(created.astimezone(UTC).date())
+                    except (TypeError, ValueError):
+                        missing += 1
+                        continue
+                    if day in days:
+                        days[day] += 1
     if monotonic() > deadline:
         raise AccessError("console_dashboard_busy", 503)
     if hidden != console.reads.suppressed(scope_id):

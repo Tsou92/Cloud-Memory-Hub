@@ -12,6 +12,7 @@ from typing import Literal
 from one_memory.imports.access import AuthorizedSourceRoot, SourceAccessError, opaque_workspace_id
 from one_memory.imports.adapters import (
     ScanFailure,
+    ScanIssueCode,
     ScannedEvidence,
     ScanOptions,
     ScanSkip,
@@ -20,7 +21,12 @@ from one_memory.imports.adapters import (
 from one_memory.imports.discovery import SourceFileDiscoveryFailure, discover_source_files
 from one_memory.imports.sources.claude_code import create_claude_code_adapter
 from one_memory.imports.sources.codex import create_codex_adapter
-from one_memory.imports.sources.common import discovery_failure_code, is_unchanged, newest_first
+from one_memory.imports.sources.common import (
+    ParsedSkip,
+    discovery_failure_code,
+    is_unchanged,
+    newest_first,
+)
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from cloud_memory_hub.capture_store import (
@@ -31,7 +37,7 @@ from cloud_memory_hub.capture_store import (
 )
 from cloud_memory_hub.dsh_source import create_dsh_adapter
 from cloud_memory_hub.events import canonical_uuid
-from cloud_memory_hub.media_text import MediaTextError, rewrite_record_media
+from cloud_memory_hub.media_text import UNSUPPORTED_MEDIA, MediaTextError, rewrite_record_media
 from cloud_memory_hub.privacy import MAX_CONTENT_BYTES, parse_json
 from cloud_memory_hub.t3_source import WorkspaceMismatchSkip, create_t3_adapter
 
@@ -149,12 +155,16 @@ def _guarded_adapter(adapter, *, adapter_id, media_text_extraction=False):
     original_parser = adapter.parser
 
     def checked(record, context):
-        if media_text_extraction:
-            try:
+        try:
+            if media_text_extraction:
                 rewrite_record_media(record, adapter_id=adapter_id)
-            except MediaTextError as error:
-                raise CaptureError(error.code) from None
-        _reject_unsupported_media(record)
+            _reject_unsupported_media(record)
+        except (MediaTextError, CaptureError) as error:
+            code = error.code if isinstance(error, MediaTextError) else str(error)
+            if code in UNSUPPORTED_MEDIA:
+                # ADR-0086: no part of a mixed record reaches the text parser.
+                return ParsedSkip(ScanIssueCode.NO_TEXT, report_issue=True)
+            raise CaptureError(code) from None
         result = original_parser(record, context)
         if hasattr(result, "rows"):
             for row in result.rows():
@@ -329,10 +339,11 @@ def _capture_listing(adapter, store, cursors):
             store.wal_states[item.safe_id] = wal_state
             wal_dirty = wal_unsafe or wal_state != previous_wal
         if previous is not None and (previous_change != changed_ns or wal_dirty):
-            if not is_sqlite and previous.observed_size == item.size:
+            if not is_sqlite and previous.observed_size >= item.size:
                 # An in-place rewrite may preserve mtime and size. Re-read it,
                 # including earlier lines, with existing identity deduplication.
                 cursors.pop(item.safe_id)
+                store.rewind_file(item.safe_id)
             else:
                 # Let the anchored/SQLite reader validate checkpoint and resume.
                 cursors[item.safe_id] = previous.model_copy(update={"read_to_end": False})
@@ -350,7 +361,7 @@ async def collect_source(outbox, config, *, max_messages=1000):
         counts = Counter()
         skipped = Counter()
         try:
-            cursors = store.cursors()
+            cursors = store.cursors(replay_media=config.media_text_extraction)
             files = await asyncio.to_thread(_capture_listing, adapter, store, cursors)
             async for event in adapter.read_listed(
                 files,
@@ -381,8 +392,12 @@ async def collect_source(outbox, config, *, max_messages=1000):
                     )
                     counts["queued" if changed else "duplicates"] += 1
                 elif isinstance(event, ScanSkip):
-                    skipped[event.reason_code.value] += 1
-                    store.advance(event.cursor)
+                    media = event.report_issue and event.reason_code == ScanIssueCode.NO_TEXT
+                    reason = "source_media_not_supported" if media else event.reason_code.value
+                    skipped[reason] += 1
+                    store.advance(
+                        event.cursor, defer_media=media and not config.media_text_extraction
+                    )
                 elif getattr(event, "cursor", None) is not None:
                     store.advance(event.cursor)
         except SourceAccessError:

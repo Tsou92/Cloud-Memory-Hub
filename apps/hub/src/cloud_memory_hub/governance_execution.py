@@ -29,6 +29,7 @@ from cloud_memory_hub.governance_sources import MAX_TARGETS
 from cloud_memory_hub.governance_sources import capture_rules as capture_sources
 from cloud_memory_hub.remote_access import AccessError, DeviceAccessStore
 from cloud_memory_hub.sdk_reconcile import RESERVED_PREFIXES
+from cloud_memory_hub.sqlite_connection import TrackedSQLiteConnection
 
 SCHEMA = 1
 SUPPRESSED_STATUS = "archived"
@@ -79,7 +80,12 @@ class ExecutionStore:
                 self.path.touch(mode=0o600, exist_ok=False)
             DeviceAccessStore._check_private(self.path)
             mode = "ro" if self.read_only else "rw"
-            db = sqlite3.connect(self.path.as_uri() + "?mode=" + mode, uri=True, timeout=10)
+            db = sqlite3.connect(
+                self.path.as_uri() + "?mode=" + mode,
+                uri=True,
+                timeout=10,
+                factory=TrackedSQLiteConnection,
+            )
             db.row_factory = sqlite3.Row
             try:
                 if self.read_only:
@@ -106,8 +112,10 @@ class ExecutionStore:
                 elif version != SCHEMA:
                     raise GovernanceError("governance_execution_version_unsupported")
                 yield db
+                db.close_cursors()
                 db.commit()
             except BaseException:
+                db.close_cursors()
                 db.rollback()
                 raise
             finally:

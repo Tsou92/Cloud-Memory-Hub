@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from cloud_memory_hub.events import canonical_uuid
 from cloud_memory_hub.remote_access import AccessError, DeviceAccessStore, ScopeGrant
+from cloud_memory_hub.sqlite_connection import TrackedSQLiteConnection
 
 MAX_SEQUENCE = 2**53 - 1
 MAX_PAGE_BYTES = 2 * 1024 * 1024
@@ -179,7 +180,12 @@ class GovernanceJournal:
             DeviceAccessStore._check_private(self.path.parent, directory=True)
             DeviceAccessStore._check_private(self.path)
             mode = "ro" if self.read_only else "rw"
-            db = sqlite3.connect(self.path.as_uri() + "?mode=" + mode, uri=True, timeout=5)
+            db = sqlite3.connect(
+                self.path.as_uri() + "?mode=" + mode,
+                uri=True,
+                timeout=5,
+                factory=TrackedSQLiteConnection,
+            )
             db.row_factory = sqlite3.Row
             try:
                 db.execute("PRAGMA synchronous=FULL")
@@ -205,8 +211,10 @@ class GovernanceJournal:
                 self.ledger_id = canonical_uuid(row["ledger_id"])
                 self.schema_version = version
                 yield db
+                db.close_cursors()
                 db.commit()
             except BaseException:
+                db.close_cursors()
                 db.rollback()
                 raise
             finally:
@@ -431,6 +439,15 @@ class GovernanceJournal:
         scope = self._scope(scope_id)
         with self._connection() as db:
             return self._head(db, scope)
+
+    def cache_heads(self, scopes):
+        """One authenticated journal snapshot. Never return intent targets."""
+        with self._connection() as db:
+            heads = {}
+            for scope in scopes:
+                head = self._head(db, self._scope(scope))
+                heads[scope] = [head.sequence, head.digest]
+            return {"ledger_id": self.ledger_id, "scopes": heads}
 
     def scopes(self) -> tuple[str, ...]:
         """Include orphan scopes too so a damaged head cannot hide an intent."""
