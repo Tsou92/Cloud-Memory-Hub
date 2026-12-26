@@ -209,14 +209,11 @@ def _device_transcript(raw_path, conversation_id):
     if raw_path.startswith("~/"):
         raw_path = str(home / raw_path[2:])
     path = _safe_transcript_path(raw_path)
+    # Antigravity 2.42 also supplies the full transcript directly in hook payloads.
     expected = {
-        home
-        / ".gemini"
-        / host
-        / "brain"
-        / conversation_id
-        / ".system_generated/logs/transcript.jsonl"
+        home / ".gemini" / host / "brain" / conversation_id / ".system_generated/logs" / filename
         for host in _HOST_DATA
+        for filename in ("transcript.jsonl", "transcript_full.jsonl")
     }
     if path not in expected:
         raise AgentAccessError("hook_visible_text_invalid")
