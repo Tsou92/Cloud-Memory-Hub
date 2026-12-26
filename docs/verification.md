@@ -1,5 +1,20 @@
 # 验证计划与需求追踪
 
+2026-12-26，依赖更新与仓库分支清理 [#76](https://github.com/Tsou92/Cloud-Memory-Hub/issues/76)（ENG-01）。
+
+- **PR #57 合入**：核实 `actions/setup-node` `v7.2.0` 固定指向 commit `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce` 且仅改动 `.github/workflows/quality.yml` 两处引用；因 `main` 分支保护开启 `strict: true`，先同步主线至 `ef2eaa0` 并等待 8/8 CI 全绿（含 `quality (3.12)`、`quality (3.14)`、`DSH capture plugin`、`Administrator console`、`Agent setup` 三平台与 `runtime`），随后合并至 `main`（合并提交 `1f56405`）并自动删除远端分支。当前仓库无遗留打开的 PR。
+- **依赖告警脱敏分流**：只读核查默认分支开放 Dependabot 告警共 **78 条**（`critical` 4、`high` 16、`medium` 28、`low` 30）：其中 `apps/hub/uv.lock`（pip / 运行时）55 条、`apps/console/pnpm-lock.yaml`（npm / 开发期）23 条。按 `SECURITY.md` 保持具体漏洞详情私密，不在仓库、提交或公开 Issue 中记录包名、编号、版本或利用方式；后续分流计划为运行时锁文件单独立项结合上游基线回归升级，前端开发依赖锁文件排期升级回归。
+- **远端分支清理（7 个已确认合入 `main`，已删除）**：`codex/agent-diagnostic-status`（`ed4384e`，PR #59）、`codex/batch-01`（`d2a6b02`，PR #89）、`feat/console-custom-select`（`7dd398f`，PR #64）、`feat/recall-qa-and-p1-polish`（`0c19279`，PR #61）、`fix/bounded-lineage-read-and-detail-state`（`64a22e4`，PR #63）、`fix/continuity-and-grants`（`7b1342b`，PR #89）、`fix/resilient-blank-memory-reads`（`80f6721`，PR #62）。清理后远端仅保留 `origin/main`（`1f56405`）。
+- **工作树清理（仅移除 2 个干净且已合入 `main` 的历史工作树，未使用 `--force`）**：`<codex-worktrees>/cmh-v0123-release`（`f77a892`，PR #56，无 `.local`）、`<codex-worktrees>/d3dc`（`d2c03f1`，PR #89，`.local` 仅含可重拉上游镜像）。
+- **本地分支清理（10 个已确认合入 `main`，仅使用 `git branch -d`）**：`codex/batch-01`（`d2a6b02`）、`codex/continuity-quality`（`7b1342b`）、`codex/issue-69-continuity`（`4d48f5c`）、`codex/issue-70-antigravity`（`19992a6`）、`codex/issue-71-backup-commands`（`96df23c`）、`codex/issue-71-backup-refresh`（`0ae448c`）、`codex/issue-72-console-timing`（`6376b6d`）、`codex/issue-73-media-isolation`（`83d875b`）、`feat/recall-qa-and-p1-polish`（`0c19279`）、`codex/antigravity-full-transcript`（`d2c03f1`）。
+- **保留清单、理由与恢复依据**：
+  - `<main-repo>`（`main`）及 `<codex-worktrees>/a302`（当前活跃第 2 批工作树）：正在使用。
+  - 活跃第 2 批分支：`codex/batch-02`、`codex/issue-74-admin-login`（`854c7ca`）、`codex/issue-75-docs-website-sync`（`d2ded1f`）、`codex/issue-81-decision-conflicts`（`5e5a1c5`）、`codex/issue-82-usage-cost-split`（`2a09da9`）、`codex/issue-76-deps-and-cleanup`。
+  - `codex/recover-v0122-linux-asset`（`412e4bd`）：含未合入 `main` 的 1 个独有提交，保留。
+  - `<codex-worktrees>/7209`（detached `8560087`）：已删除 `参赛分支` 的可恢复历史保留点，保留。
+  - `<codex-worktrees>/6001`（detached `2436c92`）与 `<codex-worktrees>/cmh-agent-status`（连同 `codex/agent-diagnostic-status`，`ed4384e`）：提交已合入 `main`，但 `.local/` 含历史本地打包与调试缓存目录，防误删暂保留。
+  - 4 个 T3 Code 托管工作树与分支（`<t3-worktrees>/t3-1ed3683d` `ea713e6`、`t3-7a9f6341` `27f43f6`、`t3-95dba90c` `09f3930`、`t3-cec4adba` `23b49b3`）：对应改动已分别经 PR #65 合入 `main`（`a25470d`、`0c449e9`、`637e4dd`、`8183358`），因目录由 T3 Code 托管暂保留。
+
 2026-12-26，用量分项与「问记忆」审计 [#82](https://github.com/Tsou92/Cloud-Memory-Hub/issues/82)（FR-12、FR-14）。按 [ADR-0088](adr/0088-usage-cost-split-and-ask-audit.md) 复用固定上游 `model_request_audit` 表与解析逻辑，为 `collect` / `collect-watch` 标记 `capture_kind`（`content_digest` 忽略该字段以免升级重扫重复入队），新增 `AuditedAskTransport` 覆盖 JSON 与 SSE 流的正常完成、取消、重试与缺失用量且不保存任何正文，并将内置价格表与四家官方来源核对日期更新至 `2026-12-26`。Hub 针对性回归 67 项（`test_cost_report.py`、`test_console_qa.py`、`test_source_capture.py`、`test_t3_source.py`）与控制台 13 文件 45 项（含新增 `usage-settings.test.tsx`）及构建通过；未接入真实付费模型账号核对月度账单。
 
 2026-12-26，控制台项目决定冲突审阅与裁决 [#81](https://github.com/Tsou92/Cloud-Memory-Hub/issues/81)（FR-09、FR-10、FR-11、FR-12、ENG-01）。按 [ADR-0087](adr/0087-decision-conflict-adjudication.md) 复用 ADR-0083 证据与作用域，在 `remote-access.sqlite3` 增加 `cmh_decision_resolutions` 与不可变变更历史表，并接入 `Purger` 物理清除与忘记脱敏。Hub 回归 275 项（含新增 `test_decision_conflicts.py`、`test_project_state.py`、`test_session_history.py` 与 240 项 `test_continuity_quality.py`）与控制台 43 项（含新增 `decision-conflicts.test.tsx`）及构建均通过。另在 Mac 宿主机与新建的隔离 Ubuntu 24.04 ARM64 虚拟机（`cmh-conflicts`，无共享目录、无 SSH 代理转发）经临时 Hub 完成双端联调：Mac 与虚拟机分别写入竞争决定，虚拟机确认待确认冲突；管理员登录后采纳虚拟机结论，虚拟机立即读回已确认结论且仍可追溯 Mac 原文；Mac 追加第三项竞争决定后，虚拟机读回自动重开冲突；测试结束后虚拟机已关机。未修改日常 NAS 或真实浏览器人工点击验收。
