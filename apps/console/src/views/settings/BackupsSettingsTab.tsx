@@ -85,11 +85,9 @@ export function BackupsSettingsTab() {
       setVersions(rows);
       setVersionsError("");
       if (rows.length > 0) {
-        setSelectedBackupId((prev) =>
-          prev && rows.some((r) => r.backup_id === prev)
-            ? prev
-            : rows[0].backup_id,
-        );
+        // Only the first selection is automatic. Retention must never silently
+        // switch the restore target while an administrator rehearses it.
+        setSelectedBackupId((prev) => prev || rows[0].backup_id);
       }
     } catch (error) {
       setVersionsError(backupErrorMessage(error));
@@ -217,7 +215,8 @@ export function BackupsSettingsTab() {
   }
 
   const stateBadge = status ? STATE_META[status.execution.state] : null;
-  const canGenerate = !versionsError && versions?.some((v) => v.backup_id === selectedBackupId);
+  const canGenerate =
+    !versionsError && versions?.some((v) => v.backup_id === selectedBackupId);
 
   return (
     <div className="cmh-stack">
@@ -502,11 +501,13 @@ export function BackupsSettingsTab() {
                 : "未加密归档包含管理员凭证和密钥，请保留在私有目录内。"}
             </p>
             <CopyBlock
+              key={`export-${selectedBackupId}-${encrypted}`}
               label="1. 导出所选版本"
               code={buildExportCommand(selectedBackupId, encrypted)}
               copyLabel="复制导出命令"
             />
             <CopyBlock
+              key={`drill-${selectedBackupId}-${encrypted}`}
               label="2. 隔离演练刚导出的归档"
               code={buildDrillCommand(selectedBackupId, encrypted)}
               copyLabel="复制演练命令"
@@ -516,6 +517,7 @@ export function BackupsSettingsTab() {
               下条命令将停止 Hub，并用挂载相同卷的一次性容器恢复。
             </p>
             <CopyBlock
+              key={`restore-${selectedBackupId}`}
               label="3. 仅在需要时停服回滚到所选版本"
               code={buildRestoreCommand(selectedBackupId)}
               copyLabel="复制恢复命令"
@@ -527,7 +529,11 @@ export function BackupsSettingsTab() {
             </p>
           </>
         ) : (
-          <p className="cmh-muted">请先加载并选择有效的备份版本。</p>
+          <p className="cmh-muted" role="status">
+            {selectedBackupId && !versionsError
+              ? "所选版本已不在列表中，请重新选择版本并完成演练。"
+              : "请先加载并选择有效的备份版本。"}
+          </p>
         )}
 
         <div>

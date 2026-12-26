@@ -419,6 +419,7 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
   it("renders usage cost estimate and binds selected backup ID into export/restore commands", async () => {
     window.history.replaceState({}, "", "/?view=settings&tab=usage");
 
+    let listState: "all" | "retired" | "unavailable" | "empty" = "all";
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
       if (url.includes("/hub/v1/console/bootstrap")) {
@@ -474,25 +475,27 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
         });
       }
       if (url.includes("/hub/v1/backups/versions")) {
+        if (listState === "unavailable") return jsonResponse({}, 503);
+        const versions = [
+          {
+            backup_id: BACKUP_A,
+            state: "unverified",
+            created_at: "2026-11-18T01:00:00Z",
+            revision: "v0.1.10",
+            file_count: 9,
+            total_bytes: 5242880,
+          },
+          {
+            backup_id: BACKUP_B,
+            state: "unverified",
+            created_at: "2026-11-17T01:00:00Z",
+            revision: "v0.1.9",
+            file_count: 8,
+            total_bytes: 4194304,
+          },
+        ];
         return jsonResponse({
-          versions: [
-            {
-              backup_id: BACKUP_A,
-              state: "unverified",
-              created_at: "2026-11-18T01:00:00Z",
-              revision: "v0.1.10",
-              file_count: 9,
-              total_bytes: 5242880,
-            },
-            {
-              backup_id: BACKUP_B,
-              state: "unverified",
-              created_at: "2026-11-17T01:00:00Z",
-              revision: "v0.1.9",
-              file_count: 8,
-              total_bytes: 4194304,
-            },
-          ],
+          versions: listState === "all" ? versions : listState === "retired" ? versions.slice(0, 1) : [],
         });
       }
       return jsonResponse({}, 404);
@@ -512,16 +515,42 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
       expect(screen.getAllByText(new RegExp(BACKUP_A)).length).toBeGreaterThan(1);
     });
 
+    await user.click(screen.getByRole("button", { name: "复制恢复命令" }));
+    expect(await screen.findByRole("button", { name: "已复制" })).toBeTruthy();
+
     // Click "填入命令" on the second version row -> command updates to BACKUP_B
     await user.click(screen.getByRole("button", { name: "填入命令" }));
     expect(
       screen.getByText(new RegExp(`restore --writers-stopped --version ${BACKUP_B}`)),
     ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "复制恢复命令" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "复制导出命令" }));
+    expect(await screen.findByRole("button", { name: "已复制" })).toBeTruthy();
     expect(screen.getByText(/export --version/).textContent).toContain(`/backups/${BACKUP_B}.cmh.tar.enc --encrypt`);
     expect(screen.getByText(/drill --archive/).textContent).toContain(`/backups/${BACKUP_B}.cmh.tar.enc`);
     await user.click(screen.getByRole("switch", { name: "加密导出" }));
     expect(screen.getByText(/export --version/).textContent).toMatch(/\.tar$/);
     expect(screen.getByText(/drill --archive/).textContent).toMatch(/\.tar$/);
+    expect(screen.getByRole("button", { name: "复制导出命令" })).toBeTruthy();
+
+    // A refresh must never replace the version that was just rehearsed.
+    const refresh = () => user.click(screen.getByRole("button", { name: "刷新版本列表" }));
+    listState = "retired";
+    await refresh();
+    expect(await screen.findByText(/所选版本已不在列表/)).toBeTruthy();
+    expect(screen.queryByText(/restore --writers-stopped/)).toBeNull();
+    await refresh();
+    expect(screen.queryByText(/restore --writers-stopped/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "填入命令" }));
+    expect(screen.getByText(/restore --writers-stopped/).textContent).toContain(BACKUP_A);
+
+    listState = "unavailable";
+    await refresh();
+    await waitFor(() => expect(screen.queryByText(/restore --writers-stopped/)).toBeNull());
+    listState = "empty";
+    await refresh();
+    expect(await screen.findByText(/当前尚未生成任何备份版本/)).toBeTruthy();
+    expect(screen.queryByText(/restore --writers-stopped/)).toBeNull();
   });
 
   it("supplements only the selected paired computer after registration and explicit confirmation", async () => {
