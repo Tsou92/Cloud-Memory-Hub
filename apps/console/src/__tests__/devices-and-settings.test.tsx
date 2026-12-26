@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { pendingResponse } from "./pending-response";
 import { App } from "../App";
 import { FirstConversationCheck } from "../components/FirstConversationCheck";
 import { DevicesView } from "../views/DevicesView";
@@ -64,6 +65,7 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
   });
 
   it("pairs a computer with no selected project and displays device hook evidence", async () => {
+    const pairing = pendingResponse();
     let issued = false;
     const invitationSecret = "Z".repeat(43);
     const expiry = "2026-12-04T00:10:00Z";
@@ -98,15 +100,18 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
           invitation_secret: invitationSecret,
         }, 201);
       }
-      if (url === `/hub/v1/pairings/${PAIRING_ID}`) return jsonResponse({
-        pairing_id: PAIRING_ID,
-        scope_id: SCOPE,
-        state: "claimed",
-        expires_at: expiry,
-        device_id: DEV_ID,
-        source_id: SRC_ID,
-        automation_mode: "device",
-      });
+      if (url === `/hub/v1/pairings/${PAIRING_ID}`) {
+        await pairing.wait();
+        return jsonResponse({
+          pairing_id: PAIRING_ID,
+          scope_id: SCOPE,
+          state: "claimed",
+          expires_at: expiry,
+          device_id: DEV_ID,
+          source_id: SRC_ID,
+          automation_mode: "device",
+        });
+      }
       return jsonResponse({}, 404);
     });
     try {
@@ -124,6 +129,9 @@ describe("Devices management, one-link wizard, and Settings tabs", () => {
       await userEvent.click(within(dialog).getByRole("radio", { name: "自动检测本机 Agent" }));
       await userEvent.type(within(dialog).getByRole("textbox"), "合成电脑");
       await userEvent.click(within(dialog).getByRole("button", { name: "生成 10 分钟连接链接" }));
+      await pairing.requested;
+      expect(within(dialog).queryByText(/已配对。设备凭证已签发/)).toBeNull();
+      await pairing.respond();
       expect(await within(dialog).findByText(/已配对。设备凭证已签发/)).toBeTruthy();
       expect(dialog.textContent).toContain("&mode=device");
       expect(dialog.textContent).not.toContain("--managed-workspace");
