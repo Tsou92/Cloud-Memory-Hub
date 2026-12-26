@@ -3,6 +3,7 @@ import { Shell } from "./components/Shell";
 import { HubProvider, useHub } from "./context/HubContext";
 import {
   type ConsoleView,
+  type MemoriesSection,
   parseRoute,
   pushRoute,
   type RouteState,
@@ -38,11 +39,14 @@ function ConsoleRouter() {
     return () => window.removeEventListener("popstate", sync);
   }, []);
 
-  const navigate = useCallback((view: ConsoleView, tab?: SettingsTab) => {
-    setRoute(pushRoute({ view, tab }));
-    const viewport = document.getElementById("main-content");
-    if (viewport) viewport.scrollTo?.({ top: 0 });
-  }, []);
+  const navigate = useCallback(
+    (view: ConsoleView, tab?: SettingsTab, section?: MemoriesSection) => {
+      setRoute(pushRoute({ view, tab, section }));
+      const viewport = document.getElementById("main-content");
+      if (viewport) viewport.scrollTo?.({ top: 0 });
+    },
+    [],
+  );
 
   return (
     <Shell view={route.view} onNavigate={navigate} newVersion={newVersion}>
@@ -73,6 +77,7 @@ function ConsoleRouter() {
             <MemoriesView
               key={scopeKey}
               project={project}
+              section={route.section ?? "memories"}
               onNavigate={navigate}
             />
           );

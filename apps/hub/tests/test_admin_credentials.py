@@ -1,9 +1,13 @@
 """FR-10/12: real credential-file rotation and synthetic authenticated requests."""
 
 import asyncio
+import json
 import os
 import stat
+import subprocess
+import sys
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from cloud_memory_hub import admin_credentials
@@ -401,3 +405,145 @@ def test_offline_password_reset_rejects_empty_and_unsafe_directories(tmp_path):
             admin_credentials.reset_admin_password(config, "synthetic-replacement")
     finally:
         config.config_dir.chmod(0o700)
+
+
+def test_admin_failures_are_local_to_transport_peer_and_expire(tmp_path, monkeypatch):
+    from cloud_memory_hub import boundary
+
+    config = configuration(tmp_path)
+    app = CloudBoundary(core, config, "synthetic-internal")
+    now = 1000.0
+    monkeypatch.setattr(boundary, "login_clock", lambda: now)
+
+    async def scenario():
+        nonlocal now
+        first = ASGITransport(app, client=("192.0.2.1", 1234))
+        other = ASGITransport(app, client=("192.0.2.2", 1234))
+        async with (
+            AsyncClient(transport=first, base_url=config.public_origin) as web,
+            AsyncClient(transport=other, base_url=config.public_origin) as peer,
+        ):
+            headers = {"Origin": config.public_origin, "X-Forwarded-For": "192.0.2.2"}
+            app.failed_logins.extend([(now, "192.0.2.1")] * 20)
+            blocked = await web.post("/hub/login", json={}, headers=headers)
+            assert blocked.status_code == 429 and blocked.headers["Retry-After"] == "60"
+            await login(peer, config)
+            now += 60
+            await login(web, config)
+            app.failed_logins.extend((now, f"192.0.2.{n + 10}") for n in range(100))
+            global_limit = await peer.post("/hub/login", json={}, headers=headers)
+            assert global_limit.status_code == 429
+            assert (await peer.get("/api/example")).status_code == 200
+            now += 60
+            await login(peer, config)
+
+    asyncio.run(scenario())
+
+
+def test_session_only_migration_retains_device_and_blocks_admin_bearer(tmp_path):
+    config = replace(configuration(tmp_path), governance_dir=tmp_path / "governance")
+    activate_authority(config.config_dir, config.governance_dir, config.encryption_key, new=True)
+    app = create_hub(config)
+
+    async def scenario():
+        async with app.core.router.lifespan_context(app.core):
+            async with client(app, config) as web, client(app, config) as old:
+                issued = await web.post(
+                    "/hub/v1/devices",
+                    headers={"Authorization": "Bearer " + OLD},
+                    json={"display_name": "Synthetic paired device"},
+                )
+                device = {"Authorization": "Bearer " + issued.json()["credential"]}
+                await login(web, config)
+                await login(old, config)
+                body = {"current_credential": OLD, "new_credential": NEW}
+                headers = {"Origin": config.public_origin}
+                for invalid in (False, 1, "true", None):
+                    error = await web.post(
+                        ADMIN_CREDENTIAL_PATH,
+                        headers=headers,
+                        json={**body, "disable_admin_bearer": invalid},
+                    )
+                    assert error.status_code == 400
+                changed = await web.post(
+                    ADMIN_CREDENTIAL_PATH,
+                    headers=headers,
+                    json={**body, "disable_admin_bearer": True},
+                )
+                assert changed.status_code == 200 and changed.json()["login_required"]
+                stored = read_private_file(config.config_dir / "admin-token").decode().strip()
+                assert stored != NEW
+                assert (await old.get("/hub/v1/devices")).status_code == 403
+                for token in (OLD, NEW, stored):
+                    response = await web.get(
+                        "/hub/v1/devices", headers={"Authorization": "Bearer " + token}
+                    )
+                    assert response.status_code == 403
+                for rejected in (OLD, stored):
+                    response = await web.post(
+                        "/hub/login", headers=headers, json={"credential": rejected}
+                    )
+                    assert response.status_code == 401
+                assert (await web.get("/hub/v1/session", headers=device)).status_code == 200
+                await login(web, config, NEW)
+                assert (await web.get("/hub/v1/devices")).status_code == 200
+                assert (
+                    await change(web, config, current=NEW, replacement=OTHER)
+                ).status_code == 200
+
+    asyncio.run(scenario())
+
+    def reopen():
+        stored = read_private_file(config.config_dir / "admin-token").decode().strip()
+        return replace(config, admin_token=stored)
+
+    current = reopen()
+    assert AdminCredentials(current).valid_password(OTHER)
+    assert not AdminCredentials(current).valid(current.admin_token)
+    admin_credentials.reset_admin_password(current, NEW)
+    current = reopen()
+    assert AdminCredentials(current).valid_password(NEW)
+    assert not AdminCredentials(current).valid(current.admin_token)
+    env = {
+        **os.environ,
+        "CMH_CONFIG_DIR": str(current.config_dir),
+        "CMH_GOVERNANCE_DIR": str(current.governance_dir),
+        "CMH_DATA_DIR": str(current.data_dir),
+        "CMH_PUBLIC_ORIGIN": current.public_origin,
+    }
+    entry = Path(__file__).resolve().parents[3] / "scripts" / "admin_entry.py"
+    check = subprocess.run([sys.executable, str(entry)], env=env, capture_output=True, check=True)
+    assert json.loads(check.stdout) == {"origin": current.public_origin, "session_only": True}
+    first_device = Path(__file__).resolve().parents[3] / "scripts" / "install_first_device.py"
+    denied_first = subprocess.run(
+        [sys.executable, str(first_device), "Synthetic Project", "Synthetic Device"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert denied_first.returncode == 1
+    assert denied_first.stderr.strip() == "first_device_requires_console_pairing"
+    reset = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "cloud_memory_hub",
+            "reset-admin-password",
+            "--writers-stopped",
+            "--restore-admin-bearer",
+        ],
+        input=OTHER + "\n",
+        text=True,
+        env=env,
+        capture_output=True,
+        check=True,
+    )
+    assert OTHER not in reset.stdout + reset.stderr
+    assert AdminCredentials(reopen()).valid(OTHER)
+
+
+def test_legacy_password_sharing_only_the_new_prefix_stays_valid(tmp_path):
+    token = admin_credentials._SESSION_ONLY_PREFIX + "other-legacy-value"
+    state = AdminCredentials(replace(configuration(tmp_path), admin_token=token))
+    assert state.valid(token) and state.valid_password(token)

@@ -250,3 +250,275 @@ def test_usage_endpoint_without_settings_still_answers(tmp_path):
         "available": False,
         "reason": "settings_missing",
     }
+
+
+def _full_audit_db(path, rows):
+    connection = sqlite3.connect(path)
+    connection.execute(
+        "CREATE TABLE model_request_audit ("
+        "audit_id TEXT PRIMARY KEY, request_id TEXT, prompt_stage TEXT, "
+        "model TEXT, started_at TEXT, outcome TEXT, error_type TEXT, "
+        "prompt_tokens INTEGER, completion_tokens INTEGER, "
+        "cached_prompt_tokens INTEGER, total_tokens INTEGER)"
+    )
+    connection.executemany(
+        "INSERT INTO model_request_audit VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        rows,
+    )
+    connection.commit()
+    connection.close()
+
+
+def _receipts_db(path, rows):
+    import json
+
+    connection = sqlite3.connect(path)
+    connection.execute(
+        "CREATE TABLE cmh_event_receipts (request_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL)"
+    )
+    connection.executemany(
+        "INSERT INTO cmh_event_receipts VALUES (?,?)",
+        [(req_id, json.dumps({"content": {"metadata": meta}})) for req_id, meta in rows],
+    )
+    connection.commit()
+    connection.close()
+
+
+def test_updated_pricing_models_and_official_sources():
+    assert BUILTIN_PRICES["claude-opus-5-6"]["input"] == 4.0
+    assert BUILTIN_PRICES["claude-opus-5-6"]["output"] == 20.0
+    assert BUILTIN_PRICES["claude-sonnet-5-6"]["input"] == 2.0
+    assert BUILTIN_PRICES["claude-sonnet-5-6"]["output"] == 10.0
+    assert BUILTIN_PRICES["gpt-6"]["input"] == 8.0
+    assert BUILTIN_PRICES["gpt-6.3-astra"]["output"] == 40.0
+    assert BUILTIN_PRICES["gemini-3.1-pro"]["input"] == 2.0
+    assert BUILTIN_PRICES["gemini-3.1-pro"]["output"] == 12.0
+
+
+def test_breakdown_reconciles_history_daily_unknown_and_ask_memory(tmp_path):
+    audit_db = tmp_path / "one-memory.sqlite3"
+    access_db = tmp_path / "remote-access.sqlite3"
+    _full_audit_db(
+        audit_db,
+        [
+            # History import: $4 + $20 = $24
+            (
+                "a1",
+                "cmh:req:import-1",
+                "extract",
+                "claude-opus-5-6",
+                "2026-12-26T12:00:00Z",
+                "succeeded",
+                None,
+                1_000_000,
+                1_000_000,
+                0,
+                2_000_000,
+            ),
+            # Legacy alias historical_import: $2 + $10 = $12
+            (
+                "a2",
+                "cmh:req:import-2",
+                "extract",
+                "claude-sonnet-5-6",
+                "2026-12-26T12:00:00Z",
+                "succeeded",
+                None,
+                1_000_000,
+                1_000_000,
+                0,
+                2_000_000,
+            ),
+            # Daily: visible_hook ($8 + $40 = $48)
+            (
+                "a3",
+                "cmh:req:hook",
+                "extract",
+                "gpt-6",
+                "2026-12-26T12:00:00Z",
+                "succeeded",
+                None,
+                1_000_000,
+                1_000_000,
+                0,
+                2_000_000,
+            ),
+            # Daily: incremental_capture ($2 + $12 = $14)
+            (
+                "a4",
+                "cmh:req:watch",
+                "extract",
+                "gemini-3.1-pro",
+                "2026-12-26T12:00:00Z",
+                "succeeded",
+                None,
+                1_000_000,
+                1_000_000,
+                0,
+                2_000_000,
+            ),
+            # Daily: explicit remember (missing usage)
+            (
+                "a5",
+                "cmh:req:remember",
+                "extract",
+                "gpt-6",
+                "2026-12-26T12:00:00Z",
+                "succeeded",
+                None,
+                None,
+                None,
+                None,
+                None,
+            ),
+            # Daily: explicit handoff (unpriced model)
+            (
+                "a6",
+                "cmh:req:handoff",
+                "extract",
+                "custom-unpriced",
+                "2026-12-26T12:00:00Z",
+                "succeeded",
+                None,
+                500,
+                500,
+                0,
+                1000,
+            ),
+            # Daily + Ask Memory succeeded ($8)
+            (
+                "a7",
+                "cmh:ask:1",
+                "ask_memory",
+                "gpt-6.3-astra",
+                "2026-12-26T12:00:00Z",
+                "succeeded",
+                None,
+                1_000_000,
+                0,
+                0,
+                1_000_000,
+            ),
+            # Daily + Ask Memory cancelled
+            (
+                "a8",
+                "cmh:ask:2",
+                "ask_memory",
+                "gpt-6.3-astra",
+                "2026-12-26T12:00:00Z",
+                "failed",
+                "cancelled",
+                None,
+                None,
+                None,
+                None,
+            ),
+            # Daily + Ask Memory missing usage
+            (
+                "a9",
+                "cmh:ask:3",
+                "ask_memory",
+                "gpt-6.3-astra",
+                "2026-12-26T12:00:00Z",
+                "succeeded",
+                None,
+                None,
+                None,
+                None,
+                None,
+            ),
+            # Unknown: legacy receipt without capture_kind ($4)
+            (
+                "a10",
+                "cmh:req:legacy",
+                "extract",
+                "claude-opus-5-5",
+                "2026-12-26T12:00:00Z",
+                "succeeded",
+                None,
+                1_000_000,
+                0,
+                0,
+                1_000_000,
+            ),
+            # Unknown: purged / missing receipt ($2)
+            (
+                "a11",
+                "cmh:req:purged",
+                "extract",
+                "claude-sonnet-5-5",
+                "2026-12-26T12:00:00Z",
+                "succeeded",
+                None,
+                1_000_000,
+                0,
+                0,
+                1_000_000,
+            ),
+        ],
+    )
+    _receipts_db(
+        access_db,
+        [
+            ("cmh:req:import-1", {"capture_kind": "history_import"}),
+            ("cmh:req:import-2", {"capture_kind": "historical_import"}),
+            ("cmh:req:hook", {"capture_kind": "visible_hook"}),
+            ("cmh:req:watch", {"capture_kind": "incremental_capture"}),
+            ("cmh:req:remember", {"agent_access_kind": "remember"}),
+            ("cmh:req:handoff", {"agent_access_kind": "handoff"}),
+            ("cmh:req:legacy", {"adapter_id": "claude-code"}),
+        ],
+    )
+
+    core = _core(tmp_path)
+    core.state.cmh_ingest = SimpleNamespace(access=SimpleNamespace(path=access_db))
+    body = _client(core).get("/hub/v1/console/usage").json()
+    cost = body["cost"]
+
+    assert cost["price_table_date"] == "2026-12-26"
+    assert cost["unit"] == "USD per 1M tokens"
+    assert cost["currency"] == "USD"
+    providers = {item["provider"]: item["official_url"] for item in cost["price_sources"]}
+    assert set(providers) == {"Anthropic", "OpenAI", "DeepSeek", "Google Gemini"}
+    assert all(url.startswith("https://") for url in providers.values())
+
+    cats = cost["categories"]
+    hist, daily, unknown = cats["history_import"], cats["daily_operation"], cats["unknown"]
+    assert hist["requests"] == 2 and hist["estimated_cost"] == 36.0
+    assert daily["requests"] == 7 and daily["estimated_cost"] == 70.0
+    assert daily["cancelled"] == 1 and daily["missing_usage_requests"] == 2
+    assert daily["unpriced_models"] == ["custom-unpriced"]
+    assert unknown["requests"] == 2 and unknown["estimated_cost"] == 6.0
+
+    # Strict reconciliation: categories sum == top-level totals.
+    assert hist["requests"] + daily["requests"] + unknown["requests"] == 11
+    assert (
+        hist["priced_requests"] + daily["priced_requests"] + unknown["priced_requests"]
+        == cost["priced_requests"]
+    )
+    assert (
+        hist["unpriced_requests"] + daily["unpriced_requests"] + unknown["unpriced_requests"]
+        == cost["unpriced_requests"]
+    )
+    assert (
+        round(hist["estimated_cost"] + daily["estimated_cost"] + unknown["estimated_cost"], 6)
+        == cost["total"]
+    )
+    assert hist["prompt_tokens"] + daily["prompt_tokens"] + unknown["prompt_tokens"] == sum(
+        m["prompt_tokens"] for m in cost["models"]
+    )
+    assert hist["completion_tokens"] + daily["completion_tokens"] + unknown[
+        "completion_tokens"
+    ] == sum(m["completion_tokens"] for m in cost["models"])
+    assert hist["total_tokens"] + daily["total_tokens"] + unknown["total_tokens"] == sum(
+        m["total_tokens"] for m in cost["models"]
+    )
+
+    ask = cost["ask_memory"]
+    assert ask["requests"] == 3
+    assert ask["succeeded"] == 2
+    assert ask["failed"] == 1
+    assert ask["cancelled"] == 1
+    assert ask["missing_usage_requests"] == 1
+    assert ask["estimated_cost"] == 8.0
+    assert ask["total_tokens"] == 1_000_000

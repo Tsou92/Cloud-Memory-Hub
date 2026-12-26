@@ -87,7 +87,7 @@ SETUP_SCRIPT = """(() => {
         invalid_initial_credential: '初始密码或初始化链接无效，请核对。',
         initial_setup_not_pending: '此初始化链接已经失效，请返回登录页。',
         invalid_new_credential: '请设置不同于初始密码的新密码，并确认两次输入一致。',
-        login_rate_limited: '尝试次数较多，请稍后再试。',
+        login_rate_limited: '尝试次数较多，请等待一分钟再试。',
       };
       show(Object.hasOwn(errors, detail) ? errors[detail] : '暂时无法保存，请稍后再试。');
     } catch (_) {

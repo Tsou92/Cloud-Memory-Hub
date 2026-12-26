@@ -93,6 +93,7 @@ def test_real_two_project_reads_match_device_content_and_show_registered_sources
                     "scoped_console_reads",
                     "scoped_console_ask",
                     "latest_project_handoff",
+                    "decision_conflicts",
                 ]
                 assert value["next_offset"] == (1 if offset == 0 else None)
                 pages.extend(value["projects"])

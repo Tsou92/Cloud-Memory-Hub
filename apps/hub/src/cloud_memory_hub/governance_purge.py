@@ -22,6 +22,7 @@ from cloud_memory_hub.chroma_governance import (
     queue_topic,
     require_sequence,
 )
+from cloud_memory_hub.decision_conflicts import DecisionConflictStore
 from cloud_memory_hub.governance_candidates import (
     _RECEIPT,
     CandidateBudget,
@@ -326,6 +327,7 @@ class Purger:
         with self.ingest._database(writing=True) as db:
             for table in _RECEIPT_TABLES:
                 _delete_in(db, table, "receipt_id", receipts)
+            DecisionConflictStore.purge_receipts(db, receipts)
             for prefix, receipt in sorted(snapshots):
                 if receipt in receipts:
                     continue
@@ -367,6 +369,8 @@ class Purger:
                 table, _ = _SNAPSHOTS[prefix]
                 if db.execute(f"SELECT 1 FROM {table} WHERE receipt_id=?", (receipt,)).fetchone():
                     return True
+            if DecisionConflictStore.receipts_present(db, receipts):
+                return True
         return False
 
     def _side_present(self, paths, native, requests):

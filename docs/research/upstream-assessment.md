@@ -1,5 +1,7 @@
 # Hy-Memory / MemHub 复用评估
 
+2026-12-26 控制台项目决定冲突审阅与裁决（FR-09、FR-12）。固定上游 `b7d9f0e` 未提供面向跨设备会话原文的竞争决定审阅或管理员裁决审计，继续复用 Hub 既有 `decision_state.py`、`SourceHistory`、`DeviceAccessStore`、`CredentialFilter`、`OriginalDrawer` 与 `Purger`，不新增上游补丁或独立数据库，详见 [ADR-0087](../adr/0087-decision-conflict-adjudication.md)。
+
 2026-12-14 重连与恢复（FR-06、FR-10、FR-11、FR-13）。固定上游 `b7d9f0e` 的 `one_memory.live_capture` 和 `one_memory.managed_restore` 分别处理宿主采集与单主库恢复。Hub 复用设备授权、签名治理日志和三卷安装流程，详见 [ADR-0084](../adr/0084-offline-cache-invalidation.md) 与 [ADR-0085](../adr/0085-isolated-backup-drill.md)。本轮未修改上游。
 
 2026-12-14 项目状态与冲突（FR-01、FR-09）。固定上游的首页统计、SDK 版本字段、会话原文与接续读取复用边界见 [ADR-0083](../adr/0083-project-state-and-decision-conflicts.md)。
@@ -184,3 +186,5 @@ Linux CI 随后暴露本地来源根目录 inode 复用。继续复用固定 Cor
 补丁 0047 原样接入用户第二轮后台界面编辑（自定义下拉、可点击总览浮层、侧栏信息、模型配置确认条）；补丁后网页文件与用户副本逐字节一致，不新增接口。
 
 补丁 0044 复用用户已确认的 Hub 控制台样式修改；复制基线、来源摘要与补丁 0043 后的 CSS 完全一致，原样接入滚动、表单和深色控件调整，仅对 Hub 模型表单菜单补充普通选项透明背景和浅色文字、让主按钮规则排除菜单项，并提高服务商按钮及菜单状态的局部选择器优先级，修复既有通用样式覆盖导致的深底深字和浅色按钮。不新增组件或接口，不改变原生客户端样式。
+
+2026-12-26 用量分项与问记忆审计（#82）继续复用固定上游 `one_memory.model_request_audit` 的 `ModelRequestAuditStore`、`model_request_audit` 表及无正文解析函数，不修改上游源码、不新建审计库；仅在 Hub 层新增 `AuditedAskTransport` 与基于 `cmh_event_receipts` 元数据的只读分类估算，设计与兼容性见 [ADR-0088](../adr/0088-usage-cost-split-and-ask-audit.md)。

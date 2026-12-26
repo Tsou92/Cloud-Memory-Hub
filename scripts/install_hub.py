@@ -38,6 +38,9 @@ LOCAL_INSTALL_HELP = {
     "local_release_unavailable": "无法取得或校验官方发行附件，请检查 GitHub 网络后重试。",
     "local_docker_health_timeout": "容器启动后未通过健康检查，请查看 Docker 中的 Hub 状态。",
     "local_pairing_failed": "本机 Hub 已就绪。如后台已有设备，请从「设备与接入」连接。",
+    "first_device_requires_console_pairing": (
+        "该 Hub 已停用旧版管理员 Bearer，请登录网页后台从「设备与接入」生成配对链接。"
+    ),
     "nas_ssh_unavailable": "请在 NAS 启用 SSH，并核对地址、端口和登录权限。",
 }
 
@@ -151,6 +154,8 @@ def read_admin_entry(args, connector, *, expected_origin=None, setup_only=False)
             raise ValueError
         if setup_only and set(entry) == {"origin"}:
             return origin, "ready", ""
+        if set(entry) == {"origin", "session_only"} and entry["session_only"] is True:
+            return origin, "password", ""
         if set(entry) == {"origin", "proof"} and re.fullmatch(r"[0-9a-f]{64}", entry["proof"]):
             return origin, "setup", entry["proof"]
         if set(entry) == {"origin", "credential"} and re.fullmatch(
@@ -183,7 +188,7 @@ def open_admin_entry(args, connector, *, expected_origin=None, setup_only=False)
             raise InstallError("browser_open_failed")
     if mode == "setup":
         print("已打开首次登录页。输入 admin 并设置新密码，保存后进入后台。")
-    elif sys.platform == "darwin":
+    elif mode == "login" and sys.platform == "darwin":
         copied = subprocess.run(
             ["/usr/bin/pbcopy"], input=secret.encode("ascii"), capture_output=True, check=False
         )

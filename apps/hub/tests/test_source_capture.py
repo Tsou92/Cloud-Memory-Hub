@@ -543,3 +543,22 @@ def test_codex_records_from_another_workspace_are_skipped(tmp_path):
     result = collect(outbox, config)
     assert result["queued"] == 0
     assert result["skipped"].get("workspace_mismatch") == 1
+
+
+def test_capture_kind_distinguishes_import_and_watch_without_breaking_dedup(capture):
+    outbox, config, path = capture
+    row = native(config, "Tagged turn for billing classification.")
+    append(path, row)
+    assert collect(outbox, config, capture_kind="history_import")["queued"] == 1
+    assert payloads(outbox)[0]["content"]["metadata"]["capture_kind"] == "history_import"
+    # Rescanning the same record as incremental_capture must not emit a duplicate revision.
+    with sqlite3.connect(outbox.path) as db:
+        db.execute("DELETE FROM capture_cursors")
+    assert collect(outbox, config, capture_kind="incremental_capture")["duplicates"] == 1
+    assert len(payloads(outbox)) == 1
+    # A brand-new record collected during watch carries incremental_capture.
+    append(path, native(config, "Follow-up turn from collect-watch."))
+    assert collect(outbox, config, capture_kind="incremental_capture")["queued"] == 1
+    assert payloads(outbox)[1]["content"]["metadata"]["capture_kind"] == "incremental_capture"
+    with pytest.raises(CaptureError, match="invalid_capture_kind"):
+        collect(outbox, config, capture_kind="unknown_kind")

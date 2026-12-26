@@ -19,6 +19,7 @@ export function SecuritySettingsTab({
   const [next, setNext] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [visible, setVisible] = useState(false);
+  const [disableBearer, setDisableBearer] = useState(false);
   const [saved, setSaved] = useState(false);
   const [pending, setPending] = useState(false);
   const [unknown, setUnknown] = useState(false);
@@ -77,12 +78,13 @@ export function SecuritySettingsTab({
     }
     setPending(true);
     try {
-      await changeAdminCredential(current, next);
+      await changeAdminCredential(current, next, disableBearer);
       setCurrent("");
       setNext("");
       setConfirmation("");
       setVisible(false);
       setSaved(false);
+      setDisableBearer(false);
       onCredentialChanged();
     } catch (caught) {
       setError(credentialChangeMessage(caught));
@@ -180,6 +182,20 @@ export function SecuritySettingsTab({
               onChange={(e) => setConfirmation(e.target.value)}
             />
           </div>
+
+          <label className="cmh-checkbox">
+            <input
+              type="checkbox"
+              checked={disableBearer}
+              disabled={pending || unknown}
+              aria-describedby="cmh-bearer-help"
+              onChange={(e) => setDisableBearer(e.target.checked)}
+            />
+            <span>改密时停用旧版管理员 Bearer，今后仅用网页登录</span>
+          </label>
+          <p id="cmh-bearer-help" className="cmh-prose-sm cmh-muted">
+            请先将旧脚本迁移到设备凭证。未勾选会保留当前认证方式。停用后请从网页配对新设备，恢复兼容需要停服重置。
+          </p>
 
           <label className="cmh-checkbox">
             <input

@@ -156,10 +156,10 @@ describe("Model settings (sedimentation, catalog, recoverable probe) & Admin cre
     );
   });
 
-  it("validates confirmation and submits admin credential rotation", async () => {
+  it.each([false, true])("submits admin credential rotation with migration=%s", async (migrate) => {
     const onChanged = vi.fn();
 
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       if (url.includes("/hub/v1/console/bootstrap")) {
         return jsonResponse({
@@ -176,6 +176,9 @@ describe("Model settings (sedimentation, catalog, recoverable probe) & Admin cre
         });
       }
       if (url === "/hub/v1/admin/credential") {
+        const body = JSON.parse(String(init?.body));
+        if (migrate) expect(body.disable_admin_bearer).toBe(true);
+        else expect(body).not.toHaveProperty("disable_admin_bearer");
         return jsonResponse({
           schema_version: 1,
           state: "credential_changed",
@@ -195,6 +198,9 @@ describe("Model settings (sedimentation, catalog, recoverable probe) & Admin cre
     const curInput = await screen.findByLabelText("当前管理员密码");
     await user.type(curInput, "old-secret");
     await user.click(screen.getByRole("button", { name: /生成强密码/ }));
+    const optIn = screen.getByRole("checkbox", { name: /停用旧版管理员 Bearer/ });
+    expect((optIn as HTMLInputElement).checked).toBe(false);
+    if (migrate) await user.click(optIn);
     await user.click(screen.getByRole("checkbox", { name: /我已妥善保存新管理员密码/ }));
     await user.click(
       screen.getByRole("button", { name: "保存密码并重新登录" }),

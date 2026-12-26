@@ -138,7 +138,11 @@ def main() -> int:
             )
         elif args.command == "collect":
             result = asyncio.run(
-                collect_source(outbox, SourceConfiguration.from_file(args.source_file))
+                collect_source(
+                    outbox,
+                    SourceConfiguration.from_file(args.source_file),
+                    capture_kind="history_import",
+                )
             )
         elif args.command == "collect-watch":
 
@@ -146,7 +150,7 @@ def main() -> int:
                 while True:
                     _, queue = open_outbox(args)
                     source = SourceConfiguration.from_file(args.source_file)
-                    state = await collect_source(queue, source)
+                    state = await collect_source(queue, source, capture_kind="incremental_capture")
                     print(json.dumps(state), flush=True)
                     await asyncio.sleep(2)
 

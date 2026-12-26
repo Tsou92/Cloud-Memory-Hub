@@ -281,11 +281,12 @@ def initialize_capture(outbox, config, *, from_now=False):
     }
 
 
-def _content(evidence, config):
+def _content(evidence, config, *, capture_kind="history_import"):
     return {
         "messages": [{"role": evidence.role, "text": evidence.verbatim}],
         "metadata": {
             "adapter_id": config.adapter_id,
+            "capture_kind": capture_kind,
             "native_conversation_id": evidence.conversation_id,
             "native_message_id": evidence.message_id,
             "native_correlation_id": evidence.correlation_id,
@@ -352,9 +353,11 @@ def _capture_listing(adapter, store, cursors):
     return newest_first(changed)
 
 
-async def collect_source(outbox, config, *, max_messages=1000):
+async def collect_source(outbox, config, *, max_messages=1000, capture_kind="history_import"):
     if type(max_messages) is not int or not 1 <= max_messages <= 1000:
         raise CaptureError("invalid_capture_batch")
+    if capture_kind not in {"history_import", "incremental_capture"}:
+        raise CaptureError("invalid_capture_kind")
     with capture_lock(outbox):
         store, adapter = _open_source(outbox, config)
         expected_workspace = opaque_workspace_id(config.adapter_id, config.workspace)
@@ -388,7 +391,7 @@ async def collect_source(outbox, config, *, max_messages=1000):
                         event.evidence,
                         event.cursor,
                         scope_id=config.scope_id,
-                        content=_content(event.evidence, config),
+                        content=_content(event.evidence, config, capture_kind=capture_kind),
                     )
                     counts["queued" if changed else "duplicates"] += 1
                 elif isinstance(event, ScanSkip):

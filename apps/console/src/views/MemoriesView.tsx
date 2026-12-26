@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   ChevronLeft,
   ChevronRight,
   Database,
@@ -18,6 +19,8 @@ import {
   hubErrorMessage,
   readHub,
 } from "../api/hub-api";
+import { listDecisionConflicts } from "../api/hub-conflicts";
+import { DecisionConflictsPanel } from "../components/DecisionConflictsPanel";
 import { OriginalDrawer } from "../components/OriginalDrawer";
 import {
   Badge,
@@ -29,19 +32,47 @@ import {
   Modal,
 } from "../components/ui";
 import { useHub } from "../context/HubContext";
-import type { ConsoleView, SettingsTab } from "../router";
+import type { ConsoleView, MemoriesSection, SettingsTab } from "../router";
 import { GovernanceModal } from "./GovernanceModal";
 
 export function MemoriesView({
   project,
+  section = "memories",
   onNavigate,
 }: {
   project: HubProject;
-  onNavigate(view: ConsoleView, tab?: SettingsTab): void;
+  section?: MemoriesSection;
+  onNavigate(
+    view: ConsoleView,
+    tab?: SettingsTab,
+    section?: MemoriesSection,
+  ): void;
 }) {
   const { bootstrap } = useHub();
   const instance = bootstrap.instance_id;
   const scope = project.scope_id;
+  const supportsConflicts = bootstrap.features.includes("decision_conflicts");
+  const [activeSection, setActiveSection] = useState<MemoriesSection>(
+    supportsConflicts ? section : "memories",
+  );
+  const [pendingConflicts, setPendingConflicts] = useState(0);
+
+  useEffect(() => {
+    setActiveSection(supportsConflicts ? section : "memories");
+  }, [section, supportsConflicts]);
+
+  useEffect(() => {
+    if (!supportsConflicts) return;
+    const controller = new AbortController();
+    void listDecisionConflicts(instance, scope, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) setPendingConflicts(res.pending_count);
+      })
+      .catch(() => {
+        /* Badge count is optional; panel surfaces errors when opened. */
+      });
+    return () => controller.abort();
+  }, [supportsConflicts, instance, scope]);
 
   const [items, setItems] = useState<HubItem[]>([]);
   const [offset, setOffset] = useState(0);
@@ -239,6 +270,47 @@ export function MemoriesView({
           </Button>
         </div>
       </header>
+
+      {supportsConflicts ? (
+        <div className="cmh-segmented" role="tablist" aria-label="记忆库视图切换">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSection === "memories"}
+            className={`cmh-segmented__item${activeSection === "memories" ? " is-active" : ""}`}
+            onClick={() => {
+              setActiveSection("memories");
+              onNavigate("memories", undefined, "memories");
+            }}
+          >
+            <Database size={14} /> 长期记忆
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSection === "conflicts"}
+            className={`cmh-segmented__item${activeSection === "conflicts" ? " is-active" : ""}`}
+            onClick={() => {
+              setActiveSection("conflicts");
+              onNavigate("memories", undefined, "conflicts");
+            }}
+          >
+            <AlertTriangle size={14} /> 决定冲突
+            {pendingConflicts > 0 ? (
+              <Badge tone="amber">{pendingConflicts}</Badge>
+            ) : null}
+          </button>
+        </div>
+      ) : null}
+
+      {activeSection === "conflicts" && supportsConflicts ? (
+        <DecisionConflictsPanel
+          instance={instance}
+          scope={scope}
+          onPendingCountChange={setPendingConflicts}
+        />
+      ) : (
+        <>
 
       {notice ? (
         <div role="status" className="cmh-alert cmh-alert--emerald">
@@ -639,6 +711,8 @@ export function MemoriesView({
           </p>
         </div>
       </Modal>
+        </>
+      )}
     </div>
   );
 }

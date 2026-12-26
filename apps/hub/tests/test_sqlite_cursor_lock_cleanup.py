@@ -215,7 +215,8 @@ def test_session_briefs_confirm_error_via_joined_thread_does_not_leak_shared_loc
 
     history = SourceHistory(ingest, embedder=None)
 
-    def fail_confirm(_scope_id, _rows):
+    def fail_confirm(_scope_id, _rows, *, resolution_revisions=None):
+        del resolution_revisions
         raise AccessError("session_changed", 409)
 
     monkeypatch.setattr(history, "_confirm_session_rows", fail_confirm)
