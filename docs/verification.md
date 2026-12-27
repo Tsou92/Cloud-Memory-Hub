@@ -1,5 +1,7 @@
 # 验证计划与需求追踪
 
+2026-12-27，[ARM64 受管更新与隔离负载](reviews/2026-12-27-arm64-updates.md)（[#80](https://github.com/Tsou92/Cloud-Memory-Hub/issues/80)，FR-04、FR-11、FR-13、ENG-01）。新建 Ubuntu ARM64 虚拟机完成 GHCR 匿名拉取、读写重启、故障候选自动回退及正式版间切换。更新、接纳、治理、配对及恢复相关 Hub 测试 83 项通过，Hub 全量 2,944 项通过、6 项跳过（含前述专项）。固定上游持久队列及受管恢复 243 项通过、5 项跳过。`make check` 的 260 项测试中 228 项通过、32 项跳过。实体 NAS 和持续至少 24 小时的结论需分别核验。
+
 2026-12-26，多模态附件全生命周期验收与第二阶段本地 OCR／设计稿解析／PII 过滤／逐文件授权视觉提炼 [#86](https://github.com/Tsou92/Cloud-Memory-Hub/issues/86)（FR-07、FR-15）。先立 [ADR-0092](adr/0092-local-ocr-design-specs-and-opt-in-vision.md)（零上游补丁、零新增第三方依赖），新增 `media_privacy.py`、`media_ocr.py`、`media_vision.py` 并接线至 `media_text.py`、`source_capture.py`、`t3_source.py`、`host_sources.py` 与 `connector.py`。端到端验证中发现并修复 `governance_purge.py` 的既有误判：彻底删除首轮空对话快照时，`Purger._verify` 将固定空结构化信封 `{"records":[],"rendered":"","schema_version":1,"status":"complete"}` 作为跨库字节子串扫描，误命中其他保留首轮记录的 `cmh_event_chat_inputs` 行并返回 `503 governance_purge_residue`；现仅排除精确等于 `_EMPTY_CHAT_CAPTURE` 的空信封，保留全部非空内容字节检查及按 ID 物理删除验证。
 
 - **实际执行结果**：
