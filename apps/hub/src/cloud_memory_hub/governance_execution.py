@@ -696,9 +696,9 @@ class GovernanceExecutor:
             if request.action == "forget":
                 require_forget_supported(records)
             if request.action == "purge":
-                from cloud_memory_hub.governance_purge import partition
+                from cloud_memory_hub.governance_purge import partition_purge_scope
 
-                partition(records)  # Refuse unsupported kinds before any intent.
+                partition_purge_scope(records)  # Refuse malformed/unknown kinds before any intent.
             contents = [nodes[identity].content for identity in plan["record_ids"]]
             journal = self.authority.journal
             sources = await _joined_thread(

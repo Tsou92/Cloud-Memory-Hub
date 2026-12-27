@@ -300,3 +300,61 @@ export function readPending(
     invalid();
   return value as unknown as PendingForget;
 }
+
+export type OfflineGovernanceState =
+  | "up_to_date"
+  | "rules_pending"
+  | "long_offline"
+  | "long_offline_rules_pending";
+
+export interface OfflineGovernanceScopeLag {
+  scope_id: string;
+  current_sequence: number;
+  acked_sequence: number;
+  lag_operations: number;
+}
+
+export interface OfflineGovernanceDevice {
+  device_id: string;
+  display_name: string;
+  computer_id: string | null;
+  revision: number;
+  last_seen_at: string | null;
+  last_sync_at: string | null;
+  offline_days: number;
+  status: OfflineGovernanceState;
+  recommended_action: "none" | "reconnect_sync" | "revoke_or_reconnect";
+  pending_governance_scopes: OfflineGovernanceScopeLag[];
+}
+
+export interface OfflineGovernanceStatus {
+  schema_version: 1;
+  stale_days: number;
+  checked_at: string;
+  active_devices: number;
+  stale_devices: number;
+  rules_pending_devices: number;
+  high_risk_devices: number;
+  devices: OfflineGovernanceDevice[];
+}
+
+export async function getOfflineGovernanceStatus(
+  signal?: AbortSignal,
+  staleDays = 7,
+): Promise<OfflineGovernanceStatus | null> {
+  const response = await fetch(
+    `/hub/v1/governance/offline-devices?stale_days=${encodeURIComponent(String(staleDays))}`,
+    {
+      method: "GET",
+      credentials: "same-origin",
+      cache: "no-store",
+      signal,
+    },
+  );
+  if (!response.ok) return null;
+  const data = (await response.json()) as OfflineGovernanceStatus;
+  if (!data || data.schema_version !== 1 || !Array.isArray(data.devices)) {
+    return null;
+  }
+  return data;
+}

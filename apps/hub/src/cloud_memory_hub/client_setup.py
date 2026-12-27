@@ -929,6 +929,11 @@ async def client_status(config_file, *, check_remote=False, transport=None):
         "queue": service.outbox.status(),
         "remote": {"status": "not_checked"},
         "processing": {"status": "not_checked"},
+        "governance_sync": (
+            service.cache.sync_status()
+            if service.cache is not None
+            else {"last_synced_at": None, "stale": False, "stale_days": 7}
+        ),
         "scope_id": settings.scope_id,
         "source_id": settings.source_id,
     }

@@ -47,7 +47,7 @@
 4. 共享 `EvidenceArchive`、项目权限常量／辅助函数与 `HubConfig.for_offline` 去重重构（[#77](https://github.com/Tsou92/Cloud-Memory-Hub/issues/77)）。
 5. 合成附件全生命周期验收（含修复首轮空对话快照彻底删除误判 `governance_purge_residue`）、附件 PII／凭证过滤、默认关闭的本地设计稿解析与离线 OCR（macOS `Vision`/`PDFKit`、其他平台 `tesseract`/`pdftoppm`）及逐文件明确授权的可选外部视觉提炼账本（[#86](https://github.com/Tsou92/Cloud-Memory-Hub/issues/86)，[ADR-0092](adr/0092-local-ocr-design-specs-and-opt-in-vision.md)）。
 
-剩余未关项：已登录桌面 GUI 实机验收（[#78](https://github.com/Tsou92/Cloud-Memory-Hub/issues/78)）、双物理机全链路验收（[#79](https://github.com/Tsou92/Cloud-Memory-Hub/issues/79)）、实体 ARM64 NAS 与 24 小时观察（[#80](https://github.com/Tsou92/Cloud-Memory-Hub/issues/80)）、长期深度治理与灾难恢复（[#87](https://github.com/Tsou92/Cloud-Memory-Hub/issues/87)）及远期宿主／平台扩展（[#88](https://github.com/Tsou92/Cloud-Memory-Hub/issues/88)）。
+剩余未关项：已登录桌面 GUI 实机验收（[#78](https://github.com/Tsou92/Cloud-Memory-Hub/issues/78)）、双物理机全链路验收（[#79](https://github.com/Tsou92/Cloud-Memory-Hub/issues/79)）、实体 ARM64 NAS 与 24 小时观察（[#80](https://github.com/Tsou92/Cloud-Memory-Hub/issues/80)）及远期宿主／平台扩展（[#88](https://github.com/Tsou92/Cloud-Memory-Hub/issues/88)）。[#87](https://github.com/Tsou92/Cloud-Memory-Hub/issues/87)（[ADR-0093](adr/0093-productivity-purge-core-log-review-and-offline-dr.md)）已在第 4 批分支完成本地实现与隔离验收，待随批次 PR 合入。
 
 前序首批交付摘要：
 

@@ -378,6 +378,32 @@ def _delivery_cache(outbox, scan, *, idle):
     return cache.begin(populated=True)
 
 
+async def _ack_governance(client, connection, session):
+    """Best-effort governance watermark ack after ReadCache persists state."""
+    rc = session.get("read_cache")
+    device = session.get("device")
+    if not isinstance(rc, dict) or not isinstance(device, dict):
+        return
+    revision = device.get("revision")
+    ledger_id = rc.get("ledger_id")
+    scopes = rc.get("scopes")
+    if type(revision) is not int or not isinstance(ledger_id, str) or not isinstance(scopes, dict):
+        return
+    try:
+        payload = json.dumps({"revision": revision, "ledger_id": ledger_id, "scopes": scopes})
+        async with asyncio.timeout(0.8):
+            await _request(
+                client,
+                connection,
+                "/hub/v1/device/governance-ack",
+                payload=payload,
+                expected=200,
+            )
+    except (TimeoutError, TransportError):
+        # Older Hubs return 404/405; ack failure must never break normal reads/writes.
+        return
+
+
 async def _session(client, connection, cache):
     try:
         session = await _request(
@@ -397,6 +423,13 @@ async def _session(client, connection, cache):
         raise
     if cache is not None:
         cache.observe(session)
+        features = session.get("features")
+        if (
+            getattr(cache, "epoch", None) is not None
+            and isinstance(features, list)
+            and "governance_ack" in features
+        ):
+            await _ack_governance(client, connection, session)
     return session
 
 

@@ -257,6 +257,9 @@ def _merge_security(payload, current):
             }:
                 _refuse("backup_restore_security_merge_mismatch")
         preserve_automatic_authority(source, target)
+        from cloud_memory_hub.offline_governance import clear_governance_sync_state
+
+        clear_governance_sync_state(target)
         if target.execute("PRAGMA foreign_key_check").fetchone():
             _refuse("backup_restore_security_foreign_key")
     for name in ("admin-token", "encryption-key"):
@@ -444,6 +447,22 @@ def restore_backup(config: HubConfig, backup_path: Path, backup_root: Path) -> d
                 _refuse("backup_changed")
             current_config = _from_stage(protected)
             current, _ = _prefix(_from_stage(payload), current_config)
+            from cloud_memory_hub.governance_core_log_review import (
+                UNPROVEN_ERROR,
+                verify_core_log_recovery_state,
+            )
+            from cloud_memory_hub.governance_journal import GovernanceError
+
+            try:
+                verify_core_log_recovery_state(
+                    current_config,
+                    logs_root=payload / "data/logs",
+                    governance_journal=current.journal,
+                )
+            except GovernanceError as error:
+                if str(error) == UNPROVEN_ERROR:
+                    _refuse(UNPROVEN_ERROR)
+                raise
             missing_sources = _merge_security(payload, current)
             _cancel_pairings(payload)
             shutil.rmtree(payload / "governance")

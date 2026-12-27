@@ -24,6 +24,13 @@ from cloud_memory_hub.governance_execution import ExecuteRequest
 from cloud_memory_hub.governance_journal import GovernanceError
 from cloud_memory_hub.governance_plan import PreviewRequest
 from cloud_memory_hub.governance_preview import GovernancePreview
+from cloud_memory_hub.offline_governance import (
+    DEFAULT_STALE_DAYS,
+    GovernanceAckRequest,
+    list_offline_governance_status,
+    record_device_seen,
+    record_governance_ack,
+)
 from cloud_memory_hub.privacy import MAX_CONTENT_BYTES, PrivacyError, parse_json
 from cloud_memory_hub.read_cache import CACHE_HEADER, readable_scopes
 from cloud_memory_hub.read_contract import (
@@ -101,6 +108,7 @@ def create_remote_api(
     *,
     admission=None,
     cache_heads=None,
+    governance_journal=None,
     public_origin=None,
 ) -> Starlette:
     pairing_store = PairingStore(ingest, public_origin) if public_origin is not None else None
@@ -232,6 +240,7 @@ def create_remote_api(
 
     async def session(request: Request):
         device = await run_in_threadpool(store.authenticate, device_credential(request))
+        await run_in_threadpool(record_device_seen, store, device["device_id"])
         extra = {}
         if request.headers.get(CACHE_HEADER) == "1" and cache_heads is not None:
             try:
@@ -256,6 +265,7 @@ def create_remote_api(
                         if pairing_store is not None
                         else []
                     ),
+                    *(["governance_ack"] if isinstance(extra.get("read_cache"), dict) else []),
                 ],
             }
         )
@@ -321,6 +331,36 @@ def create_remote_api(
         body = await read_body(request, ExecuteRequest)
         return response(await executor.run(body))
 
+    async def governance_ack(request: Request):
+        device = await run_in_threadpool(store.authenticate, device_credential(request))
+        body = await read_body(request, GovernanceAckRequest)
+        return response(
+            await run_in_threadpool(
+                record_governance_ack, store, device["device_id"], device["grants"], body
+            )
+        )
+
+    async def offline_devices(request: Request):
+        require_admin(request)
+        if governance_journal is None:
+            raise AccessError("governance_unavailable", 503)
+        raw_days = request.query_params.get("stale_days")
+        if raw_days is None:
+            stale_days = DEFAULT_STALE_DAYS
+        else:
+            try:
+                stale_days = int(raw_days)
+            except ValueError:
+                raise AccessError("invalid_request", 422) from None
+        return response(
+            await run_in_threadpool(
+                list_offline_governance_status,
+                store,
+                governance_journal,
+                stale_days=stale_days,
+            )
+        )
+
     def read_endpoint(operation, model):
         async def read(request: Request):
             credential = device_credential(request)
@@ -366,6 +406,8 @@ def create_remote_api(
             Route("/hub/v1/pairings/{pairing_id:uuid}/revoke", revoke_pairing, methods=["POST"]),
             Route("/hub/v1/governance/preview", governance_preview, methods=["POST"]),
             Route("/hub/v1/governance/execute", governance_execute, methods=["POST"]),
+            Route("/hub/v1/governance/offline-devices", offline_devices, methods=["GET"]),
+            Route("/hub/v1/device/governance-ack", governance_ack, methods=["POST"]),
             Route("/hub/v1/projects", projects, methods=["GET", "POST"]),
             Route("/hub/v1/devices", devices, methods=["GET", "POST"]),
             Route("/hub/v1/devices/{device_id:uuid}/computer", assign_computer, methods=["PUT"]),

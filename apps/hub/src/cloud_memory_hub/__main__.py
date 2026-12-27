@@ -88,6 +88,8 @@ def _main() -> None:
             "migrate-originals",
             "diagnostic-preview",
             "activate-file-coverage",
+            "core-log-review",
+            "core-log-cleanup",
             "update-worker",
         ],
         nargs="?",
@@ -98,9 +100,15 @@ def _main() -> None:
     parser.add_argument("--writers-stopped", action="store_true")
     parser.add_argument("--restore-admin-bearer", action="store_true")
     parser.add_argument("--operation-id")
+    parser.add_argument("--approval-id")
+    parser.add_argument("--inspect-only", action="store_true")
     args = parser.parse_args()
     if args.restore_admin_bearer and args.command != "reset-admin-password":
         parser.error("--restore-admin-bearer requires reset-admin-password")
+    if args.inspect_only and args.command != "core-log-review":
+        parser.error("--inspect-only is only valid for core-log-review")
+    if args.approval_id and args.command != "core-log-cleanup":
+        parser.error("--approval-id is only valid for core-log-cleanup")
     if args.command == "update-worker":
         from cloud_memory_hub.update_worker import run_worker
 
@@ -113,8 +121,76 @@ def _main() -> None:
     require_separate_directory(
         governance_dir, config_dir, Path(os.environ.get("CMH_DATA_DIR", "/data"))
     )
-    if args.operation_id and args.command != "diagnostic-preview":
-        parser.error("--operation-id is only valid for diagnostic-preview")
+    if args.operation_id and args.command not in {"diagnostic-preview", "core-log-review"}:
+        parser.error("--operation-id is only valid for diagnostic-preview or core-log-review")
+    if args.command == "core-log-review":
+        if not args.writers_stopped:
+            parser.error("core-log-review requires --writers-stopped")
+        from cloud_memory_hub.governance_core_log_review import (
+            inspect_core_legacy_logs,
+            review_and_submit_core_logs,
+        )
+        from cloud_memory_hub.governance_journal import GovernanceError
+        from cloud_memory_hub.remote_access import AccessError
+
+        config = HubConfig.for_offline(
+            Path(os.environ.get("CMH_DATA_DIR", "/data")),
+            config_dir,
+            governance_dir,
+        )
+        try:
+            if args.inspect_only:
+                review = inspect_core_legacy_logs(config, parent_operation_id=args.operation_id)
+                print(
+                    json.dumps(
+                        {
+                            "version": 1,
+                            "review_digest": review.digest,
+                            "parent_operation_id": review.parent_operation_id,
+                            "files": len(review.files),
+                            "blocks": len(review.blocks),
+                            "unproven_copies": sum(b.unproven_restored_copy for b in review.blocks),
+                            "blocked_blocks": sum(b.blocked for b in review.blocks),
+                        },
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    )
+                )
+            else:
+                if not args.operation_id:
+                    parser.error("core-log-review requires --operation-id without --inspect-only")
+                receipt = review_and_submit_core_logs(
+                    config,
+                    args.operation_id,
+                    reader=sys.stdin,
+                    writer=sys.stdout,
+                )
+                print(json.dumps(receipt, sort_keys=True, separators=(",", ":")))
+        except (GovernanceError, AccessError) as error:
+            print(json.dumps({"error": str(error) or "core_log_review_unavailable"}))
+            raise SystemExit(2) from None
+        return
+    if args.command == "core-log-cleanup":
+        if not args.writers_stopped or not args.approval_id:
+            parser.error("core-log-cleanup requires --writers-stopped and --approval-id")
+        from dataclasses import asdict
+
+        from cloud_memory_hub.governance_core_log_review import execute_core_log_cleanup
+        from cloud_memory_hub.governance_journal import GovernanceError
+        from cloud_memory_hub.remote_access import AccessError
+
+        config = HubConfig.for_offline(
+            Path(os.environ.get("CMH_DATA_DIR", "/data")),
+            config_dir,
+            governance_dir,
+        )
+        try:
+            result = execute_core_log_cleanup(config, args.approval_id)
+        except (GovernanceError, AccessError) as error:
+            print(json.dumps({"error": str(error) or "core_log_cleanup_unavailable"}))
+            raise SystemExit(2) from None
+        print(json.dumps(asdict(result), sort_keys=True, separators=(",", ":")))
+        return
     if args.command == "activate-file-coverage":
         if not args.writers_stopped:
             parser.error("activate-file-coverage requires --writers-stopped")
