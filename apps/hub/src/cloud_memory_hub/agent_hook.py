@@ -427,7 +427,9 @@ async def _run_message(
 ):
     service = AgentSettings.from_file(config_file).open()
     include_global = False
-    at_prompt = message[0] in {"UserPromptSubmit", "beforeSubmitPrompt", "pre_user_prompt"}
+    at_prompt = (recall_event is not None and message[0] == recall_event) or (
+        message[0] == "pre_user_prompt"
+    )
     if automatic:
         from cloud_memory_hub.client_routing import (
             automatic_service,
@@ -487,7 +489,6 @@ async def _run_message(
             adapter=adapter,
             automatic=automatic,
             include_global=include_global,
-            recall_event=recall_event,
         )
     if automatic:
         await report_activity(
