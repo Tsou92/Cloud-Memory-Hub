@@ -77,6 +77,9 @@ class ModelStub(ThreadingHTTPServer):
         self.credential = credential
         self.requests = []
 
+    def reply(self, number):
+        return f"CMH_SYNTHETIC_REPLY_{number}"
+
 
 class ModelHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -96,7 +99,7 @@ class ModelHandler(BaseHTTPRequestHandler):
         elif self.path.split("?")[0] == "/v1/messages" and body.get("stream") is True:
             self.server.requests.append(body)
             number = len(self.server.requests)
-            data = stream_reply(body["model"], f"CMH_SYNTHETIC_REPLY_{number}", number)
+            data = stream_reply(body["model"], self.server.reply(number), number)
             content_type = "text/event-stream"
         else:
             self.send_error(404)
