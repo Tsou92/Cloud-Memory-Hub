@@ -25,7 +25,7 @@ TOOLS = TOOL_NAMES | SESSION_TOOL_NAMES
 SECRET = "CMH_SYNTHETIC_PASSWORD_ONLY"  # pragma: allowlist secret -- synthetic filtering fixture
 
 
-def device_config(hub, root, scope, name):
+def device_config(hub, root, scope, name, *, python=None):
     root.mkdir(mode=0o700)
     issued = hub.call("/hub/v1/devices", method="POST", status=201, body={"display_name": name})
     device = issued["device"]["device_id"]
@@ -80,7 +80,7 @@ def device_config(hub, root, scope, name):
     settings.chmod(0o600)
     result = subprocess.run(
         [
-            sys.executable,
+            *([python, "-I"] if python else [sys.executable]),
             "-m",
             "cloud_memory_hub.agent_cli",
             "--config-file",
