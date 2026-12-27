@@ -67,7 +67,7 @@ Cloud Memory Hub 是可部署在 **NAS 或本機 Docker** 上的開源服務。�
 **Windows NAS 安裝精靈。** 在 PowerShell 執行下方指令，按提示輸入 NAS 的 SSH 資訊並檢查環境。電腦無需預裝 Docker 或 Python。 [精靈使用說明](docs/nas-installation.md#windows-nas-安装向导)
 
 ```powershell
-& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Wizard
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Wizard
 ```
 
 已有 Hub 可在原執行個體上升級。支援背景更新的發行版在「系統設定 → 版本更新」顯示可用版本。 [GitHub Releases](https://github.com/Tsou92/Cloud-Memory-Hub/releases) · [升級指南](docs/development-runtime.md#已有实例升级保持配置和身份)
@@ -78,18 +78,18 @@ Cloud Memory Hub 是可部署在 **NAS 或本機 Docker** 上的開源服務。�
 
 在 NAS 開啟 Docker Compose 和 SSH，並準備已登入的 Tailscale 或可存取的 HTTPS 入口。NAS 上還需要 `curl`、`sha256sum`、`tar`、`flock` 和 `python3`，安裝器只檢查、不代裝。在任意目錄執行對應電腦系統的指令，把 `USER@NAS` 換成 NAS 的 SSH 使用者名稱與位址，或已有的 SSH 別名。
 
-指令使用 [v0.1.30 的正式附件](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.30)。
+指令使用 [v0.1.31 的正式附件](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.31)。
 
 **Mac / Linux 終端機**
 
 ```sh
-(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --nas USER@NAS --nas-only)
+(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --nas USER@NAS --nas-only)
 ```
 
 **Windows PowerShell**
 
 ```powershell
-& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Nas 'USER@NAS'
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Nas 'USER@NAS'
 ```
 
 也可以把填好 NAS 位址的指令傳給能執行對應終端機的 Agent，請它原樣執行一次，等安裝器回傳後告訴你管理頁位址或具體錯誤。安裝器負責環境檢查、下載、校驗和啟動。
@@ -108,13 +108,13 @@ Cloud Memory Hub 是可部署在 **NAS 或本機 Docker** 上的開源服務。�
 **Mac / Linux 終端機**
 
 ```sh
-(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --local)
+(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --local)
 ```
 
 **Windows PowerShell**
 
 ```powershell
-& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Local
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Local
 ```
 
 </details>

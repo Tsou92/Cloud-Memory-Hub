@@ -10,8 +10,8 @@
 2. **不读取、不索要、不记录密钥**：SSH 口令、NAS 管理员密码、模型 API Key 均由用户自己在终端提示或浏览器页面完成输入；绝不写入日志文件、仓库或对话摘要。
 3. **只用官方锁定脚本与校验制品**：不手写替代 Docker Compose、不关闭 TLS 校验、不跳过 SHA-256 校验。
 4. **明确平台边界**：
-   - 客户端设备级自动记忆支持 **Apple Silicon Mac（arm64）** 与 **Windows（amd64）**；不宣称支持 Linux 客户端或 Intel Mac。
-   - 服务端 NAS 发行镜像当前支持 **Linux amd64** Docker；本机 Docker 需启用 Linux 容器。
+   - 客户端设备级自动记忆支持 **Apple Silicon Mac（arm64）**、**Windows（amd64）** 与 **Linux（x64/arm64，`systemd --user` 后台服务，Debian/Ubuntu 需先安装 `python3.12-venv`）**；Cursor 支持设备级 Hook 与 `additional_context` 召回，Windsurf 支持静默自动写入与 HTTP MCP 按需读取（无轮次内回注接口，跳过专有 `.pb` 历史）；Intel Mac（`darwin/x86_64`）仅提供零依赖 HTTP MCP / Skill 接入。
+   - 服务端 NAS 发行镜像支持 **Linux amd64** 与 **Linux arm64** Docker（实体 ARM64 NAS 验收独立追踪于 `#80`）；本机 Docker 需启用 Linux 容器。
 
 ---
 
@@ -45,22 +45,22 @@
 
 - **Apple Silicon Mac 终端**：
   ```sh
-  (cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --nas USER@NAS --nas-only)
+  (cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --nas USER@NAS --nas-only)
   ```
 - **Windows PowerShell**：
   ```powershell
-  & ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Nas 'USER@NAS'
+  & ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Nas 'USER@NAS'
   ```
 
 ### 方案 B：部署到本机 Docker
 
 - **Apple Silicon Mac 终端**：
   ```sh
-  (cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --local)
+  (cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --local)
   ```
 - **Windows PowerShell**：
   ```powershell
-  & ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Local
+  & ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Local
   ```
 
 部署失败时原样汇报安装器返回的错误与缺失前置条件，不要绕过校验。详见 [NAS 与本机安装说明](docs/nas-installation.md)。
