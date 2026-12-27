@@ -679,6 +679,41 @@ class ArtifactTests(ReleaseFixture):
 class StableInstallationCompatibilityTests(ReleaseFixture):
     release_version = "1.2.3"
 
+    def test_arm64_updater_fetches_only_matching_image_and_rechecks_manifest(self):
+        output = self.bundle(arm64=True)
+        tag = self.identity["tag"]
+        staged = self.root / "arm64-stage"
+        staged.mkdir()
+
+        def download(url, target, **kwargs):
+            self.assertEqual(url, f"{install_release_fetch.DOWNLOAD_BASE}/{tag}/{target.name}")
+            shutil.copyfile(output / target.name, target)
+
+        with patch.object(install_release_fetch, "download", side_effect=download):
+            meta = install_release_fetch.fetch_release(tag, staged, architecture="arm64")
+        self.assertEqual(meta["image_arm64"]["platform"], "linux/arm64")
+        image = staged / release.image_arm64_name(self.identity)
+        self.assertTrue(image.is_file())
+        self.assertFalse((staged / release.names(self.identity)["image"]).exists())
+        with image.open("ab") as handle:
+            handle.write(b"changed")
+        with self.assertRaisesRegex(install_release_fetch.ReleaseFetchError, "checksum_mismatch"):
+            install_release_fetch.validate_release(tag, staged, architecture="arm64")
+        shutil.copyfile(output / image.name, image)
+        (staged / "release.json").write_text("{}")
+        with self.assertRaisesRegex(install_release_fetch.ReleaseFetchError, "checksum_mismatch"):
+            install_release_fetch.validate_release(tag, staged, architecture="arm64")
+
+    def test_arm64_never_accepts_an_x86_only_release_or_unknown_architecture(self):
+        output = self.bundle()
+        tag = self.identity["tag"]
+        with self.assertRaisesRegex(
+            install_release_fetch.ReleaseFetchError, "image_receipt_invalid"
+        ):
+            install_release_fetch.validate_release(tag, output, architecture="arm64")
+        with self.assertRaisesRegex(install_release_fetch.ReleaseFetchError, "architecture"):
+            install_release_fetch.release_files(tag, architecture="riscv64")
+
     def test_existing_install_and_update_fetcher_accepts_bundle_with_setup_zip(self):
         output = self.bundle()
         setup = release.names(self.identity)["setup"]

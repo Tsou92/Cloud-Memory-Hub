@@ -47,13 +47,14 @@ def require(condition, code):
         raise ReleaseFetchError(code)
 
 
-def release_files(tag: str) -> tuple[str, ...]:
+def release_files(tag: str, *, architecture: str = "amd64") -> tuple[str, ...]:
     require(isinstance(tag, str) and TAG.fullmatch(tag), "release_tag_invalid")
+    require(architecture in ("amd64", "arm64"), "release_architecture_invalid")
     return (
         "SHA256SUMS",
         "release.json",
         f"cloud-memory-hub-{tag}-source.tar.gz",
-        f"cloud-memory-hub-{tag}-linux-amd64.tar.gz",
+        f"cloud-memory-hub-{tag}-linux-{architecture}.tar.gz",
     )
 
 
@@ -131,15 +132,16 @@ def is_digest(value):
     return isinstance(value, str) and value.startswith("sha256:") and SHA256.fullmatch(value[7:])
 
 
-def validate_release(tag: str, directory: Path) -> dict:
+def validate_release(tag: str, directory: Path, *, architecture: str = "amd64") -> dict:
     """Check this release's exact manifest and all four staged NAS files."""
     directory = Path(directory)
-    _, manifest, source, image = release_files(tag)
+    _, manifest, source, image = release_files(tag, architecture=architecture)
     entries = read_checksums(directory, tag)
-    sizes = {}
-    for name in (manifest, source, image):
+    # The original six-entry SHA256SUMS authenticates release.json. The ARM64
+    # digest is carried in that manifest, not as a seventh checksum line.
+    for name in (manifest, source):
         path = directory / name
-        sizes[name] = regular_size(path, release_bounds(name)[0])
+        regular_size(path, release_bounds(name)[0])
         require(digest(path) == entries[name], "release_checksum_mismatch")
 
     metadata = read_json(directory / manifest)
@@ -153,17 +155,28 @@ def validate_release(tag: str, directory: Path) -> dict:
         and COMMIT.fullmatch(commit),
         "release_manifest_identity_invalid",
     )
-    receipt = metadata.get("image")
+    receipt = metadata.get("image_arm64" if architecture == "arm64" else "image")
     require(isinstance(receipt, dict), "release_image_receipt_invalid")
+    artifact = receipt.get("artifact")
     require(
         all(receipt.get(key) == metadata[key] for key in ("tag", "version", "commit"))
         and receipt.get("image_ref") == f"cloud-memory-hub:{tag}"
-        and receipt.get("platform") == "linux/amd64"
+        and receipt.get("platform") == f"linux/{architecture}"
         and is_digest(receipt.get("image_id"))
         and is_digest(receipt.get("config_digest"))
-        and receipt.get("artifact")
-        == {"filename": image, "bytes": sizes[image], "sha256": entries[image]},
+        and isinstance(artifact, dict)
+        and artifact.keys() == {"filename", "bytes", "sha256"}
+        and artifact["filename"] == image
+        and type(artifact["bytes"]) is int
+        and isinstance(artifact["sha256"], str)
+        and SHA256.fullmatch(artifact["sha256"])
+        and (architecture == "arm64" or artifact["sha256"] == entries[image]),
         "release_image_receipt_invalid",
+    )
+    require(
+        regular_size(directory / image, MAX_IMAGE_BYTES) == artifact["bytes"]
+        and digest(directory / image) == artifact["sha256"],
+        "release_checksum_mismatch",
     )
     client = metadata.get("client")
     require(isinstance(client, dict), "release_client_receipt_invalid")
@@ -322,8 +335,8 @@ def download(url, target, *, accept="application/octet-stream", expected=None):
     raise ReleaseFetchError("release_download_failed")
 
 
-def release_api_assets(tag, directory):
-    wanted = set(release_files(tag))
+def release_api_assets(tag, directory, *, architecture="amd64"):
+    wanted = set(release_files(tag, architecture=architecture))
     metadata_path = directory / "public-release-api.json"
     download(f"{RELEASE_API}/tags/{tag}", metadata_path, accept="application/vnd.github+json")
     metadata = read_json(metadata_path)
@@ -357,10 +370,10 @@ def release_api_assets(tag, directory):
     return assets
 
 
-def fetch_release(tag: str, directory: Path) -> dict:
+def fetch_release(tag: str, directory: Path, *, architecture: str = "amd64") -> dict:
     """Download public assets without using GitHub credentials or replacing files."""
     directory = Path(directory)
-    filenames = release_files(tag)
+    filenames = release_files(tag, architecture=architecture)
     require(directory.is_dir() and not directory.is_symlink(), "release_target_invalid")
     require(not any(os.path.lexists(directory / name) for name in filenames), "release_target_busy")
     with tempfile.TemporaryDirectory(prefix=".cmh-assets-", dir=directory) as temporary:
@@ -374,7 +387,7 @@ def fetch_release(tag: str, directory: Path) -> dict:
                 if str(error) == "release_redirect_refused":
                     raise
                 if assets is None:
-                    assets = release_api_assets(tag, stage)
+                    assets = release_api_assets(tag, stage, architecture=architecture)
                 identity, size, checksum = assets[name]
                 download(f"{RELEASE_API}/assets/{identity}", target, expected=(size, checksum))
         if assets is not None:
@@ -385,7 +398,7 @@ def fetch_release(tag: str, directory: Path) -> dict:
                     and digest(stage / name) == checksum,
                     "release_api_digest_mismatch",
                 )
-        metadata = validate_release(tag, stage)
+        metadata = validate_release(tag, stage, architecture=architecture)
         for name in filenames:
             source = stage / name
             source.chmod(0o600)

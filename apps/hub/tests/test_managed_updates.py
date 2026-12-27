@@ -17,13 +17,70 @@ from unittest.mock import Mock
 from urllib.error import HTTPError
 
 import pytest
-from cloud_memory_hub import update_api, update_release, update_state, update_worker
+from cloud_memory_hub import update_api, update_docker, update_release, update_state, update_worker
 from cloud_memory_hub.update_docker import VOLUMES, Deployment, UpdateError
 from httpx import ASGITransport, AsyncClient
 from test_pairing_api import configured
 
 TARGET = "v0.2.0"
 PREVIOUS = "v0.1.17"
+
+
+@pytest.mark.parametrize("arch", ["amd64", "arm64"])
+def test_update_uses_running_image_architecture_and_rejects_swapped_candidate(
+    tmp_path, monkeypatch, arch
+):
+    deployment = Deployment("cmh-test", tmp_path, tmp_path)
+    fetcher = Mock()
+    fetcher.release_files.return_value = ()
+    receipt = {
+        "artifact": {"filename": f"linux-{arch}.tar.gz"},
+        "image_id": "target",
+        "config_digest": "config",
+    }
+    fetcher.fetch_release.return_value = {
+        "image_arm64" if arch == "arm64" else "image": receipt,
+        "commit": "revision",
+    }
+    archive = Mock()
+    archive._platform_manifest_id.return_value = "manifest"
+    tools = {"install_release_fetch": fetcher, "install_local_docker": archive}
+    monkeypatch.setattr(update_docker, "_tool", tools.__getitem__)
+    monkeypatch.setattr(deployment, "container", lambda: {"Image": "installed"})
+    monkeypatch.setattr(deployment, "docker", Mock())
+    current = {"Os": "linux", "Architecture": arch}
+    candidate = {
+        **current,
+        "Id": "manifest",
+        "Config": {
+            "Labels": {
+                update_docker.PROTOCOL_LABEL: update_state.PROTOCOL,
+                "org.opencontainers.image.revision": "revision",
+            }
+        },
+    }
+    monkeypatch.setattr(
+        deployment, "inspect", lambda kind, name: current if name == "installed" else candidate
+    )
+    assert deployment.prepare_image(TARGET)["image"] == "manifest"
+    assert fetcher.fetch_release.call_args.kwargs["architecture"] == arch
+    assert archive._platform_manifest_id.call_args.kwargs["architecture"] == arch
+    candidate["Architecture"] = "amd64" if arch == "arm64" else "arm64"
+    with pytest.raises(UpdateError, match="candidate_image_invalid"):
+        deployment.prepare_image(TARGET)
+    current["Architecture"] = "mips"
+    fetcher.reset_mock()
+    with pytest.raises(UpdateError, match="deployment_unsupported"):
+        deployment.prepare_image(TARGET)
+    fetcher.fetch_release.assert_not_called()
+
+
+def test_official_ghcr_source_can_rollback_to_the_original_reference():
+    ref = f"ghcr.io/tsou92/cloud-memory-hub:{PREVIOUS}"
+    assert update_docker._environment(f"CMH_IMAGE={ref}") == ({"CMH_IMAGE": ref}, PREVIOUS)
+    for invalid in (ref.replace("tsou92", "other"), ref.replace(PREVIOUS, "latest"), ref + "-rc"):
+        with pytest.raises(UpdateError):
+            update_docker._environment(f"CMH_IMAGE={invalid}")
 
 
 class Interrupted(BaseException):
