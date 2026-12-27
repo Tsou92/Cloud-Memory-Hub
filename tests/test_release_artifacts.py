@@ -714,6 +714,28 @@ class StableInstallationCompatibilityTests(ReleaseFixture):
         with self.assertRaisesRegex(install_release_fetch.ReleaseFetchError, "architecture"):
             install_release_fetch.release_files(tag, architecture="riscv64")
 
+    def test_matching_sums_do_not_authorize_a_mislabeled_arm64_receipt(self):
+        output = self.bundle(arm64=True)
+        manifest = output / "release.json"
+        checksums = output / "SHA256SUMS"
+        tag = self.identity["tag"]
+        original = manifest.read_bytes()
+        original_digest = hashlib.sha256(original).hexdigest()
+        valid_checksums = checksums.read_text()
+        for field, wrong in (("platform", "linux/amd64"), ("image_ref", "foreign:" + tag)):
+            with self.subTest(field=field):
+                data = json.loads(original)
+                data["image_arm64"][field] = wrong
+                raw = json.dumps(data).encode()
+                manifest.write_bytes(raw)
+                checksums.write_text(
+                    valid_checksums.replace(original_digest, hashlib.sha256(raw).hexdigest())
+                )
+                with self.assertRaisesRegex(
+                    install_release_fetch.ReleaseFetchError, "image_receipt_invalid"
+                ):
+                    install_release_fetch.validate_release(tag, output, architecture="arm64")
+
     def test_existing_install_and_update_fetcher_accepts_bundle_with_setup_zip(self):
         output = self.bundle()
         setup = release.names(self.identity)["setup"]
