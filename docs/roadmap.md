@@ -51,7 +51,7 @@
 
 前序首批交付摘要：
 
-1. 接续质量、项目近况、冲突标记、单台补授权、重连按项目清除旧缓存与三卷恢复演练（#69，[ADR-0083](adr/0083-project-state-and-decision-conflicts.md)、[ADR-0084](adr/0084-offline-cache-invalidation.md)、[ADR-0085](adr/0085-isolated-backup-drill.md)）已通过隔离回归与单机原生验证。[#79 的 Mac 与新建虚拟机接续](reviews/2026-12-27-vm-continuity.md)已通过 100 次已有会话验证，并完成补授权、重连缓存失效和 Mac 正式包重装补传。两台物理机实测与 #78 已登录桌面验收仍待完成。
+1. 接续质量、项目近况、冲突标记、单台补授权、重连按项目清除旧缓存与三卷恢复演练（#69，[ADR-0083](adr/0083-project-state-and-decision-conflicts.md)、[ADR-0084](adr/0084-offline-cache-invalidation.md)、[ADR-0085](adr/0085-isolated-backup-drill.md)）已通过隔离回归与单机原生验证。[#79 的 Mac 与新建虚拟机接续](reviews/2026-12-27-vm-continuity.md)已通过 100 次已有会话验证，并完成补授权、重连缓存失效和 Mac 正式包重装补传。两台物理机实测仍待完成；[#78 的桌面宿主升级版隔离兼容性复核](reviews/2026-12-27-desktop-compatibility.md)已覆盖 WorkBuddy `5.13.2`、DSH `0.3.0-rc.5` 与 Antigravity `2.43.1` 适配器／注册与 MCP 路径，已登录桌面 GUI 与 Windows Codex Desktop 验收仍待完成。
 2. Antigravity `transcript_full.jsonl` 兼容（#70）、控制台加密备份与停服恢复命令修正（#71）、前端测试时序修复（#72）与四种来源媒体隔离续传（#73，[ADR-0086](adr/0086-isolate-unsupported-media.md)）已合并至 `main`，具体证据见[验证计划](verification.md)。
 3. [#80 的 ARM64 隔离 Compose 切换与回退](reviews/2026-12-27-arm64-updates.md)已在新建虚拟机通过，实体 NAS 与 24 小时持续观察需独立验收。结合[客户端验收矩阵](reviews/2026-12-09-gui-verification-matrix.md)推进 v0.2.0 门槛。
 
