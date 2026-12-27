@@ -40,8 +40,10 @@ from cloud_memory_hub.dsh_source import create_dsh_adapter
 from cloud_memory_hub.events import canonical_uuid
 from cloud_memory_hub.host_sources import (
     create_antigravity_adapter,
+    create_cursor_history_adapter,
     create_hermes_history_adapter,
     create_opencode_history_adapter,
+    create_windsurf_history_adapter,
 )
 from cloud_memory_hub.media_privacy import AttachmentPrivacyFilter
 from cloud_memory_hub.media_text import (
@@ -68,6 +70,8 @@ class SourceConfiguration(BaseModel):
         "workbuddy",
         "hermes",
         "antigravity",
+        "cursor",
+        "windsurf",
     ]
     source_id: str
     scope_id: str
@@ -264,6 +268,30 @@ def _antigravity_adapter(
     )
 
 
+def _cursor_adapter(
+    grant, source_version, media_text_extraction=False, *, workspace=None, media_options=None
+):
+    return create_cursor_history_adapter(
+        grant,
+        source_version=source_version,
+        media_text_extraction=media_text_extraction,
+        workspace=workspace,
+        media_options=media_options,
+    )
+
+
+def _windsurf_adapter(
+    grant, source_version, media_text_extraction=False, *, workspace=None, media_options=None
+):
+    return create_windsurf_history_adapter(
+        grant,
+        source_version=source_version,
+        media_text_extraction=media_text_extraction,
+        workspace=workspace,
+        media_options=media_options,
+    )
+
+
 ADAPTERS = {
     "claude-code": _claude_adapter,
     "codex": _codex_adapter,
@@ -273,6 +301,8 @@ ADAPTERS = {
     "workbuddy": _workbuddy_adapter,
     "hermes": _hermes_adapter,
     "antigravity": _antigravity_adapter,
+    "cursor": _cursor_adapter,
+    "windsurf": _windsurf_adapter,
 }
 
 
@@ -391,7 +421,12 @@ def _capture_listing(adapter, store, cursors):
         # replacement and must not be mistaken for an in-place edit timestamp.
         store.changed_times[item.safe_id] = changed_ns
         previous_wal = store.wal_states.get(item.safe_id)
-        file_is_sqlite = is_sqlite and item.path.suffix.lower() in {".sqlite", ".sqlite3", ".db"}
+        file_is_sqlite = is_sqlite and item.path.suffix.lower() in {
+            ".sqlite",
+            ".sqlite3",
+            ".db",
+            ".vscdb",
+        }
         wal_dirty = False
         if file_is_sqlite:
             wal_state, wal_unsafe = _wal_stat(item.path)

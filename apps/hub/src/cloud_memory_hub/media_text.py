@@ -473,6 +473,12 @@ def rewrite_record_media(record, *, adapter_id, options=None):
             lists.append(record["content"])
         if isinstance(payload, dict) and isinstance(payload.get("content"), list):
             lists.append(payload["content"])
+    if adapter_id == "cursor":
+        if isinstance(message, dict) and isinstance(message.get("content"), list):
+            lists.append(message["content"])
+    if adapter_id == "windsurf":
+        if isinstance(record.get("content"), list):
+            lists.append(record["content"])
         if isinstance(message, dict) and isinstance(message.get("content"), list):
             lists.append(message["content"])
     if adapter_id == "antigravity" and isinstance(record.get("content"), list):

@@ -8,9 +8,12 @@ Cloud Memory Hub runs in Docker on your NAS (or local machine). Each computer in
 
 In **Devices & Connections**, click **Connect Computer**, choose **Auto-detect local Agents**, and run the generated command on the target computer. The installer detects supported hosts, prepares the connector, and configures each detected agent under one device identity. You can also target a single agent. Follow any host prompt to review hooks or reload plugins, then open any normal directory, repository, worktree, or blank session.
 
-- **Apple Silicon Mac & Windows x64:** Device-level automatic memory supports Claude Code, Codex, OpenCode, Hermes, DeepSeek Harness, and standalone Antigravity.
+- **Apple Silicon Mac, Windows x64, and Linux x64/arm64:** Device-level automatic memory supports Claude Code, Codex, OpenCode, Hermes, DeepSeek Harness, standalone Antigravity, and Cursor (`additional_context` recall + MCP + history import).
+- **Windsurf:** Supports device-level automatic capture (silent `{}` hook), Cascade JSONL history import (proprietary `.pb` files are explicitly skipped), and HTTP MCP (`serverUrl`) on-demand reads; Windsurf does not expose an in-turn context injection hook.
 - **Apple Silicon Mac:** WorkBuddy supports user-level automatic memory via its bundled plugin manager.
-- **Other platforms or hosts without user-level hooks:** Use MCP for on-demand reads and writes. See [Verification Record](../verification.md) for exact host test coverage.
+- **Linux desktop prerequisite:** On Debian/Ubuntu, install `python3.12-venv` before running the client installer so `ensurepip` is available. Background queued delivery uses `systemd --user` (`service_session_unavailable` when no user bus exists).
+- **Intel Mac (`darwin/x86_64`):** The locked `cryptography` dependency has no Intel Mac wheel, so only the stdlib-only `connect.py` HTTP MCP / Skill path is provided (no binary client bundle).
+- **Other platforms or hosts without user-level hooks:** Use MCP for on-demand reads and writes. See [Verification Record](../verification.md) and [Platform Expansion Review](../reviews/2026-12-27-platform-expansion.md) for exact host test coverage.
 
 By default, sessions write to personal memory. To route a Git repository (and its worktrees) into a shared project, open the project's **Automatically bind repository** panel and register the fingerprint printed by:
 

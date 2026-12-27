@@ -317,9 +317,11 @@ export function HistoryView({ project }: { project: HubProject }) {
               <code className="cmh-mono">t3-code</code>,{" "}
               <code className="cmh-mono">opencode</code>,{" "}
               <code className="cmh-mono">workbuddy</code>,{" "}
-              <code className="cmh-mono">hermes</code>{" "}
+              <code className="cmh-mono">hermes</code>,{" "}
+              <code className="cmh-mono">antigravity</code>,{" "}
+              <code className="cmh-mono">cursor</code>{" "}
               {t("history.importStep1Or")}{" "}
-              <code className="cmh-mono">antigravity</code>{" "}
+              <code className="cmh-mono">windsurf</code>{" "}
               {t("history.importStep1After", { scope })}
             </li>
             <li>{t("history.importStep2")}</li>

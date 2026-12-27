@@ -248,6 +248,8 @@ _HOOK_TARGETS = {
     "codex": ".codex/hooks.json",
     "antigravity": ".agents/hooks.json",
     "opencode": ".opencode/plugins/cloud-memory-hub.js",
+    "cursor": ".cursor/hooks.json",
+    "windsurf": ".windsurf/hooks.json",
 }
 _AGENT_ALIASES = {"t3-code": "antigravity"}
 _ANTIGRAVITY_DEVICE_GROUP = "cloud-memory-hub-device"
@@ -259,6 +261,8 @@ DEVICE_AGENTS = {
     "workbuddy": "workbuddy",
     "antigravity": "antigravity",
     "dsh": "deepseek-harness",
+    "cursor": "cursor",
+    "windsurf": "windsurf",
 }
 # DeepSeek Harness has no shell hooks. packages/dsh-plugin reads this home-relative
 # binding list and forwards its turn events to the same `dsh-hook` command.
@@ -303,7 +307,14 @@ def _managed_hook_command(value):
         parts
         and Path(parts[0]).name == "cloud-memory-agent"
         and "--config-file" in parts
-        and {"claude-hook", "codex-hook", "antigravity-hook", "workbuddy-hook"}.intersection(parts)
+        and {
+            "claude-hook",
+            "codex-hook",
+            "antigravity-hook",
+            "workbuddy-hook",
+            "cursor-hook",
+            "windsurf-hook",
+        }.intersection(parts)
     )
 
 
@@ -366,6 +377,63 @@ def _merge_antigravity_hooks(raw, command, *, group_name="cloud-memory-hub"):
         if not matching:
             handlers.append({"type": "command", "command": command, "timeout": 12})
             changed = True
+    return json_bytes(document) if changed else raw
+
+
+def _merge_flat_hooks(raw, command, *, events, entry_extra, version=None):
+    document = json_config(raw)
+    if version is not None:
+        if "version" in document and document["version"] != version:
+            raise ClientSetupError("automation_configuration_conflict")
+        document["version"] = version
+    hooks = document.setdefault("hooks", {})
+    if type(hooks) is not dict:
+        raise ClientSetupError("automation_configuration_conflict")
+    changed = False
+    for event in events:
+        entries = hooks.setdefault(event, [])
+        if type(entries) is not list:
+            raise ClientSetupError("automation_configuration_conflict")
+        matching = 0
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise ClientSetupError("automation_configuration_conflict")
+            value = entry.get("command")
+            if value == command:
+                matching += 1
+            elif _managed_hook_command(value):
+                raise ClientSetupError("automation_configuration_conflict")
+        if matching > 1:
+            raise ClientSetupError("automation_configuration_conflict")
+        if not matching:
+            entries.append({"command": command, **entry_extra})
+            changed = True
+    return json_bytes(document) if changed else raw
+
+
+def _remove_flat_hooks(raw, command, *, events):
+    if raw is None:
+        return raw
+    document = json_config(raw)
+    hooks = document.get("hooks")
+    if not isinstance(hooks, dict):
+        return raw
+    changed = False
+    for event in events:
+        entries = hooks.get(event)
+        if not isinstance(entries, list):
+            continue
+        retained = [
+            entry
+            for entry in entries
+            if not (isinstance(entry, dict) and entry.get("command") == command)
+        ]
+        if len(retained) != len(entries):
+            changed = True
+            if retained:
+                hooks[event] = retained
+            else:
+                hooks.pop(event)
     return json_bytes(document) if changed else raw
 
 
@@ -529,7 +597,7 @@ def _device_target(agent, home):
     if agent == "workbuddy":
         return workbuddy_hook_target(base)
     native, _ = paths_for(agent, base, env)
-    if agent in {"codex", "antigravity"}:
+    if agent in {"codex", "antigravity", "cursor", "windsurf"}:
         return checked_path(native.parent) / "hooks.json"
     if agent == "hermes":
         return checked_path(native.parent) / "plugins" / HERMES_PLUGIN / "bindings.json"
@@ -587,9 +655,18 @@ def _replace_device_hook(raw, agent, argv, previous):
         elif agent in {"dsh", "hermes"}:
             current = _device_binding_registry(raw, previous, disable=True)
         else:
-            remove = (
-                _remove_antigravity_device_hooks if agent == "antigravity" else _remove_device_hooks
-            )
+            if agent == "antigravity":
+                remove = _remove_antigravity_device_hooks
+            elif agent == "cursor":
+                remove = lambda doc, cmd: _remove_flat_hooks(  # noqa: E731
+                    doc, cmd, events=("beforeSubmitPrompt", "afterAgentResponse")
+                )
+            elif agent == "windsurf":
+                remove = lambda doc, cmd: _remove_flat_hooks(  # noqa: E731
+                    doc, cmd, events=("pre_user_prompt", "post_cascade_response")
+                )
+            else:
+                remove = _remove_device_hooks
             current = remove(raw, _hook_invocation(previous))
     if agent == "opencode":
         return _opencode_plugin(current, None, argv)
@@ -598,6 +675,21 @@ def _replace_device_hook(raw, agent, argv, previous):
     invocation = _hook_invocation(argv)
     if agent == "antigravity":
         return _merge_antigravity_hooks(current, invocation, group_name=_ANTIGRAVITY_DEVICE_GROUP)
+    if agent == "cursor":
+        return _merge_flat_hooks(
+            current,
+            invocation,
+            events=("beforeSubmitPrompt", "afterAgentResponse"),
+            entry_extra={"timeout": _DEFAULT_HOOK_TIMEOUT},
+            version=1,
+        )
+    if agent == "windsurf":
+        return _merge_flat_hooks(
+            current,
+            invocation,
+            events=("pre_user_prompt", "post_cascade_response"),
+            entry_extra={"show_output": False},
+        )
     if os.name == "nt" and agent == "codex":
         return _merge_automation_hooks(
             current,
@@ -813,11 +905,18 @@ async def disable_device_automation(config_file, *, agent, home=None):
                 if agent in {"dsh", "hermes"}:
                     proposed = _device_binding_registry(raw, argv, disable=True)
                 else:
-                    remove = (
-                        _remove_antigravity_device_hooks
-                        if agent == "antigravity"
-                        else _remove_device_hooks
-                    )
+                    if agent == "antigravity":
+                        remove = _remove_antigravity_device_hooks
+                    elif agent == "cursor":
+                        remove = lambda doc, cmd: _remove_flat_hooks(  # noqa: E731
+                            doc, cmd, events=("beforeSubmitPrompt", "afterAgentResponse")
+                        )
+                    elif agent == "windsurf":
+                        remove = lambda doc, cmd: _remove_flat_hooks(  # noqa: E731
+                            doc, cmd, events=("pre_user_prompt", "post_cascade_response")
+                        )
+                    else:
+                        remove = _remove_device_hooks
                     proposed = remove(raw, _hook_invocation(argv))
                 if raw != proposed:
                     if read_file(target) != raw:
@@ -836,7 +935,7 @@ def _start_automation_delivery(config_file, home):
         from cloud_memory_hub.windows_delivery import start_delivery_task
 
         return start_delivery_task(config_file)
-    if sys.platform == "darwin":
+    if sys.platform in {"darwin", "linux"}:
         try:
             service_install(config_file, home=home)
             status = service_start(config_file, home=home)
@@ -906,6 +1005,21 @@ def install_automation(config_file, *, agent, workspace, home=None, executable=N
                         if agent == "dsh"
                         else _merge_antigravity_hooks(original, invocation)
                         if agent == "antigravity"
+                        else _merge_flat_hooks(
+                            original,
+                            invocation,
+                            events=("beforeSubmitPrompt", "afterAgentResponse"),
+                            entry_extra={"timeout": _DEFAULT_HOOK_TIMEOUT},
+                            version=1,
+                        )
+                        if agent == "cursor"
+                        else _merge_flat_hooks(
+                            original,
+                            invocation,
+                            events=("pre_user_prompt", "post_cascade_response"),
+                            entry_extra={"show_output": False},
+                        )
+                        if agent == "windsurf"
                         else _opencode_plugin(original, project, argv)
                         if agent == "opencode"
                         else _merge_automation_hooks(original, invocation)
@@ -929,6 +1043,11 @@ async def client_status(config_file, *, check_remote=False, transport=None):
         "queue": service.outbox.status(),
         "remote": {"status": "not_checked"},
         "processing": {"status": "not_checked"},
+        "governance_sync": (
+            service.cache.sync_status()
+            if service.cache is not None
+            else {"last_synced_at": None, "stale": False, "stale_days": 7}
+        ),
         "scope_id": settings.scope_id,
         "source_id": settings.source_id,
     }

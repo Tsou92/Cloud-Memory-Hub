@@ -333,7 +333,7 @@ describe("Console i18n catalogs, persistence, keyboard, and English rendering", 
     expect(document.activeElement).toBe(zhBtn);
   });
 
-  it("renders all primary views, History import modal (8 adapter IDs), and all 5 Settings tabs in English", async () => {
+  it("renders all primary views, History import modal (10 adapter IDs), and all 5 Settings tabs in English", async () => {
     localStorage.setItem(STORAGE_KEY, "en");
     mockConsoleFetch();
     const user = userEvent.setup();
@@ -348,7 +348,7 @@ describe("Console i18n catalogs, persistence, keyboard, and English rendering", 
     expect(await screen.findByRole("heading", { name: "Memories" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: /Decision Conflicts/ })).toBeTruthy();
 
-    // History + import modal with all 8 adapter IDs verbatim
+    // History + import modal with all 10 adapter IDs verbatim
     await user.click(screen.getByRole("button", { name: "History" }));
     expect(await screen.findByRole("heading", { name: "History" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Import local sessions" }));
@@ -362,6 +362,8 @@ describe("Console i18n catalogs, persistence, keyboard, and English rendering", 
       "workbuddy",
       "hermes",
       "antigravity",
+      "cursor",
+      "windsurf",
     ]) {
       expect(within(dialog).getByText(adapter)).toBeTruthy();
     }

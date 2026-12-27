@@ -117,6 +117,8 @@ jobs:
           docker build --platform linux/arm64 --build-arg "CMH_REVISION=$SOURCE_COMMIT" --tag "$CMH_IMAGE" .
       - name: Run existing installed-image smoke and restart checks
         run: python -m scripts.smoke_container
+      - name: Verify managed upgrade and rollback using disposable copies
+        run: python -m scripts.smoke_managed_updates
       - name: Save exact tested image and bind its receipt
         run: |
           mkdir "$RUNNER_TEMP/linux-arm64-artifact"
@@ -156,7 +158,9 @@ jobs:
           python -c 'import platform; assert platform.machine() == "arm64"'
           python -m scripts.build_client_distribution --release "$RELEASE_VERSION" --python "$(command -v python)" \
             --output "$RUNNER_TEMP/build/cloud-memory-hub-client-$RELEASE_TAG-macos-arm64" \
-            --windows-output "$RUNNER_TEMP/build/cloud-memory-hub-client-$RELEASE_TAG-windows-amd64"
+            --windows-output "$RUNNER_TEMP/build/cloud-memory-hub-client-$RELEASE_TAG-windows-amd64" \
+            --linux-amd64-output "$RUNNER_TEMP/build/cloud-memory-hub-client-$RELEASE_TAG-linux-amd64" \
+            --linux-arm64-output "$RUNNER_TEMP/build/cloud-memory-hub-client-$RELEASE_TAG-linux-arm64"
       - name: Verify final tar and install into a new private directory
         run: |
           mkdir "$RUNNER_TEMP/mac-artifact"
@@ -169,6 +173,13 @@ jobs:
           mkdir "$RUNNER_TEMP/windows-artifact"
           cp "$RUNNER_TEMP/build/cloud-memory-hub-client-$RELEASE_TAG-windows-amd64.tar.gz" "$RUNNER_TEMP/windows-artifact/"
           python -m scripts.release_artifacts windows-client --tag "$RELEASE_TAG" --commit "$SOURCE_COMMIT" --directory "$RUNNER_TEMP/windows-artifact" --unpack-to "$RUNNER_TEMP/windows-verified"
+      - name: Verify the Linux variants of the portable client
+        run: |
+          for arch in amd64 arm64; do
+            mkdir "$RUNNER_TEMP/linux-$arch-client-artifact"
+            cp "$RUNNER_TEMP/build/cloud-memory-hub-client-$RELEASE_TAG-linux-$arch.tar.gz" "$RUNNER_TEMP/linux-$arch-client-artifact/"
+            python -m scripts.release_artifacts "linux-$arch-client" --tag "$RELEASE_TAG" --commit "$SOURCE_COMMIT" --directory "$RUNNER_TEMP/linux-$arch-client-artifact" --unpack-to "$RUNNER_TEMP/linux-$arch-client-verified"
+          done
       - name: Build and launch the standalone first-install ZIP
         run: |
           python - <<'PY'
@@ -204,6 +215,22 @@ jobs:
         with:
           name: release-windows
           path: ${{ runner.temp }}/windows-artifact/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-linux-amd64-client
+          path: ${{ runner.temp }}/linux-amd64-client-artifact/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-linux-arm64-client
+          path: ${{ runner.temp }}/linux-arm64-client-artifact/
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

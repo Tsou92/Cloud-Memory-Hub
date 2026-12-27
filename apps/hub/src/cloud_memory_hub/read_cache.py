@@ -20,6 +20,8 @@ from cloud_memory_hub.sqlite_connection import TrackedSQLiteConnection
 
 MAX_ENTRIES = 5000
 MAX_AGE_SECONDS = 30 * 24 * 3600
+STALE_OFFLINE_DAYS = 7
+STALE_OFFLINE_SECONDS = STALE_OFFLINE_DAYS * 86400
 CACHE_HEADER = "X-CMH-Read-Cache"
 _BINDING = "instance_id=? AND device_id=?"
 _CACHE_ERRORS = (OSError, sqlite3.Error, ValueError, TypeError, OverflowError)
@@ -68,13 +70,19 @@ class ReadCache:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             if self.path.is_file():
-                with self._transaction(prepare=True) as db:
+                with self._transaction(write=True, prepare=True) as db:
                     if (
                         db.execute("PRAGMA user_version").fetchone()[0] == 2
                         and db.execute(
                             f"SELECT 1 FROM cache_state WHERE {_BINDING}", self.binding
                         ).fetchone()
                     ):
+                        db.execute(
+                            "CREATE TABLE IF NOT EXISTS sync_meta ("
+                            "instance_id TEXT NOT NULL, device_id TEXT NOT NULL, "
+                            "last_synced_at INTEGER, ledger_id TEXT, "
+                            "PRIMARY KEY(instance_id, device_id))"
+                        )
                         os.chmod(self.path, 0o600)
                         return
             with self._transaction(write=True, prepare=True) as db:
@@ -89,6 +97,12 @@ class ReadCache:
                     "CREATE TABLE IF NOT EXISTS cache_state (instance_id TEXT NOT NULL,"
                     "device_id TEXT NOT NULL,epoch TEXT NOT NULL,watermarks TEXT,"
                     "PRIMARY KEY(instance_id,device_id))"
+                )
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS sync_meta ("
+                    "instance_id TEXT NOT NULL, device_id TEXT NOT NULL, "
+                    "last_synced_at INTEGER, ledger_id TEXT, "
+                    "PRIMARY KEY(instance_id, device_id))"
                 )
                 db.execute(
                     "INSERT OR IGNORE INTO cache_state VALUES (?,?,?,NULL)",
@@ -198,6 +212,18 @@ class ReadCache:
                     observed = floor if concurrent else None
             blocked = self._blocked()
             if not blocked and observed is not None and observed == prior:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS sync_meta ("
+                    "instance_id TEXT NOT NULL, device_id TEXT NOT NULL, "
+                    "last_synced_at INTEGER, ledger_id TEXT, "
+                    "PRIMARY KEY(instance_id, device_id))"
+                )
+                db.execute(
+                    "INSERT INTO sync_meta VALUES (?,?,?,?) "
+                    "ON CONFLICT(instance_id,device_id) DO UPDATE SET "
+                    "last_synced_at=excluded.last_synced_at, ledger_id=excluded.ledger_id",
+                    (*self.binding, int(time.time()), str(observed.ledger_id)),
+                )
                 return None if concurrent else epoch
             if blocked or observed is None or prior is None or prior.revision != observed.revision:
                 db.execute(f"DELETE FROM replies WHERE {_BINDING}", self.binding)
@@ -220,12 +246,51 @@ class ReadCache:
                     *self.binding,
                 ),
             )
+            if observed is not None:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS sync_meta ("
+                    "instance_id TEXT NOT NULL, device_id TEXT NOT NULL, "
+                    "last_synced_at INTEGER, ledger_id TEXT, "
+                    "PRIMARY KEY(instance_id, device_id))"
+                )
+                db.execute(
+                    "INSERT INTO sync_meta VALUES (?,?,?,?) "
+                    "ON CONFLICT(instance_id,device_id) DO UPDATE SET "
+                    "last_synced_at=excluded.last_synced_at, ledger_id=excluded.ledger_id",
+                    (*self.binding, int(time.time()), str(observed.ledger_id)),
+                )
         if blocked and observed is not None:
             # A crash before this point can only leave offline reads disabled.
             with suppress(FileNotFoundError):
                 self._fence.rmdir()
             self._unavailable = False
         return epoch if observed is not None and not concurrent else None
+
+    def sync_status(self, *, stale_days: int = STALE_OFFLINE_DAYS) -> dict:
+        try:
+            with self._transaction() as db:
+                has_table = db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_meta'"
+                ).fetchone()
+                row = (
+                    db.execute(
+                        f"SELECT last_synced_at, ledger_id FROM sync_meta WHERE {_BINDING}",
+                        self.binding,
+                    ).fetchone()
+                    if has_table
+                    else None
+                )
+        except _CACHE_ERRORS:
+            return {"last_synced_at": None, "stale": False, "stale_days": stale_days}
+        if row is None or type(row[0]) is not int:
+            return {"last_synced_at": None, "stale": False, "stale_days": stale_days}
+        last_synced_at = row[0]
+        stale = (time.time() - last_synced_at) >= stale_days * 86400
+        return {
+            "last_synced_at": datetime.fromtimestamp(last_synced_at, UTC).isoformat(),
+            "stale": stale,
+            "stale_days": stale_days,
+        }
 
     def get(self, scope_id, operation, request, *, epoch=None):
         try:
@@ -236,16 +301,33 @@ class ReadCache:
                 row = db.execute(
                     "SELECT reply_json,cached_at FROM replies WHERE cache_key=?", (key,)
                 ).fetchone()
+                has_sync = db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_meta'"
+                ).fetchone()
+                sync_row = (
+                    db.execute(
+                        f"SELECT last_synced_at FROM sync_meta WHERE {_BINDING}", self.binding
+                    ).fetchone()
+                    if has_sync
+                    else None
+                )
             if row is None:
                 return None
             reply, cached_at = row
-            if type(cached_at) is not int or not 0 <= time.time() - cached_at <= MAX_AGE_SECONDS:
+            now = time.time()
+            if type(cached_at) is not int or not 0 <= now - cached_at <= MAX_AGE_SECONDS:
                 return None
             value = json.loads(reply)
             if not isinstance(value, dict):
                 return None
             value["served_from_cache"] = True
             value["cached_at"] = datetime.fromtimestamp(cached_at, UTC).isoformat()
+            if sync_row is not None and type(sync_row[0]) is int:
+                if now - sync_row[0] >= STALE_OFFLINE_SECONDS:
+                    value["governance_sync_stale"] = True
+                    value["last_governance_sync_at"] = datetime.fromtimestamp(
+                        sync_row[0], UTC
+                    ).isoformat()
             return value
         except _CACHE_ERRORS:
             return None

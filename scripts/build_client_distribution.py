@@ -153,9 +153,17 @@ def download_locked_sdist(package: dict, directory: Path) -> Path:
 def build(root: Path, output: Path, release: str, python: str) -> Path:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+_-]{0,79}", release):
         raise ValueError("release_name_invalid")
-    architecture = platform.machine()
-    if sys.platform != "darwin" or architecture not in {"arm64", "x86_64"}:
-        raise ValueError("native_macos_build_required")
+    architecture = platform.machine().lower()
+    if sys.platform == "darwin" and architecture in {"arm64", "x86_64"}:
+        kind = "cloud-memory-hub-mac-client"
+        manifest_platform = "darwin"
+        manifest_arch = architecture
+    elif sys.platform == "linux" and architecture in {"x86_64", "amd64", "aarch64", "arm64"}:
+        kind = "cloud-memory-hub-linux-client"
+        manifest_platform = "linux"
+        manifest_arch = "amd64" if architecture in {"x86_64", "amd64"} else "arm64"
+    else:
+        raise ValueError("native_macos_or_linux_build_required")
     identity = json.loads(
         run(
             [
@@ -164,12 +172,12 @@ def build(root: Path, output: Path, release: str, python: str) -> Path:
                 "-c",
                 (
                     "import json,platform,sys;print(json.dumps([list(sys.version_info[:2]),"
-                    "sys.platform,platform.machine()]))"
+                    "sys.platform,platform.machine().lower()]))"
                 ),
             ]
         )
     )
-    if identity != [[3, 12], "darwin", architecture]:
+    if identity != [[3, 12], sys.platform, architecture]:
         raise ValueError("native_python_3_12_required")
     archive = output.with_name(output.name + ".tar.gz")
     if output.exists() or output.is_symlink() or archive.exists():
@@ -272,10 +280,10 @@ def build(root: Path, output: Path, release: str, python: str) -> Path:
         )
         manifest = {
             "schema_version": 1,
-            "kind": "cloud-memory-hub-mac-client",
+            "kind": kind,
             "release": release,
-            "platform": "darwin",
-            "architecture": architecture,
+            "platform": manifest_platform,
+            "architecture": manifest_arch,
             "python": "3.12",
             "hub_commit": git(root, "rev-parse", "HEAD"),
             "hub_worktree_dirty": bool(git(root, "status", "--porcelain")),
@@ -318,12 +326,45 @@ def windows_variant(source: Path, output: Path) -> Path:
     return archive
 
 
+def linux_variant(source: Path, output: Path, architecture: str) -> Path:
+    """Reuse the pure Python wheels and manylinux-marked universal lock."""
+    if architecture not in {"amd64", "arm64"}:
+        raise ValueError("linux_architecture_invalid")
+    manifest = verify(source)
+    if manifest["platform"] not in {"darwin", "linux"}:
+        raise ValueError("client_wheel_source_invalid")
+    wheels = list((source / "wheels").glob("*.whl"))
+    if not wheels or any(not wheel.name.endswith("-none-any.whl") for wheel in wheels):
+        raise ValueError("unexpected_native_project_wheel")
+    archive = output.with_name(output.name + ".tar.gz")
+    if output.exists() or output.is_symlink() or archive.exists() or archive.is_symlink():
+        raise ValueError("distribution_output_exists")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="cmh-linux-build-", dir=output.parent) as temporary:
+        work = Path(temporary)
+        staged = work / output.name
+        shutil.copytree(source, staged)
+        manifest.update(
+            kind="cloud-memory-hub-linux-client", platform="linux", architecture=architecture
+        )
+        (staged / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        verify(staged)
+        shutil.make_archive(str(work / "archive"), "gztar", root_dir=work, base_dir=output.name)
+        staged.rename(output)
+        (work / "archive.tar.gz").rename(archive)
+    return archive
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True, help="New output directory")
     parser.add_argument("--release", required=True)
     parser.add_argument("--python", default="python3.12", help="Native Python 3.12 executable")
     parser.add_argument("--windows-output", type=Path, help="Also package the Windows x64 client")
+    parser.add_argument("--linux-amd64-output", type=Path, help="Also package the Linux x64 client")
+    parser.add_argument(
+        "--linux-arm64-output", type=Path, help="Also package the Linux arm64 client"
+    )
     args = parser.parse_args()
     try:
         archive = build(REPOSITORY, args.output.absolute(), args.release, args.python)
@@ -332,6 +373,16 @@ def main() -> int:
         if args.windows_output is not None:
             windows = windows_variant(args.output.absolute(), args.windows_output.absolute())
             print(f"Windows client installer built: {windows}")
+        if args.linux_amd64_output is not None:
+            linux_x64 = linux_variant(
+                args.output.absolute(), args.linux_amd64_output.absolute(), "amd64"
+            )
+            print(f"Linux amd64 client installer built: {linux_x64}")
+        if args.linux_arm64_output is not None:
+            linux_arm = linux_variant(
+                args.output.absolute(), args.linux_arm64_output.absolute(), "arm64"
+            )
+            print(f"Linux arm64 client installer built: {linux_arm}")
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError):
         print("Client build failed; no existing distribution was replaced.", file=sys.stderr)

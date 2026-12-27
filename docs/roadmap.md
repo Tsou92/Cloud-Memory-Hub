@@ -2,7 +2,7 @@
 
 按退出条件推进，时间估算在上游基线和数据规模实测后补充。任何阶段失败都记录证据、缩小原因并修正方案，不静默降低已确认需求。
 
-## 开发与验收队列（2026-12-26）
+## 开发与验收队列（2026-12-27）
 
 每次只领取一个 Issue，为它新建独立分支。本地验证通过、提交并记录证据后，标记为待合入，再领取下一项。每完成 5 项，汇总到一个批次分支，向 `main` 提交一个 PR。合并后关闭对应 Issue。首批为 #69～#73，后续按优先级和依赖安排。实际进度见 [GitHub Issues](https://github.com/Tsou92/Cloud-Memory-Hub/issues)。
 
@@ -33,13 +33,13 @@
 | [#87](https://github.com/Tsou92/Cloud-Memory-Hub/issues/87) | F-10 | P3 | v0.3.0+ | 完善生产力记录删除、旧日志审阅、长期离线设备和灾难恢复治理。 |
 | [#88](https://github.com/Tsou92/Cloud-Memory-Hub/issues/88) | F-11 | P3 | v0.3.0+ | 逐项扩展 Cursor、Windsurf、Linux 桌面和 Intel Mac，分别验证读写能力。 |
 
-## 跨设备接续与质量验证基线（2026-12-26 更新）
+## 跨设备接续与质量验证基线（2026-12-27 更新）
 
 当前正式版为 [v0.1.30](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.30)（`5754fbd`，2026-12-09 发布，共 11 个发行附件，提供 `linux/amd64` 与 `linux/arm64` 镜像归档及 GHCR 多架构镜像 `ghcr.io/tsou92/cloud-memory-hub:v0.1.30`）。`v0.1.29` 加入总览指标、部分召回与多架构发行流程，`v0.1.30` 修复 SQLite 游标延迟释放。仓库多语种 README、引导脚本和线上官网 `https://memoryhub.tsounas.cn`（部署 `dpl_4LLpAwusM6uCMoAtaDcHdJw9A4kQ`）均已对齐 `v0.1.30`。实际设备的运行版本与真机复验单独记录。
 
 首批五项（[#69](https://github.com/Tsou92/Cloud-Memory-Hub/issues/69)～[#73](https://github.com/Tsou92/Cloud-Memory-Hub/issues/73)）已通过 [PR #89](https://github.com/Tsou92/Cloud-Memory-Hub/pull/89)（`2ea92c2`）合入 `main`，依赖更新 [PR #57](https://github.com/Tsou92/Cloud-Memory-Hub/pull/57)（`1f56405`）已合入，第 2 批五项（[#74](https://github.com/Tsou92/Cloud-Memory-Hub/issues/74)～[#76](https://github.com/Tsou92/Cloud-Memory-Hub/issues/76)、[#81](https://github.com/Tsou92/Cloud-Memory-Hub/issues/81)、[#82](https://github.com/Tsou92/Cloud-Memory-Hub/issues/82)）已通过 [PR #90](https://github.com/Tsou92/Cloud-Memory-Hub/pull/90)（`865cea1`）合入 `main`（均尚未发布新发行版，属开发版能力）。
 
-第 3 批五项（`codex/batch-03`，待合入 `main`）：
+第 3 批五项已通过 [PR #91](https://github.com/Tsou92/Cloud-Memory-Hub/pull/91) 合入 `main`（`3499a26`），累计完成 15 项。交付内容如下。
 
 1. 内部 `/backups` 静态加密评估与控制台校验／演练状态展示（[#84](https://github.com/Tsou92/Cloud-Memory-Hub/issues/84)，[ADR-0089](adr/0089-internal-backup-encryption-and-verification-status.md)）。
 2. OpenCode、WorkBuddy、Hermes 与独立 Antigravity 显式授权历史导入与增量采集适配器（[#83](https://github.com/Tsou92/Cloud-Memory-Hub/issues/83)，[ADR-0090](adr/0090-four-host-history-import.md)）。
@@ -47,13 +47,13 @@
 4. 共享 `EvidenceArchive`、项目权限常量／辅助函数与 `HubConfig.for_offline` 去重重构（[#77](https://github.com/Tsou92/Cloud-Memory-Hub/issues/77)）。
 5. 合成附件全生命周期验收（含修复首轮空对话快照彻底删除误判 `governance_purge_residue`）、附件 PII／凭证过滤、默认关闭的本地设计稿解析与离线 OCR（macOS `Vision`/`PDFKit`、其他平台 `tesseract`/`pdftoppm`）及逐文件明确授权的可选外部视觉提炼账本（[#86](https://github.com/Tsou92/Cloud-Memory-Hub/issues/86)，[ADR-0092](adr/0092-local-ocr-design-specs-and-opt-in-vision.md)）。
 
-剩余未关项：已登录桌面 GUI 实机验收（[#78](https://github.com/Tsou92/Cloud-Memory-Hub/issues/78)）、双物理机全链路验收（[#79](https://github.com/Tsou92/Cloud-Memory-Hub/issues/79)）、真实 ARM64 NAS 与容器回退／24 小时观察（[#80](https://github.com/Tsou92/Cloud-Memory-Hub/issues/80)）、长期深度治理与灾难恢复（[#87](https://github.com/Tsou92/Cloud-Memory-Hub/issues/87)）及远期宿主／平台扩展（[#88](https://github.com/Tsou92/Cloud-Memory-Hub/issues/88)）。
+剩余未关项：已登录桌面 GUI 实机验收（[#78](https://github.com/Tsou92/Cloud-Memory-Hub/issues/78)）、双物理机全链路验收（[#79](https://github.com/Tsou92/Cloud-Memory-Hub/issues/79)）、实体 ARM64 NAS 与 24 小时观察（[#80](https://github.com/Tsou92/Cloud-Memory-Hub/issues/80)）。[#87](https://github.com/Tsou92/Cloud-Memory-Hub/issues/87)（[ADR-0093](adr/0093-productivity-purge-core-log-review-and-offline-dr.md)）已完成本地实现与隔离验收，[#88](https://github.com/Tsou92/Cloud-Memory-Hub/issues/88)（[ADR-0094](adr/0094-cursor-windsurf-linux-and-intel-mac-expansion.md)、[平台扩展验收](reviews/2026-12-27-platform-expansion.md)）已完成 Cursor、Windsurf、Linux `amd64`/`arm64`（含 `cmh-peer` 真实 `systemd --user` 与子进程 Hook/MCP 实测）与 Intel Mac MCP 边界交付（仍缺 Windsurf 桌面、物理 Intel Mac、物理 Linux `amd64` 桌面与已登录 Cursor GUI 实机验收，`#88` 保持开放），两者均随第 4 批 PR 合入。
 
 前序首批交付摘要：
 
-1. 接续质量、项目近况、冲突标记、单台补授权、重连按项目清除旧缓存与三卷恢复演练（#69，[ADR-0083](adr/0083-project-state-and-decision-conflicts.md)、[ADR-0084](adr/0084-offline-cache-invalidation.md)、[ADR-0085](adr/0085-isolated-backup-drill.md)）已通过隔离回归与单机原生验证。双机 60 秒时效实测保留在 #79，已登录桌面实测保留在 #78。
+1. 接续质量、项目近况、冲突标记、单台补授权、重连按项目清除旧缓存与三卷恢复演练（#69，[ADR-0083](adr/0083-project-state-and-decision-conflicts.md)、[ADR-0084](adr/0084-offline-cache-invalidation.md)、[ADR-0085](adr/0085-isolated-backup-drill.md)）已通过隔离回归与单机原生验证。[#79 的 Mac 与新建虚拟机接续](reviews/2026-12-27-vm-continuity.md)已通过 100 次已有会话验证，并完成补授权、重连缓存失效和 Mac 正式包重装补传。两台物理机实测仍待完成；[#78 的桌面宿主升级版隔离兼容性复核](reviews/2026-12-27-desktop-compatibility.md)已覆盖 WorkBuddy `5.13.2`、DSH `0.3.0-rc.5` 与 Antigravity `2.43.1` 适配器／注册与 MCP 路径，已登录桌面 GUI 与 Windows Codex Desktop 验收仍待完成。
 2. Antigravity `transcript_full.jsonl` 兼容（#70）、控制台加密备份与停服恢复命令修正（#71）、前端测试时序修复（#72）与四种来源媒体隔离续传（#73，[ADR-0086](adr/0086-isolate-unsupported-media.md)）已合并至 `main`，具体证据见[验证计划](verification.md)。
-3. 隔离 Compose 真实镜像切换与回退、ARM64 实体 NAS 验收与 24 小时持续运行观察保留在 #80；结合[客户端验收矩阵](reviews/2026-12-09-gui-verification-matrix.md)推进 v0.2.0 门槛。
+3. [#80 的 ARM64 隔离 Compose 切换与回退](reviews/2026-12-27-arm64-updates.md)已在新建虚拟机通过，实体 NAS 与 24 小时持续观察需独立验收。结合[客户端验收矩阵](reviews/2026-12-09-gui-verification-matrix.md)推进 v0.2.0 门槛。
 
 ## 2026-12-09 阶段记录
 

@@ -256,6 +256,47 @@ class LocalInstallTests(unittest.TestCase):
                 with self.assertRaisesRegex(local.LocalInstallError, "local_image_archive_invalid"):
                     local._platform_manifest_id(self.image, TAG, CONFIG)
 
+    def test_nested_index_selects_exactly_one_matching_linux_platform(self):
+        blobs = {}
+
+        def record(document):
+            data = json.dumps({"schemaVersion": 2, **document}).encode()
+            digest = hashlib.sha256(data).hexdigest()
+            blobs[f"blobs/sha256/{digest}"] = data
+            return {
+                "mediaType": document["mediaType"],
+                "digest": f"sha256:{digest}",
+                "size": len(data),
+            }
+
+        entries = []
+        for architecture, config in (("amd64", IMAGE), ("arm64", CONFIG)):
+            entry = record({"mediaType": local.OCI_MANIFEST, "config": {"digest": config}})
+            entry["platform"] = {"os": "linux", "architecture": architecture}
+            entries.append(entry)
+        for copies in (1, 2):
+            index = record({"mediaType": local.OCI_INDEX, "manifests": entries * copies})
+            index["annotations"] = {"org.opencontainers.image.ref.name": f"cloud-memory-hub:{TAG}"}
+            blobs["index.json"] = json.dumps({"schemaVersion": 2, "manifests": [index]}).encode()
+            with tarfile.open(self.image, "w:gz") as archive:
+                for path, data in blobs.items():
+                    member = tarfile.TarInfo(path)
+                    member.size = len(data)
+                    archive.addfile(member, io.BytesIO(data))
+            if copies == 1:
+                self.assertEqual(
+                    local._platform_manifest_id(self.image, TAG, CONFIG, architecture="arm64"),
+                    entries[1]["digest"],
+                )
+                self.assertEqual(
+                    local._platform_manifest_id(self.image, TAG, IMAGE), entries[0]["digest"]
+                )
+                with self.assertRaises(local.LocalInstallError):
+                    local._platform_manifest_id(self.image, TAG, CONFIG)
+            else:
+                with self.assertRaises(local.LocalInstallError):
+                    local._platform_manifest_id(self.image, TAG, CONFIG, architecture="arm64")
+
     @unittest.skipUnless(
         sys.platform == "linux"
         and os.uname().machine == "x86_64"

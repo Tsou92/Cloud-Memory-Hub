@@ -5,6 +5,7 @@ an interrupted purge is simply re-run from the start.
 """
 
 import sqlite3
+from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
@@ -37,6 +38,12 @@ from cloud_memory_hub.governance_journal import GovernanceError
 from cloud_memory_hub.governance_request_owner import verify_request_owner
 from cloud_memory_hub.memory_graph import PREFIX as MEMORY
 from cloud_memory_hub.original_archive import validate_original
+from cloud_memory_hub.productivity_purge import (
+    ProductivityTargets,
+    parse_productivity_targets,
+    productivity_present,
+    purge_productivity,
+)
 from cloud_memory_hub.profile_evidence import PREFIX as PROFILE
 from cloud_memory_hub.reconcile_graph import PREFIX as INPUTS
 from cloud_memory_hub.remote_access import AccessError
@@ -72,8 +79,20 @@ _EMPTY_CHAT_CAPTURE = encode(
 )
 
 
+@dataclass(frozen=True, slots=True)
+class PurgeScope:
+    native: set[str]
+    receipts: set[str]
+    snapshots: set[tuple[str, str]]
+    productivity: ProductivityTargets
+
+
 def partition(records):
-    """Split a purge scope into SDK IDs, whole receipts and individual snapshots."""
+    """Split a purge scope into SDK IDs, whole receipts and individual snapshots.
+
+    Retained for backward compatibility with callers and tests expecting
+    productivity prefixes to be rejected unless handled via partition_purge_scope.
+    """
     native, receipts, snapshots = set(), set(), set()
     for identity in records:
         if identity.startswith(ORIGINAL):
@@ -82,13 +101,31 @@ def partition(records):
             prefix = next(p for p in _SNAPSHOTS if identity.startswith(p))
             snapshots.add((prefix, identity[len(prefix) :].split(":", 1)[0]))
         elif identity.startswith(RESERVED_PREFIXES):
-            # Productivity/chain records live in SDK side databases (cmhp/cmhc/
-            # cmht/cmhv). Their physical purge is not implemented; refuse rather
-            # than report a partial purge as complete.
             raise GovernanceError("governance_purge_kind_unsupported")
         else:
             native.add(identity)
     return native, receipts, snapshots
+
+
+def partition_purge_scope(records) -> PurgeScope:
+    """Split a purge scope including validated productivity, trace, index and chain targets."""
+    native, receipts, snapshots, prod_ids = set(), set(), set(), []
+    for identity in records:
+        if identity.startswith(ORIGINAL):
+            receipts.add(identity[len(ORIGINAL) :])
+        elif identity.startswith(tuple(_SNAPSHOTS)):
+            prefix = next(p for p in _SNAPSHOTS if identity.startswith(p))
+            snapshots.add((prefix, identity[len(prefix) :].split(":", 1)[0]))
+        elif identity.startswith(RESERVED_PREFIXES):
+            prod_ids.append(identity)
+        else:
+            native.add(identity)
+    return PurgeScope(
+        native=native,
+        receipts=receipts,
+        snapshots=snapshots,
+        productivity=parse_productivity_targets(prod_ids),
+    )
 
 
 def _vacuum(path):
@@ -403,17 +440,24 @@ class Purger:
 
     async def present(self, records, *, scope_id):
         """Whether any purged record exists again, e.g. after a data restore."""
-        native, receipts, snapshots = partition(records)
-        if await _joined_thread(self._hub_present, receipts, snapshots):
+        scope = partition_purge_scope(records)
+        if await _joined_thread(self._hub_present, scope.receipts, scope.snapshots):
             return True
         sdk = await self.bridge()._get_client()
-        requests = await _joined_thread(self._requests, receipts, snapshots, scope_id)
-        if await _joined_thread(self._side_present, self._sdk_paths(sdk), native, requests):
+        if scope.productivity and await productivity_present(
+            sdk,
+            scope.productivity,
+            scope_id=scope_id,
+            instance_id=self.ingest.access.instance_id,
+        ):
+            return True
+        requests = await _joined_thread(self._requests, scope.receipts, scope.snapshots, scope_id)
+        if await _joined_thread(self._side_present, self._sdk_paths(sdk), scope.native, requests):
             return True
         vector = sdk._vector_store
 
         async def lookup():
-            for identity in sorted(native):
+            for identity in sorted(scope.native):
                 if await vector.get_by_id(identity) is not None:
                     return True
             return False
@@ -421,23 +465,32 @@ class Purger:
         return await _joined_thread(lambda: sdk._loop_thread.run(lookup()))
 
     async def run(self, records, contents, *, scope_id, payload_targets=()):
-        native, receipts, snapshots = partition(records)
+        scope = partition_purge_scope(records)
         sdk = await self.bridge()._get_client()
         paths = self._sdk_paths(sdk)
         await _joined_thread(require_sequence, paths["chroma"])
-        requests = await _joined_thread(self._requests, receipts, snapshots, scope_id)
-        await self._sdk_delete(sdk, native)
-        await _joined_thread(self._sdk_side_tables, paths, native, requests)
-        await _joined_thread(self._hub_rows, receipts, snapshots)
+        requests = await _joined_thread(self._requests, scope.receipts, scope.snapshots, scope_id)
+        await self._sdk_delete(sdk, scope.native)
+        prod_result = await purge_productivity(
+            sdk,
+            scope.productivity,
+            scope_id=scope_id,
+            instance_id=self.ingest.access.instance_id,
+        )
+        await _joined_thread(self._sdk_side_tables, paths, scope.native, requests)
+        await _joined_thread(self._hub_rows, scope.receipts, scope.snapshots)
         await _joined_thread(self._reap_terminal_payloads, payload_targets)
         files = [
             paths["chroma"],
             paths["history"],
             paths["cache"],
+            *prod_result["db_paths"],
             self.ingest.access.path,
             self.data_dir / "one-memory.sqlite3",
         ]
-        for path in files:
+        # Deduplicate while preserving deterministic order.
+        unique_files = list(dict.fromkeys(files))
+        for path in unique_files:
             if path.exists():
                 await _joined_thread(_vacuum, path)
         # Verify by content, not by ID: copies are what purge must remove.
@@ -445,5 +498,12 @@ class Purger:
         needles = [
             text.encode() for text in texts if len(text) >= 16 and text != _EMPTY_CHAT_CAPTURE
         ]
-        await _joined_thread(self._verify, [p for p in files if p.exists()], needles)
-        return {"native": len(native), "receipts": len(receipts), "snapshots": len(snapshots)}
+        await _joined_thread(self._verify, [p for p in unique_files if p.exists()], needles)
+        return {
+            "native": len(scope.native),
+            "receipts": len(scope.receipts),
+            "snapshots": len(scope.snapshots),
+            "productivity": {
+                key: prod_result[key] for key in ("records", "vectors", "traces", "chains")
+            },
+        }

@@ -44,8 +44,52 @@ def _connector_path():
     return Path(sys.executable).absolute().parent / "cloud-memory-connector"
 
 
+def _systemd_quote(value):
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
+
+
+def _linux_unit(service):
+    arguments = " ".join(_systemd_quote(arg) for arg in service.definition["ProgramArguments"])
+    return (
+        "[Unit]\n"
+        "Description=Cloud Memory Hub Queued Delivery\n"
+        "After=network-online.target\n\n"
+        "[Service]\n"
+        "Type=simple\n"
+        f"ExecStart={arguments}\n"
+        f"WorkingDirectory={service.definition['WorkingDirectory']}\n"
+        "Environment=PYTHONUNBUFFERED=1\n"
+        "Environment=PYTHONDONTWRITEBYTECODE=1\n"
+        "UMask=0077\n"
+        "Restart=on-failure\n"
+        "RestartSec=10\n"
+        "StandardOutput=null\n"
+        "StandardError=null\n\n"
+        "[Install]\n"
+        "WantedBy=default.target\n"
+    ).encode()
+
+
+def _systemctl(*arguments, capture=True):
+    try:
+        result = subprocess.run(
+            ["systemctl", "--user", *arguments],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise ClientServiceError("service_controller_unavailable") from None
+    if capture and len(result.stdout) > 65536:
+        raise ClientServiceError("service_controller_response_invalid")
+    return result
+
+
 def _service(agent_config, home, *, validate_outbox=False):
-    if sys.platform != "darwin":
+    if sys.platform not in {"darwin", "linux"}:
         raise ClientServiceError("service_platform_unsupported")
     try:
         settings = AgentSettings.from_file(Path(agent_config).absolute())
@@ -55,7 +99,12 @@ def _service(agent_config, home, *, validate_outbox=False):
     except Exception:
         raise ClientServiceError("service_configuration_invalid") from None
     home = Path(home or Path.home()).absolute()
-    label = f"com.cloudmemoryhub.sync.{connection.instance_id}.{connection.device_id}"
+    if sys.platform == "linux":
+        label = f"cloud-memory-hub-sync-{connection.instance_id}-{connection.device_id}.service"
+        unit_path = home / ".config" / "systemd" / "user" / label
+    else:
+        label = f"com.cloudmemoryhub.sync.{connection.instance_id}.{connection.device_id}"
+        unit_path = home / "Library" / "LaunchAgents" / f"{label}.plist"
     arguments = [
         str(_connector_path()),
         "watch",
@@ -81,11 +130,21 @@ def _service(agent_config, home, *, validate_outbox=False):
         "StandardErrorPath": "/dev/null",
         "EnvironmentVariables": {"PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"},
     }
-    return _Service(label, home / "Library" / "LaunchAgents" / f"{label}.plist", home, definition)
+    return _Service(label, unit_path, home, definition)
 
 
 def _check_directories(service, *, create=False):
-    for directory in (service.home, service.home / "Library", service.path.parent):
+    directories = (
+        (
+            service.home,
+            service.home / ".config",
+            service.home / ".config" / "systemd",
+            service.path.parent,
+        )
+        if sys.platform == "linux"
+        else (service.home, service.home / "Library", service.path.parent)
+    )
+    for directory in directories:
         if create and directory != service.home:
             directory.mkdir(mode=0o700, exist_ok=True)
         try:
@@ -96,7 +155,7 @@ def _check_directories(service, *, create=False):
             raise
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
             raise ClientServiceError("service_directory_unsafe")
-        # Existing Library/LaunchAgents may legitimately be 0755. Do not chmod it.
+        # Existing Library/LaunchAgents or .config dirs may legitimately be 0755. Do not chmod them.
 
 
 def _installed(service):
@@ -118,7 +177,10 @@ def _installed(service):
             raise ClientServiceError("service_definition_conflict")
         raw = stream.read(65537)
     try:
-        same = len(raw) <= 65536 and plistlib.loads(raw) == service.definition
+        if sys.platform == "linux":
+            same = len(raw) <= 65536 and raw == _linux_unit(service)
+        else:
+            same = len(raw) <= 65536 and plistlib.loads(raw) == service.definition
     except Exception:
         same = False
     if not same:
@@ -159,7 +221,50 @@ def _launchctl(*arguments, capture=True):
     return result
 
 
+def _linux_job(service):
+    probe = _systemctl("show-environment", capture=False)
+    if probe.returncode != 0:
+        raise ClientServiceError("service_session_unavailable")
+    result = _systemctl(
+        "show",
+        service.label,
+        "--property=LoadState,ActiveState,SubState,FragmentPath,ExecStart,MainPID,ExecMainStatus",
+    )
+    if result.returncode != 0:
+        raise ClientServiceError("service_status_unavailable")
+    props = {}
+    for line in result.stdout.splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            props[key.strip()] = value.strip()
+    if props.get("LoadState") == "not-found":
+        return None
+    fragment = props.get("FragmentPath", "")
+    exec_start = props.get("ExecStart", "")
+    if fragment and fragment != str(service.path):
+        raise ClientServiceError("service_loaded_definition_conflict")
+    expected_exec = service.definition["ProgramArguments"][0]
+    if exec_start and expected_exec not in exec_start:
+        raise ClientServiceError("service_loaded_definition_conflict")
+    running = props.get("ActiveState") == "active" and props.get("SubState") == "running"
+    try:
+        pid = int(props.get("MainPID", "0"))
+    except ValueError:
+        pid = 0
+    try:
+        exited = int(props.get("ExecMainStatus", "0"))
+    except ValueError:
+        exited = None
+    return {
+        "running": running and pid > 0,
+        "pid": pid if running and pid > 0 else None,
+        "last_exit_code": exited,
+    }
+
+
 def _job(service):
+    if sys.platform == "linux":
+        return _linux_job(service)
     if _launchctl("print", service.domain, capture=False).returncode != 0:
         raise ClientServiceError("service_session_unavailable")
     result = _launchctl("print", service.target)
@@ -232,9 +337,13 @@ def _write(service):
             prefix=".cmh-", dir=service.path.parent, delete=False
         ) as file:
             temporary = Path(file.name)
-            plistlib.dump(service.definition, file)
+            if sys.platform == "linux":
+                file.write(_linux_unit(service))
+            else:
+                plistlib.dump(service.definition, file)
             file.flush()
             os.fsync(file.fileno())
+        os.chmod(temporary, 0o600)
         # An exclusive link publishes the complete file without replacing a rival.
         os.link(temporary, service.path, follow_symlinks=False)
     except FileExistsError:
@@ -260,27 +369,43 @@ def _manage(action, agent_config, *, home=None):
             _require_connector(service)
             if not status["installed"]:
                 _write(service)
+            if sys.platform == "linux":
+                _systemctl("daemon-reload", capture=False)
+                _systemctl("enable", service.label, capture=False)
         elif action == "start":
             if not status["installed"]:
                 raise ClientServiceError("service_not_installed")
             _require_connector(service)
             if not status["running"]:
-                arguments = (
-                    ("kickstart", service.target)
-                    if status["loaded"]
-                    else ("bootstrap", service.domain, str(service.path))
-                )
-                if _launchctl(*arguments, capture=False).returncode != 0:
-                    raise ClientServiceError("service_start_failed")
+                if sys.platform == "linux":
+                    _systemctl("daemon-reload", capture=False)
+                    if _systemctl("start", service.label, capture=False).returncode != 0:
+                        raise ClientServiceError("service_start_failed")
+                else:
+                    arguments = (
+                        ("kickstart", service.target)
+                        if status["loaded"]
+                        else ("bootstrap", service.domain, str(service.path))
+                    )
+                    if _launchctl(*arguments, capture=False).returncode != 0:
+                        raise ClientServiceError("service_start_failed")
         elif action in {"stop", "uninstall"}:
             if status["loaded"]:
-                if _launchctl("bootout", service.target, capture=False).returncode != 0:
-                    raise ClientServiceError("service_stop_failed")
+                if sys.platform == "linux":
+                    if _systemctl("stop", service.label, capture=False).returncode != 0:
+                        raise ClientServiceError("service_stop_failed")
+                else:
+                    if _launchctl("bootout", service.target, capture=False).returncode != 0:
+                        raise ClientServiceError("service_stop_failed")
             if action == "uninstall" and status["installed"]:
-                # Revalidate after launchctl yields; never unlink an unknown replacement.
+                # Revalidate after service controller yields; never unlink an unknown replacement.
                 if not _installed(service):
                     raise ClientServiceError("service_definition_changed")
+                if sys.platform == "linux":
+                    _systemctl("disable", service.label, capture=False)
                 service.path.unlink()
+                if sys.platform == "linux":
+                    _systemctl("daemon-reload", capture=False)
         return _status(service)
     except ClientServiceError:
         raise

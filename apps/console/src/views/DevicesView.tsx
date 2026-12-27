@@ -63,6 +63,10 @@ import {
   validLabel,
 } from "../api/hub-pairing";
 import {
+  getOfflineGovernanceStatus,
+  type OfflineGovernanceStatus,
+} from "../api/hub-governance";
+import {
   agentCheckAccess,
   agentCheckKey,
   type AgentCheckEvidence,
@@ -130,6 +134,7 @@ export function DevicesView({
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [deviceConnectOpen, setDeviceConnectOpen] = useState(false);
   const [automaticDevices, setAutomaticDevices] = useState<AutomaticDevice[] | null>(null);
+  const [offlineStatus, setOfflineStatus] = useState<OfflineGovernanceStatus | null>(null);
   const [enableTarget, setEnableTarget] = useState<PairDevice | null>(null);
   const [enabling, setEnabling] = useState(false);
   const [computerTarget, setComputerTarget] = useState<PairDevice | null>(null);
@@ -149,15 +154,17 @@ export function DevicesView({
     setLoading(true);
     setError("");
     try {
-      const [nextInventory, nextSrcs, automatic] = await Promise.all([
+      const [nextInventory, nextSrcs, automatic, offline] = await Promise.all([
         getDeviceInventory(ctrl.signal),
         getSources(ctrl.signal),
         getAutomaticDevices(ctrl.signal).catch(() => null),
+        getOfflineGovernanceStatus(ctrl.signal).catch(() => null),
       ]);
       if (ctrl.signal.aborted) return;
       setInventory(nextInventory);
       setSources(nextSrcs);
       setAutomaticDevices(automatic);
+      setOfflineStatus(offline);
 
       if (scope && !isGlobal) {
         void getAllHubSources(instance, scope, ctrl.signal).then(
@@ -361,6 +368,28 @@ export function DevicesView({
         </p>
       ) : null}
 
+      {offlineStatus &&
+      (offlineStatus.rules_pending_devices > 0 || offlineStatus.stale_devices > 0) ? (
+        <section
+          className="cmh-callout"
+          role="status"
+          aria-label={t("devices.offlineAlertTitle")}
+        >
+          <div className="cmh-callout__body">
+            <strong>{t("devices.offlineAlertTitle")}</strong>
+            <p>
+              {t("devices.offlineAlertSummary", {
+                pending: offlineStatus.rules_pending_devices,
+                stale: offlineStatus.stale_devices,
+                days: offlineStatus.stale_days,
+                highRisk: offlineStatus.high_risk_devices,
+              })}
+            </p>
+            <p className="cmh-muted">{t("devices.offlineAlertHint")}</p>
+          </div>
+        </section>
+      ) : null}
+
       <AutomaticMemoryPanel
         key={instance}
         devices={automaticDevices ?? []}
@@ -444,6 +473,9 @@ export function DevicesView({
                 : projectGrant
                   ? ({ tone: "amber", text: t("devices.badgePartial") } as const)
                   : ({ tone: "neutral", text: t("devices.badgeUnauthorized") } as const);
+              const offlineDevice = offlineStatus?.devices.find(
+                (item) => item.device_id === dev.device_id,
+              );
               return (
                 <article key={dev.device_id} className="cmh-device-card">
                   <header className="cmh-device-card__head">
@@ -475,6 +507,23 @@ export function DevicesView({
                       <Badge tone={accessBadge.tone} dot>
                         {accessBadge.text}
                       </Badge>
+                      {offlineDevice?.status === "long_offline_rules_pending" ? (
+                        <Badge tone="danger">
+                          {t("devices.offlineBadgeHighRisk", {
+                            days: offlineDevice.offline_days,
+                          })}
+                        </Badge>
+                      ) : offlineDevice?.status === "rules_pending" ? (
+                        <Badge tone="amber">
+                          {t("devices.offlineBadgePending")}
+                        </Badge>
+                      ) : offlineDevice?.status === "long_offline" ? (
+                        <Badge tone="amber">
+                          {t("devices.offlineBadgeStale", {
+                            days: offlineDevice.offline_days,
+                          })}
+                        </Badge>
+                      ) : null}
                       {computers ? (
                         <Button
                           variant="ghost"

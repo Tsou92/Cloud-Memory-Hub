@@ -9,5 +9,13 @@ REPOSITORY_HEADER = "X-CMH-Repository-Key"
 REPOSITORY_GUARD = "automatic_repository_guard"
 REPOSITORY_ROUTE_CHANGED = "automatic_repository_route_changed"
 AutomaticAdapter = Literal[
-    "claude-code", "codex", "deepseek-harness", "opencode", "hermes", "workbuddy", "antigravity"
+    "claude-code",
+    "codex",
+    "deepseek-harness",
+    "opencode",
+    "hermes",
+    "workbuddy",
+    "antigravity",
+    "cursor",
+    "windsurf",
 ]

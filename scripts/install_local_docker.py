@@ -289,8 +289,9 @@ def _image_document(archive, descriptor):
     return document
 
 
-def _platform_manifest_id(path, tag, config_digest):
+def _platform_manifest_id(path, tag, config_digest, *, architecture="amd64"):
     """Bind containerd's platform manifest ID to the verified image configuration."""
+    require(architecture in ("amd64", "arm64"), "local_image_archive_invalid")
     ref = f"cloud-memory-hub:{tag}"
     refs = {ref, f"docker.io/library/{ref}"}
     try:
@@ -318,13 +319,15 @@ def _platform_manifest_id(path, tag, config_digest):
                     entry
                     for entry in document["manifests"]
                     if entry.get("platform", {}).get("os") == "linux"
-                    and entry.get("platform", {}).get("architecture") == "amd64"
+                    and entry.get("platform", {}).get("architecture") == architecture
                 ]
                 require(len(candidates) == 1, "local_image_archive_invalid")
                 descriptor = candidates[0]
                 document = _image_document(archive, descriptor)
             require(
                 descriptor["mediaType"] == OCI_MANIFEST
+                and descriptor.get("platform", {}).get("architecture", architecture) == architecture
+                and descriptor.get("platform", {}).get("os", "linux") == "linux"
                 and document["config"]["digest"] == config_digest,
                 "local_image_archive_invalid",
             )

@@ -21,6 +21,7 @@ PROJECT_LABEL = "com.docker.compose.project"
 VOLUME_LABEL = "com.docker.compose.volume"
 PROTOCOL_LABEL = "io.cloud-memory-hub.update-protocol"
 REPOSITORY_IMAGE = "cloud-memory-hub:"
+REGISTRY_IMAGE = "ghcr.io/tsou92/cloud-memory-hub:"
 DISK_HEADROOM = 256 * 1024**2
 VOLUMES = {
     "hub_data": ("/data", "CMH_DATA_VOLUME"),
@@ -101,9 +102,8 @@ def _environment(raw):
         require(separator and key in ENV_NAMES and key not in result)
         require(re.fullmatch(r"[A-Za-z0-9_./:\[\]-]+", value))
         result[key] = value
-    image = result.get("CMH_IMAGE", "")
-    require(image.startswith(REPOSITORY_IMAGE))
-    tag = image.removeprefix(REPOSITORY_IMAGE)
+    repository, separator, tag = result.get("CMH_IMAGE", "").rpartition(":")
+    require(repository + separator in (REPOSITORY_IMAGE, REGISTRY_IMAGE))
     require(state.TAG.fullmatch(tag))
     return result, tag
 
@@ -306,9 +306,15 @@ class Deployment:
         )
 
     def prepare_image(self, tag):
+        # Use the selected Hub image, even if the daemon supports emulation or
+        # the updater itself is running on a different platform.
+        running = self.inspect("image", self.container()["Image"])
+        architecture = running.get("Architecture")
+        require(running.get("Os") == "linux" and architecture in ("amd64", "arm64"))
         fetcher = _tool("install_release_fetch")
         archive_checks = _tool("install_local_docker")
-        download_limit = sum(fetcher.release_bounds(name)[0] for name in fetcher.release_files(tag))
+        files = fetcher.release_files(tag, architecture=architecture)
+        download_limit = sum(fetcher.release_bounds(name)[0] for name in files)
         require(
             shutil.disk_usage(self.work).free > download_limit + DISK_HEADROOM,
             "insufficient_copy_space",
@@ -316,12 +322,12 @@ class Deployment:
         with tempfile.TemporaryDirectory(prefix="release-", dir=self.work) as temporary:
             directory = Path(temporary)
             try:
-                metadata = fetcher.fetch_release(tag, directory)
-                receipt = metadata["image"]
+                metadata = fetcher.fetch_release(tag, directory, architecture=architecture)
+                receipt = metadata["image_arm64" if architecture == "arm64" else "image"]
                 image_file = directory / receipt["artifact"]["filename"]
                 valid_ids = {receipt["image_id"], receipt["config_digest"]}
                 manifest = archive_checks._platform_manifest_id(
-                    image_file, tag, receipt["config_digest"]
+                    image_file, tag, receipt["config_digest"], architecture=architecture
                 )
                 if manifest:
                     valid_ids.add(manifest)
@@ -333,7 +339,7 @@ class Deployment:
         require(
             image["Id"] in valid_ids
             and image["Os"] == "linux"
-            and image["Architecture"] == "amd64"
+            and image["Architecture"] == architecture
             and labels.get("org.opencontainers.image.revision") == metadata["commit"],
             "candidate_image_invalid",
         )

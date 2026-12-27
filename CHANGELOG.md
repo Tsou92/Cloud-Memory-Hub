@@ -6,6 +6,12 @@
 
 ## 未发布
 
+- 扩展 Cursor、Windsurf、Linux 桌面（`x64`/`arm64`）与 Intel Mac 平台支持（[#88](https://github.com/Tsou92/Cloud-Memory-Hub/issues/88)、FR-02、FR-08、ENG-01、[ADR-0094](docs/adr/0094-cursor-windsurf-linux-and-intel-mac-expansion.md)、[验收记录](docs/reviews/2026-12-27-platform-expansion.md)）：复用固定上游 `cursor_unified.py` 与 `one_memory.live_capture` 交付 Cursor 设备级 Hook（含 `additional_context` 召回）、HTTP MCP 及历史／增量导入；交付 Windsurf 设备级静默自动写入、`serverUrl` HTTP MCP 按需读取及 Cascade JSONL 历史导入（跳过专有 `.pb`）；新增 Linux `systemd --user` 后台服务后端与可选 `linux_amd64_client`／`linux_arm64_client` 发行打包与 `release.json` 回执绑定（`SHA256SUMS` 保持原有 6 条兼容）；Intel Mac（`darwin/x86_64`）保留纯标准库 HTTP MCP / Skill 接入边界。
+
+- 完善生产力记录物理删除、Core 旧日志受控审阅／物理清理与长期离线设备灾难恢复治理（[#87](https://github.com/Tsou92/Cloud-Memory-Hub/issues/87)、FR-10、FR-11、FR-13、[ADR-0093](docs/adr/0093-productivity-purge-core-log-review-and-offline-dr.md)）：支持经 `partition_purge_scope` 清理 `cmhp:`/`cmhv:`/`cmht:`/`cmhc:` 及未归属 `repo_symbol` fail-closed（继续拒绝生产力记录忘记）；新增 `--writers-stopped` `core-log-review` / `core-log-cleanup`、HMAC 签名审批台账及同字节恢复副本暂停保护；新增 `cmh_device_governance_sync` 独立表、按 `governance_ack` 能力协商的自动规则确认、7 天离线缓存陈旧提醒、冷备恢复重置及控制台设备页风险提示。
+
+- 受管更新按运行中的 Linux Hub 选择 amd64 或 arm64 归档，校验镜像回执与架构。缺少对应制品时保留原服务。新增[隔离容器回退和持续负载检查](docs/reviews/2026-12-27-arm64-updates.md)。
+
 - 验收多模态附件完整生命周期（导入、脱敏、提炼、检索、追溯、忘记、彻底删除、防重放与旧备份恢复防复活），并按 [ADR-0092](docs/adr/0092-local-ocr-design-specs-and-opt-in-vision.md) 在零新增依赖与零上游补丁前提下新增附件级 PII 与凭证强制过滤（`media_privacy.py`）、默认关闭的本地设计稿解析与离线 OCR（`media_ocr.py`，macOS 原生 `Vision`/`PDFKit`，其他平台支持本地 `tesseract`/`pdftoppm`）以及逐文件明确授权的可选外部视觉提炼账本（`media_vision.py` 与 `connector.py` 的 `vision-grant` / `vision-revoke` / `vision-list`）；同步修复彻底删除首轮空对话快照时 `Purger._verify` 将固定空信封误判为跨库残留的 `governance_purge_residue` 缺陷（[#86](https://github.com/Tsou92/Cloud-Memory-Hub/issues/86)、FR-07、FR-15）。
 
 - 抽取共享 `EvidenceArchive`（支持动态字节上限、自定义编解码器与可选校验）、项目权限常量与判定辅助函数（保留看板任一权限与传输／自动记忆／配对全三项语义，保持独立安装客户端零包依赖）以及 `HubConfig.for_offline`，收敛 `reconcile_evidence`/`input_context`、三处权限三元组与五处离线配置构造重复实现，不改变既有协议、存储结构或行为（[#77](https://github.com/Tsou92/Cloud-Memory-Hub/issues/77)、ENG-01）。

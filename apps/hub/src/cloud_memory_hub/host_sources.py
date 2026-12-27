@@ -21,6 +21,7 @@ from one_memory.imports.access import (
     AuthorizedSourceFile,
     AuthorizedSourceRoot,
     SourceAccessError,
+    opaque_workspace_id,
     safe_project_label,
 )
 from one_memory.imports.adapters import (
@@ -64,6 +65,25 @@ from one_memory.imports.sources.common import (
     source_cursor,
     to_evidence,
     touched_cursor,
+)
+from one_memory.imports.sources.cursor import CursorSourceAdapter
+from one_memory.imports.sources.cursor_unified import (
+    CURSOR_UNIFIED_DESCRIPTOR,
+)
+from one_memory.imports.sources.cursor_unified import (
+    _is_store_file as _is_cursor_store_file,
+)
+from one_memory.imports.sources.cursor_unified import (
+    _is_transcript_file as _is_cursor_transcript_file,
+)
+from one_memory.imports.sources.cursor_unified import (
+    _parse_transcript_record as _parse_cursor_transcript_record,
+)
+from one_memory.imports.sources.cursor_unified import (
+    _read_store_messages as _read_cursor_store_messages,
+)
+from one_memory.imports.sources.cursor_unified import (
+    _subagent_conversation_ids as _cursor_subagent_ids,
 )
 from one_memory.imports.sources.hermes import (
     HERMES_DESCRIPTOR,
@@ -117,6 +137,18 @@ from cloud_memory_hub.t3_source import WorkspaceMismatchSkip
 ANTIGRAVITY_DESCRIPTOR = SourceDescriptor(
     source_id="antigravity",
     display_name="Antigravity",
+    storage_kinds=frozenset({StorageKind.JSONL}),
+    capabilities=SourceCapabilities(
+        can_append=True,
+        can_observe_edits=True,
+        can_observe_deletes=False,
+        can_reconcile_complete_set=False,
+    ),
+)
+
+WINDSURF_DESCRIPTOR = SourceDescriptor(
+    source_id="windsurf",
+    display_name="Windsurf",
     storage_kinds=frozenset({StorageKind.JSONL}),
     capabilities=SourceCapabilities(
         can_append=True,
@@ -1168,4 +1200,380 @@ def create_antigravity_adapter(
         source_version=source_version,
         suffixes=frozenset({".jsonl"}),
         file_predicate=_is_antigravity_transcript,
+    )
+
+
+def _cursor_workspace_matches(raw_workspace: str | None, expected_workspace: str | None) -> bool:
+    if expected_workspace is None:
+        return True
+    if not isinstance(raw_workspace, str) or not raw_workspace.strip():
+        return False
+    expected_norm = expected_workspace.rstrip("/")
+    expected_opaque = opaque_workspace_id("cursor", expected_workspace)
+    expected_slug = expected_norm.lstrip("/").replace("/", "-")
+    expected_name = PurePosixPath(expected_norm).name
+    return raw_workspace.rstrip("/") in {
+        expected_norm,
+        expected_opaque,
+        expected_slug,
+        expected_name,
+    }
+
+
+def _cursor_legacy_workspace(source_file: AuthorizedSourceFile) -> str | None:
+    candidate = source_file.path.with_name("workspace.json")
+    try:
+        info = candidate.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 64 * 1024:
+            return None
+        payload = json.loads(candidate.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    folder = payload.get("folder") if isinstance(payload, dict) else None
+    if isinstance(folder, str):
+        return folder.removeprefix("file://")
+    return None
+
+
+def _parse_cursor_transcript_guarded(
+    record: dict,
+    context: SourceRecordContext,
+    *,
+    subagent_ids: set[str],
+    expected_workspace: str | None,
+    media_text_extraction: bool,
+    media_options=None,
+):
+    message = record.get("message") if isinstance(record.get("message"), dict) else None
+    if message is not None and isinstance(message.get("content"), list):
+        try:
+            active = media_text_extraction or (
+                media_options is not None and media_options.any_enabled
+            )
+            if active:
+                record = {**record, "message": {**message, "content": list(message["content"])}}
+                rewrite_record_media(record, adapter_id="cursor", options=media_options)
+                message = record["message"]
+            for block in message["content"]:
+                if isinstance(block, dict):
+                    reject_unsupported_media(block)
+        except MediaTextError:
+            return ParsedSkip(ScanIssueCode.NO_TEXT, report_issue=True)
+    parsed = _parse_cursor_transcript_record(record, context, subagent_ids=subagent_ids)
+    if not isinstance(parsed, ParsedMessage):
+        return parsed
+    if not _cursor_workspace_matches(parsed.workspace, expected_workspace):
+        return ParsedSkip(ScanIssueCode.UNKNOWN_RECORD, parsed.conversation_id)
+    if parsed.role == "tool":
+        return ParsedSkip(ScanIssueCode.TOOL_CONTENT_EXCLUDED, parsed.conversation_id)
+    target_workspace = expected_workspace if expected_workspace is not None else parsed.workspace
+    return replace(parsed, workspace=target_workspace)
+
+
+class CursorHistoryAdapter:
+    """Explicit Cursor history/incremental adapter reusing pinned upstream readers."""
+
+    suffixes = frozenset({".jsonl", ".db", ".vscdb"})
+
+    def __init__(
+        self,
+        *,
+        grant: AuthorizedSourceRoot,
+        source_version: str | None = None,
+        media_text_extraction: bool = False,
+        workspace: str | None = None,
+        media_options=None,
+    ) -> None:
+        if grant.source_id != CURSOR_UNIFIED_DESCRIPTOR.source_id:
+            raise ValueError("Cursor grant must use the cursor source ID")
+        self.grant = grant
+        self.source_version = source_version
+        self.media_text_extraction = media_text_extraction
+        self.workspace = workspace
+        self.media_options = media_options
+
+    @property
+    def descriptor(self) -> SourceDescriptor:
+        return CURSOR_UNIFIED_DESCRIPTOR
+
+    def file_predicate(self, source_file: AuthorizedSourceFile) -> bool:
+        return (
+            _is_cursor_transcript_file(source_file)
+            or _is_cursor_store_file(source_file)
+            or source_file.relative_path.name == "state.vscdb"
+        )
+
+    async def read_listed(
+        self, files: list[AuthorizedSourceFile], options: ScanOptions
+    ) -> AsyncIterator[ScanEvent]:
+        transcripts = [item for item in files if _is_cursor_transcript_file(item)]
+        stores = [item for item in files if _is_cursor_store_file(item)]
+        legacy = [item for item in files if item.relative_path.name == "state.vscdb"]
+        subagent_ids = await asyncio.to_thread(_cursor_subagent_ids, self.grant)
+        emitted = 0
+
+        if transcripts:
+            transcript_adapter = JsonlSourceAdapter(
+                descriptor=CURSOR_UNIFIED_DESCRIPTOR,
+                grant=self.grant,
+                parser=partial(
+                    _parse_cursor_transcript_guarded,
+                    subagent_ids=subagent_ids,
+                    expected_workspace=self.workspace,
+                    media_text_extraction=self.media_text_extraction,
+                    media_options=self.media_options,
+                ),
+                source_version=self.source_version,
+                suffixes=frozenset({".jsonl"}),
+                file_predicate=_is_cursor_transcript_file,
+            )
+            async for event in transcript_adapter.read_listed(transcripts, options, announce=False):
+                if isinstance(event, ScannedEvidence):
+                    _check_content_size(event.evidence.verbatim)
+                    emitted += 1
+                yield event
+                if options.max_messages is not None and emitted >= options.max_messages:
+                    return
+
+        for listed in stores:
+            try:
+                store = await asyncio.to_thread(listed.admit)
+            except SourceAccessError as error:
+                if error.code in STOP_SCAN_ACCESS_CODES:
+                    raise
+                continue
+            last: SourceCursor | None = None
+            failed = False
+            try:
+                async for event in iterate_in_worker(
+                    partial(
+                        _read_cursor_store_messages,
+                        store,
+                        options,
+                        conversation_id=store.relative_path.parent.name,
+                        written_by_user=(
+                            WrittenBy.PERSON
+                            if "chats" in store.relative_path.parts
+                            else WrittenBy.UNKNOWN
+                        ),
+                        source_version=self.source_version,
+                    ),
+                    scope_key=self.descriptor.source_id,
+                ):
+                    if isinstance(event, ScanFailure):
+                        failed = True
+                        yield event
+                        continue
+                    if isinstance(event, ScannedEvidence):
+                        raw_ws = event.evidence.workspace
+                        if not _cursor_workspace_matches(raw_ws, self.workspace):
+                            last = event.cursor
+                            yield WorkspaceMismatchSkip(
+                                cursor=event.cursor,
+                                conversation_id=event.evidence.conversation_id,
+                            )
+                            continue
+                        target_ws = (
+                            opaque_workspace_id("cursor", self.workspace)
+                            if self.workspace is not None
+                            else raw_ws
+                        )
+                        _check_content_size(event.evidence.verbatim)
+                        event = ScannedEvidence(
+                            cursor=event.cursor,
+                            evidence=event.evidence.model_copy(update={"workspace": target_ws}),
+                        )
+                        last = event.cursor
+                        emitted += 1
+                        yield event
+                        if options.max_messages is not None and emitted >= options.max_messages:
+                            return
+                    elif not isinstance(event, ScanProgressEvent | ScanCursorTouch):
+                        last = event.cursor
+                        yield event
+            except SourceAccessError as error:
+                if error.code in STOP_SCAN_ACCESS_CODES:
+                    raise
+                continue
+            if not failed:
+                yield ScanCursorTouch(
+                    cursor=touched_cursor(store, options, last=last, empty_checkpoint="rowid:0")
+                )
+
+        if legacy:
+            legacy_adapter = CursorSourceAdapter(
+                grant=self.grant, source_version=self.source_version
+            )
+            legacy_workspaces = {item.safe_id: _cursor_legacy_workspace(item) for item in legacy}
+            async for event in legacy_adapter.read_listed(legacy, options):
+                if isinstance(event, ScannedEvidence):
+                    raw_ws = event.evidence.workspace or legacy_workspaces.get(
+                        event.cursor.file_key
+                    )
+                    if not _cursor_workspace_matches(raw_ws, self.workspace):
+                        yield WorkspaceMismatchSkip(
+                            cursor=event.cursor,
+                            conversation_id=event.evidence.conversation_id,
+                        )
+                        continue
+                    target_ws = (
+                        opaque_workspace_id("cursor", self.workspace)
+                        if self.workspace is not None
+                        else raw_ws
+                    )
+                    _check_content_size(event.evidence.verbatim)
+                    event = ScannedEvidence(
+                        cursor=event.cursor,
+                        evidence=event.evidence.model_copy(update={"workspace": target_ws}),
+                    )
+                    emitted += 1
+                yield event
+                if options.max_messages is not None and emitted >= options.max_messages:
+                    return
+
+
+def create_cursor_history_adapter(
+    grant: AuthorizedSourceRoot,
+    *,
+    source_version: str | None = None,
+    media_text_extraction: bool = False,
+    workspace: str | None = None,
+    media_options=None,
+) -> CursorHistoryAdapter:
+    return CursorHistoryAdapter(
+        grant=grant,
+        source_version=source_version,
+        media_text_extraction=media_text_extraction,
+        workspace=workspace,
+        media_options=media_options,
+    )
+
+
+def _windsurf_workspace_of(record: dict) -> str | None:
+    direct = first_string(record.get("workspace"), record.get("cwd"))
+    if direct:
+        return direct
+    roots = record.get("workspace_roots")
+    if isinstance(roots, list) and roots and isinstance(roots[0], str) and roots[0].strip():
+        return roots[0].strip()
+    return None
+
+
+def parse_windsurf_record(
+    record: dict,
+    context: SourceRecordContext,
+    *,
+    expected_workspace: str | None = None,
+    media_text_extraction: bool = False,
+    media_options=None,
+) -> ParsedMessage | ParsedSkip:
+    if not isinstance(record, dict):
+        return ParsedSkip(ScanIssueCode.UNKNOWN_RECORD)
+    conversation_id = first_string(
+        record.get("trajectory_id"),
+        record.get("conversation_id"),
+        record.get("session_id"),
+    ) or conversation_from_relative_path(context.relative_path)
+    raw_ws = _windsurf_workspace_of(record)
+    if expected_workspace is not None:
+        if not raw_ws or raw_ws.rstrip("/") != expected_workspace.rstrip("/"):
+            return ParsedSkip(ScanIssueCode.UNKNOWN_RECORD, conversation_id)
+    workspace = expected_workspace if expected_workspace is not None else raw_ws
+    active = media_text_extraction or (media_options is not None and media_options.any_enabled)
+    try:
+        if active and isinstance(record.get("content"), list):
+            record = {**record, "content": list(record["content"])}
+            rewrite_record_media(record, adapter_id="windsurf", options=media_options)
+        if isinstance(record.get("content"), list):
+            for block in record["content"]:
+                if isinstance(block, dict):
+                    reject_unsupported_media(block)
+        reject_unsupported_media(record)
+    except MediaTextError:
+        return ParsedSkip(ScanIssueCode.NO_TEXT, conversation_id, report_issue=True)
+
+    kind = record.get("type")
+    if kind in {"tool", "tool_call", "tool_result", "run_command", "view_file", "thinking"}:
+        reason = (
+            ScanIssueCode.INTERNAL_REASONING_EXCLUDED
+            if kind == "thinking"
+            else ScanIssueCode.TOOL_CONTENT_EXCLUDED
+        )
+        return ParsedSkip(reason, conversation_id)
+
+    role: str | None = None
+    raw_content: object = None
+    if kind == "user_input" and isinstance(record.get("user_input"), dict):
+        role = "user"
+        raw_content = record["user_input"].get("user_response") or record["user_input"].get(
+            "prompt"
+        )
+    elif kind == "planner_response" and isinstance(record.get("planner_response"), dict):
+        role = "assistant"
+        raw_content = record["planner_response"].get("response") or record["planner_response"].get(
+            "text"
+        )
+    elif record.get("role") in {"user", "assistant"}:
+        role = str(record["role"])
+        raw_content = (
+            record.get("content")
+            or record.get("text")
+            or (record.get("prompt") if role == "user" else record.get("response"))
+        )
+    else:
+        return ParsedSkip(ScanIssueCode.UNKNOWN_RECORD, conversation_id)
+
+    text = text_content(raw_content, allowed_block_types=_TEXT_BLOCK_TYPES)
+    if not text:
+        return ParsedSkip(ScanIssueCode.NO_TEXT, conversation_id)
+    cleaned = strip_host_wrappers(strip_injected_memory(text))
+    if not cleaned:
+        return ParsedSkip(ScanIssueCode.NO_TEXT, conversation_id)
+    _check_content_size(cleaned)
+    created_at = parse_timestamp(record.get("timestamp") or record.get("created_at"))
+    message_id = (
+        first_string(
+            record.get("execution_id"),
+            record.get("id"),
+            record.get("message_id"),
+        )
+        or f"windsurf:{context.ordinal}"
+    )
+    return ParsedMessage(
+        conversation_id=conversation_id,
+        message_id=message_id,
+        role=role,
+        written_by=(
+            WrittenBy.AGENT
+            if role == "assistant" or is_host_generated_user_turn(cleaned)
+            else WrittenBy.PERSON
+        ),
+        created_at=created_at,
+        verbatim=cleaned,
+        workspace=workspace,
+        record_type=str(kind or f"windsurf.{role}"),
+    )
+
+
+def create_windsurf_history_adapter(
+    grant: AuthorizedSourceRoot,
+    *,
+    source_version: str | None = None,
+    media_text_extraction: bool = False,
+    workspace: str | None = None,
+    media_options=None,
+) -> JsonlSourceAdapter:
+    # Proprietary binary .pb Cascade files are explicitly excluded and never decoded.
+    return JsonlSourceAdapter(
+        descriptor=WINDSURF_DESCRIPTOR,
+        grant=grant,
+        parser=partial(
+            parse_windsurf_record,
+            expected_workspace=workspace,
+            media_text_extraction=media_text_extraction,
+            media_options=media_options,
+        ),
+        source_version=source_version,
+        suffixes=frozenset({".jsonl"}),
+        file_predicate=lambda item: item.relative_path.suffix == ".jsonl",
     )

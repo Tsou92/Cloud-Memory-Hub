@@ -679,6 +679,63 @@ class ArtifactTests(ReleaseFixture):
 class StableInstallationCompatibilityTests(ReleaseFixture):
     release_version = "1.2.3"
 
+    def test_arm64_updater_fetches_only_matching_image_and_rechecks_manifest(self):
+        output = self.bundle(arm64=True)
+        tag = self.identity["tag"]
+        staged = self.root / "arm64-stage"
+        staged.mkdir()
+
+        def download(url, target, **kwargs):
+            self.assertEqual(url, f"{install_release_fetch.DOWNLOAD_BASE}/{tag}/{target.name}")
+            shutil.copyfile(output / target.name, target)
+
+        with patch.object(install_release_fetch, "download", side_effect=download):
+            meta = install_release_fetch.fetch_release(tag, staged, architecture="arm64")
+        self.assertEqual(meta["image_arm64"]["platform"], "linux/arm64")
+        image = staged / release.image_arm64_name(self.identity)
+        self.assertTrue(image.is_file())
+        self.assertFalse((staged / release.names(self.identity)["image"]).exists())
+        with image.open("ab") as handle:
+            handle.write(b"changed")
+        with self.assertRaisesRegex(install_release_fetch.ReleaseFetchError, "checksum_mismatch"):
+            install_release_fetch.validate_release(tag, staged, architecture="arm64")
+        shutil.copyfile(output / image.name, image)
+        (staged / "release.json").write_text("{}")
+        with self.assertRaisesRegex(install_release_fetch.ReleaseFetchError, "checksum_mismatch"):
+            install_release_fetch.validate_release(tag, staged, architecture="arm64")
+
+    def test_arm64_never_accepts_an_x86_only_release_or_unknown_architecture(self):
+        output = self.bundle()
+        tag = self.identity["tag"]
+        with self.assertRaisesRegex(
+            install_release_fetch.ReleaseFetchError, "image_receipt_invalid"
+        ):
+            install_release_fetch.validate_release(tag, output, architecture="arm64")
+        with self.assertRaisesRegex(install_release_fetch.ReleaseFetchError, "architecture"):
+            install_release_fetch.release_files(tag, architecture="riscv64")
+
+    def test_matching_sums_do_not_authorize_a_mislabeled_arm64_receipt(self):
+        output = self.bundle(arm64=True)
+        manifest = output / "release.json"
+        checksums = output / "SHA256SUMS"
+        tag = self.identity["tag"]
+        original = manifest.read_bytes()
+        original_digest = hashlib.sha256(original).hexdigest()
+        valid_checksums = checksums.read_text()
+        for field, wrong in (("platform", "linux/amd64"), ("image_ref", "foreign:" + tag)):
+            with self.subTest(field=field):
+                data = json.loads(original)
+                data["image_arm64"][field] = wrong
+                raw = json.dumps(data).encode()
+                manifest.write_bytes(raw)
+                checksums.write_text(
+                    valid_checksums.replace(original_digest, hashlib.sha256(raw).hexdigest())
+                )
+                with self.assertRaisesRegex(
+                    install_release_fetch.ReleaseFetchError, "image_receipt_invalid"
+                ):
+                    install_release_fetch.validate_release(tag, output, architecture="arm64")
+
     def test_existing_install_and_update_fetcher_accepts_bundle_with_setup_zip(self):
         output = self.bundle()
         setup = release.names(self.identity)["setup"]
@@ -949,6 +1006,66 @@ class ProviderResponseTests(unittest.TestCase):
         with patch.object(release, "gh_api", side_effect=[assets[:100], [{"name": "extra"}]]):
             with self.assertRaisesRegex(release.ReleaseError, "assets_mismatch"):
                 release.remote_assets("example/project", 42, records)
+
+    def test_optional_linux_clients_bind_in_release_json_without_changing_legacy_sums(self):
+        fixture = ReleaseFixture()
+        fixture.setUp()
+        try:
+            inputs = fixture.root / "inputs"
+            image_dir = inputs / "release-linux"
+            inspection = fixture.image(image_dir)
+            release.image_receipt(image_dir, fixture.identity, inspection)
+            mac_dir = inputs / "release-mac"
+            fixture.client(mac_dir)
+            release.client_receipt(mac_dir, fixture.root / "u-mac", fixture.identity)
+            setup_dir = inputs / "release-setup"
+            fixture.setup_archive(setup_dir)
+            release.setup_receipt(fixture.source, setup_dir, fixture.identity)
+            for arch in ("amd64", "arm64"):
+                kind = f"linux_{arch}_client"
+                ldir = inputs / f"release-linux-{arch}-client"
+                ldir.mkdir(parents=True)
+                pkg = fixture.root / f"pkg-{arch}"
+                pkg.mkdir()
+                for name in (
+                    "install.py",
+                    "install.sh",
+                    "README.md",
+                    "requirements.lock",
+                    "local-wheels.lock",
+                    "skill/cloud-memory-hub/SKILL.md",
+                ):
+                    p = pkg / name
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text("Synthetic fixture\n")
+                manifest = {
+                    "schema_version": 1,
+                    "kind": "cloud-memory-hub-linux-client",
+                    "release": fixture.identity["version"],
+                    "hub_commit": fixture.commit,
+                    "hub_worktree_dirty": False,
+                    "architecture": arch,
+                    "platform": "linux",
+                    "python": "3.12",
+                    "files": inventory(pkg),
+                }
+                (pkg / "manifest.json").write_text(json.dumps(manifest))
+                archive_path = ldir / release.linux_client_name(fixture.identity, arch)
+                with tarfile.open(archive_path, "w:gz") as archive:
+                    archive.add(pkg, arcname=archive_path.name.removesuffix(".tar.gz"))
+                release.client_receipt(
+                    ldir, fixture.root / f"u-{arch}", fixture.identity, kind=kind
+                )
+            output = fixture.root / "assembled"
+            release.assemble(fixture.source, inputs, output, fixture.identity)
+            sums = (output / "SHA256SUMS").read_text().splitlines()
+            self.assertEqual(len(sums), 6)
+            meta = json.loads((output / "release.json").read_text())
+            self.assertEqual(meta["linux_amd64_client"]["platform"], "linux/amd64")
+            self.assertEqual(meta["linux_arm64_client"]["platform"], "linux/arm64")
+            release.verify_bundle(output, fixture.identity)
+        finally:
+            fixture.doCleanups()
 
 
 if __name__ == "__main__":
