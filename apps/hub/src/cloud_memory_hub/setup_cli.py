@@ -77,6 +77,8 @@ def main():
             "opencode",
             "hermes",
             "workbuddy",
+            "cursor",
+            "windsurf",
         ],
         required=True,
     )

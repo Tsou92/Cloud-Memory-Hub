@@ -7,8 +7,10 @@ export const devicesZh: Record<string, string> = {
   "agent.opencode": "OpenCode",
   "agent.hermes": "Hermes",
   "agent.workbuddy": "WorkBuddy",
+  "agent.cursor": "Cursor",
+  "agent.windsurf": "Windsurf",
   "agent.generic": "其他支持 MCP 的 Agent",
-  "agentCap.desktopPlatforms": "Apple Silicon Mac、Windows x64",
+  "agentCap.desktopPlatforms": "Apple Silicon Mac、Windows x64、Linux",
   "agentCap.macOnly": "Apple Silicon Mac",
   "agentCap.noHistory": "暂无内置导入",
   "agentCap.installed.history": "按检测到的宿主能力",
@@ -26,6 +28,12 @@ export const devicesZh: Record<string, string> = {
   "agentCap.workbuddy.history": "可按目录导入",
   "agentCap.workbuddy.hint":
     "添加 MCP 后重新加载 WorkBuddy。使用「连接电脑」可在 Apple Silicon Mac 上安装用户级自动记忆插件。",
+  "agentCap.cursor.history": "可按目录导入（JSONL / state.vscdb）",
+  "agentCap.cursor.hint":
+    "安装后重新加载 Cursor；支持项目级与用户级钩子自动写入和 beforeSubmitPrompt 上下文注入。",
+  "agentCap.windsurf.history": "可按目录导入（Cascade JSONL，跳过专有 .pb）",
+  "agentCap.windsurf.hint":
+    "安装后刷新 Windsurf MCP；Cascade 钩子仅支持自动写入（不支持注入上下文），读回通过 MCP/Skill 完成。",
   "agentCap.generic.hint": "将生成的 MCP 配置导入宿主。额外自动化取决于所用扩展。",
   "invite.promptHead":
     "请按连接页说明，使用官方连接器为 {agent} 安装 MCP 和 Skill 并验证连接。请打开下面的连接页。\n{link}\n",
@@ -262,8 +270,10 @@ export const devicesEn: Record<string, string> = {
   "agent.opencode": "OpenCode",
   "agent.hermes": "Hermes",
   "agent.workbuddy": "WorkBuddy",
+  "agent.cursor": "Cursor",
+  "agent.windsurf": "Windsurf",
   "agent.generic": "Other MCP-compatible Agent",
-  "agentCap.desktopPlatforms": "Apple Silicon Mac, Windows x64",
+  "agentCap.desktopPlatforms": "Apple Silicon Mac, Windows x64, Linux",
   "agentCap.macOnly": "Apple Silicon Mac",
   "agentCap.noHistory": "No built-in import",
   "agentCap.installed.history": "Based on detected hosts",
@@ -285,6 +295,12 @@ export const devicesEn: Record<string, string> = {
   "agentCap.workbuddy.history": "Import by directory",
   "agentCap.workbuddy.hint":
     "Reload WorkBuddy after adding MCP. Use Connect Computer to install the user-level plugin on Apple Silicon Mac.",
+  "agentCap.cursor.history": "Import by directory (JSONL / state.vscdb)",
+  "agentCap.cursor.hint":
+    "Reload Cursor after setup; supports project and user-level hooks for capture and beforeSubmitPrompt context injection.",
+  "agentCap.windsurf.history": "Import by directory (Cascade JSONL; skips proprietary .pb)",
+  "agentCap.windsurf.hint":
+    "Refresh Windsurf MCP after setup; Cascade hooks support automatic writes only (no context injection), so reads use MCP/Skill.",
   "agentCap.generic.hint":
     "Import the generated MCP config into your host. Extra automation depends on the extension.",
   "invite.promptHead":

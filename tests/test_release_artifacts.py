@@ -1007,6 +1007,66 @@ class ProviderResponseTests(unittest.TestCase):
             with self.assertRaisesRegex(release.ReleaseError, "assets_mismatch"):
                 release.remote_assets("example/project", 42, records)
 
+    def test_optional_linux_clients_bind_in_release_json_without_changing_legacy_sums(self):
+        fixture = ReleaseFixture()
+        fixture.setUp()
+        try:
+            inputs = fixture.root / "inputs"
+            image_dir = inputs / "release-linux"
+            inspection = fixture.image(image_dir)
+            release.image_receipt(image_dir, fixture.identity, inspection)
+            mac_dir = inputs / "release-mac"
+            fixture.client(mac_dir)
+            release.client_receipt(mac_dir, fixture.root / "u-mac", fixture.identity)
+            setup_dir = inputs / "release-setup"
+            fixture.setup_archive(setup_dir)
+            release.setup_receipt(fixture.source, setup_dir, fixture.identity)
+            for arch in ("amd64", "arm64"):
+                kind = f"linux_{arch}_client"
+                ldir = inputs / f"release-linux-{arch}-client"
+                ldir.mkdir(parents=True)
+                pkg = fixture.root / f"pkg-{arch}"
+                pkg.mkdir()
+                for name in (
+                    "install.py",
+                    "install.sh",
+                    "README.md",
+                    "requirements.lock",
+                    "local-wheels.lock",
+                    "skill/cloud-memory-hub/SKILL.md",
+                ):
+                    p = pkg / name
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text("Synthetic fixture\n")
+                manifest = {
+                    "schema_version": 1,
+                    "kind": "cloud-memory-hub-linux-client",
+                    "release": fixture.identity["version"],
+                    "hub_commit": fixture.commit,
+                    "hub_worktree_dirty": False,
+                    "architecture": arch,
+                    "platform": "linux",
+                    "python": "3.12",
+                    "files": inventory(pkg),
+                }
+                (pkg / "manifest.json").write_text(json.dumps(manifest))
+                archive_path = ldir / release.linux_client_name(fixture.identity, arch)
+                with tarfile.open(archive_path, "w:gz") as archive:
+                    archive.add(pkg, arcname=archive_path.name.removesuffix(".tar.gz"))
+                release.client_receipt(
+                    ldir, fixture.root / f"u-{arch}", fixture.identity, kind=kind
+                )
+            output = fixture.root / "assembled"
+            release.assemble(fixture.source, inputs, output, fixture.identity)
+            sums = (output / "SHA256SUMS").read_text().splitlines()
+            self.assertEqual(len(sums), 6)
+            meta = json.loads((output / "release.json").read_text())
+            self.assertEqual(meta["linux_amd64_client"]["platform"], "linux/amd64")
+            self.assertEqual(meta["linux_arm64_client"]["platform"], "linux/arm64")
+            release.verify_bundle(output, fixture.identity)
+        finally:
+            fixture.doCleanups()
+
 
 if __name__ == "__main__":
     unittest.main()

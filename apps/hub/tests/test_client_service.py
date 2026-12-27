@@ -324,7 +324,8 @@ def test_stop_and_uninstall_work_when_queue_is_missing_without_recreating_it(bin
 def test_unsupported_platform_and_start_before_install(binding, launchd, monkeypatch):
     with pytest.raises(service.ClientServiceError, match="^service_not_installed$"):
         invoke("start", binding)
-    monkeypatch.setattr(service.sys, "platform", "linux")
+    # Linux is now supported via systemd --user (see test_cursor_windsurf_and_linux_service.py).
+    monkeypatch.setattr(service.sys, "platform", "freebsd")
     with pytest.raises(service.ClientServiceError, match="^service_platform_unsupported$"):
         invoke("status", binding)
 

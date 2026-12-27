@@ -1014,7 +1014,41 @@ def paths_for(agent, home, env):
     if agent == "workbuddy":
         directory = Path(env.get("WORKBUDDY_CONFIG_DIR") or home / ".workbuddy").expanduser()
         return directory / "mcp.json", directory / "skills"
+    if agent == "cursor":
+        directory = home / ".cursor"
+        return directory / "mcp.json", directory / "skills"
+    if agent == "windsurf":
+        directory = home / ".codeium/windsurf"
+        return directory / "mcp_config.json", directory / "skills"
     return None, None
+
+
+def cursor_present(home, env):
+    if shutil.which("cursor", path=env.get("PATH")):
+        return True
+    if sys.platform == "darwin":
+        return any(
+            (applications / "Cursor.app/Contents/MacOS/Cursor").is_file()
+            for applications in (Path("/Applications"), home / "Applications")
+        )
+    if sys.platform == "win32":
+        local = Path(env.get("LOCALAPPDATA") or home / "AppData/Local")
+        return (local / "Programs/cursor/Cursor.exe").is_file()
+    return (home / ".cursor").is_dir()
+
+
+def windsurf_present(home, env):
+    if shutil.which("windsurf", path=env.get("PATH")):
+        return True
+    if sys.platform == "darwin":
+        return any(
+            (applications / "Windsurf.app/Contents/MacOS/Windsurf").is_file()
+            for applications in (Path("/Applications"), home / "Applications")
+        )
+    if sys.platform == "win32":
+        local = Path(env.get("LOCALAPPDATA") or home / "AppData/Local")
+        return (local / "Programs/Windsurf/Windsurf.exe").is_file()
+    return (home / ".codeium/windsurf").is_dir()
 
 
 def workbuddy_runtime(home):
@@ -1447,8 +1481,11 @@ def configure(installation, agent, home, env, bundle, token):
             }
             files.append((bridge_path, bridge_bytes, None))
             proposed = insert_json_server(raw, ("mcpServers",), name, entry)
-        elif agent in {"claude", "generic", "workbuddy"}:
+        elif agent in {"claude", "generic", "workbuddy", "cursor"}:
             proposed = insert_json_server(raw, ("mcpServers",), name, entry)
+        elif agent == "windsurf":
+            ws_entry = {"serverUrl": url, "headers": {"Authorization": "Bearer " + token}}
+            proposed = insert_json_server(raw, ("mcpServers",), name, ws_entry)
         elif agent == "codex":
             proposed = codex_config(raw, name, url, token)
         else:
@@ -1519,6 +1556,10 @@ def client_platform():
         return "macos", "arm64", "cloud-memory-hub-mac-client"
     if sys.platform == "win32" and architecture == "amd64":
         return "windows", "amd64", "cloud-memory-hub-windows-client"
+    if sys.platform == "linux" and architecture in {"x86_64", "amd64"}:
+        return "linux", "amd64", "cloud-memory-hub-linux-client"
+    if sys.platform == "linux" and architecture in {"aarch64", "arm64"}:
+        return "linux", "arm64", "cloud-memory-hub-linux-client"
     return None
 
 
@@ -1845,13 +1886,16 @@ def prepare_automation_setup(home, env, *, release_assets=None):
                 return copy_client_release_asset(release_assets / name, path, maximum)
 
             fetch("SHA256SUMS", checksums, 64 * 1024)
-            if system == "windows":
+            if system in {"windows", "linux"}:
+                receipt_key = (
+                    "windows_client" if system == "windows" else f"linux_{architecture}_client"
+                )
                 descriptor = staging / "release.json"
                 expected = client_archive_checksum(checksums, "release.json")
                 if fetch("release.json", descriptor, 128 * 1024) != expected:
                     fail("automation_release_checksum_mismatch")
                 release = parse_json(descriptor.read_bytes())
-                receipt = release.get("windows_client") if isinstance(release, dict) else None
+                receipt = release.get(receipt_key) if isinstance(release, dict) else None
                 artifact = receipt.get("artifact") if isinstance(receipt, dict) else None
                 if (
                     not isinstance(artifact, dict)
@@ -1910,7 +1954,7 @@ def prepare_automation_setup(home, env, *, release_assets=None):
         return available
 
 
-AUTOMATION_AGENTS = {"claude", "codex", "antigravity", "opencode"}
+AUTOMATION_AGENTS = {"claude", "codex", "antigravity", "opencode", "cursor", "windsurf"}
 DEVICE_AUTOMATION_AGENTS = {
     "claude",
     "codex",
@@ -1919,6 +1963,8 @@ DEVICE_AUTOMATION_AGENTS = {
     "workbuddy",
     "antigravity",
     "dsh",
+    "cursor",
+    "windsurf",
 }
 
 
@@ -2196,6 +2242,16 @@ def detect_device_agents(home, env):
     try:
         if workbuddy_runtime(home):
             detected.append("workbuddy")
+    except (ConnectError, OSError):
+        pass
+    try:
+        if cursor_present(home, env):
+            detected.append("cursor")
+    except (ConnectError, OSError):
+        pass
+    try:
+        if windsurf_present(home, env):
+            detected.append("windsurf")
     except (ConnectError, OSError):
         pass
     return detected
@@ -2556,6 +2612,8 @@ def main(argv=None):
             "dsh",
             "antigravity",
             "t3-code",
+            "cursor",
+            "windsurf",
             "generic",
             "installed",
         ),

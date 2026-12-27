@@ -53,7 +53,8 @@ PAGE = """<!doctype html><html lang="__LANG__"><meta charset="utf-8">
 <select id="agent"><option value="claude">Claude Code</option><option value="codex">Codex</option>
 <option id="agent-antigravity" value="antigravity">T3 Code (Antigravity)</option>
 <option value="opencode">OpenCode</option><option value="hermes">Hermes</option>
-<option value="workbuddy">WorkBuddy</option>
+<option value="workbuddy">WorkBuddy</option><option value="cursor">Cursor</option>
+<option value="windsurf">Windsurf</option>
 <option id="agent-generic" value="generic">__AGENT_GENERIC__</option></select>
 <h2 id="method1-heading">__METHOD1_HEADING__</h2>
 <p id="method1-desc">__METHOD1_DESC__</p>
@@ -316,14 +317,16 @@ function render() {
   const agent = byId('agent').value;
   const windows = byId('platform').value === 'windows';
   const projectAutomation = !deviceMode
-    && ['claude', 'codex', 'antigravity', 'opencode'].includes(agent);
+    && ['claude', 'codex', 'antigravity', 'opencode', 'cursor', 'windsurf'].includes(agent);
   const deviceAgents = [
-    'installed', 'claude', 'codex', 'opencode', 'hermes', 'workbuddy', 'antigravity', 'dsh',
+    'installed', 'claude', 'codex', 'opencode', 'hermes', 'workbuddy',
+    'antigravity', 'dsh', 'cursor', 'windsurf',
   ];
   const deviceAutomation = deviceMode && deviceAgents.includes(agent)
     && (!windows || agent !== 'workbuddy');
   const capability = deviceAutomation
-    ? (windows ? 'Windows x64' : 'Apple Silicon Mac') + m.cap_device_suffix
+    ? (windows ? 'Windows x64' : 'Apple Silicon Mac')
+      + (agent === 'windsurf' ? m.cap_windsurf_suffix : m.cap_device_suffix)
       + (agent === 'dsh' ? m.cap_dsh_extra : '')
     : projectAutomation && !windows
       ? m.cap_project

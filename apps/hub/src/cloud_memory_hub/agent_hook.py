@@ -19,6 +19,14 @@ MAX_HOOK_BYTES = 64 * 1024
 HOOK_NETWORK_DEADLINE = 8.0
 DEVICE_HOOK_NETWORK_DEADLINE = 6.0
 EVENTS = {"UserPromptSubmit": ("prompt", "user"), "Stop": ("last_assistant_message", "assistant")}
+CURSOR_EVENTS = {
+    "beforeSubmitPrompt": ("prompt", "user"),
+    "afterAgentResponse": ("text", "assistant"),
+}
+WINDSURF_EVENTS = {
+    "pre_user_prompt": ("user_prompt", "user"),
+    "post_cascade_response": ("response", "assistant"),
+}
 # DeepSeek Harness has no shell hooks; packages/dsh-plugin forwards the same events.
 TURN_FIELDS = {
     "claude-code": "prompt_id",
@@ -27,8 +35,12 @@ TURN_FIELDS = {
     "opencode": "turn_id",
     "hermes": "turn_id",
     "workbuddy": "generation_id",
+    "cursor": "generation_id",
+    "windsurf": "execution_id",
 }
 SILENT = {"continue": True, "suppressOutput": True}
+CURSOR_SILENT = {"continue": True}
+WINDSURF_SILENT = {}
 DENIED = {
     "device_authentication_required",
     "source_permission_required",
@@ -70,9 +82,89 @@ def _require_workspace(raw, workspace):
         raise AgentAccessError("hook_workspace_mismatch")
 
 
+def _reported_cwd(raw, *, adapter):
+    if adapter in {"cursor", "windsurf"}:
+        roots = raw.get("workspace_roots")
+        if isinstance(roots, list) and roots and type(roots[0]) is str and roots[0]:
+            return roots[0]
+    return raw.get("cwd")
+
+
+def _cursor_context_output(text):
+    return {"continue": True, "additional_context": text}
+
+
+def _cursor_failure_output(code, *, denied=False):
+    # Cursor treats non-zero exit or arbitrary text as a blocked turn. Fail open silently.
+    return CURSOR_SILENT, {
+        "state": "denied" if denied else "unavailable",
+        "error_category": error_category(code, denied=denied),
+    }
+
+
+def _windsurf_failure_output(code, *, denied=False):
+    return WINDSURF_SILENT, {
+        "state": "denied" if denied else "unavailable",
+        "error_category": error_category(code, denied=denied),
+    }
+
+
 def visible_message(raw, workspace, *, adapter="claude-code", automatic=False):
     if type(raw) is not dict or adapter not in TURN_FIELDS:
         raise AgentAccessError("hook_input_invalid")
+    if adapter == "cursor":
+        event = raw.get("hook_event_name")
+        if event not in CURSOR_EVENTS:
+            return None
+        if not automatic:
+            _require_workspace({"cwd": _reported_cwd(raw, adapter=adapter)}, workspace)
+        session = _identifier(raw.get("conversation_id"))
+        prompt = _identifier(raw.get("generation_id"))
+        field, role = CURSOR_EVENTS[event]
+        text = raw.get(field)
+        if type(text) is not str:
+            raise AgentAccessError("hook_visible_text_missing")
+        if len(text.encode()) > MAX_HOOK_BYTES:
+            raise AgentAccessError("hook_input_too_large")
+        from one_memory.live_capture import _messages
+
+        rows = _messages("cursor", {"hook_event_name": event, field: text, "generation_id": prompt})
+        if not rows:
+            return None
+        if len(rows) != 1 or rows[0][0] != role:
+            raise AgentAccessError("hook_visible_text_invalid")
+        return event, role, rows[0][2], session, prompt
+    if adapter == "windsurf":
+        event = raw.get("agent_action_name")
+        if event not in WINDSURF_EVENTS:
+            return None
+        if not automatic:
+            _require_workspace({"cwd": _reported_cwd(raw, adapter=adapter)}, workspace)
+        session = _identifier(raw.get("trajectory_id"))
+        prompt = _identifier(raw.get("execution_id"))
+        field, role = WINDSURF_EVENTS[event]
+        tool_info = raw.get("tool_info")
+        if type(tool_info) is not dict:
+            raise AgentAccessError("hook_visible_text_missing")
+        text = tool_info.get(field)
+        if type(text) is not str:
+            raise AgentAccessError("hook_visible_text_missing")
+        if len(text.encode()) > MAX_HOOK_BYTES:
+            raise AgentAccessError("hook_input_too_large")
+        from one_memory.live_capture import _messages
+
+        # Normalize to the upstream visible-text filter without reading transcript files.
+        synth_event = "beforeSubmitPrompt" if role == "user" else "afterAgentResponse"
+        synth_field = "prompt" if role == "user" else "text"
+        rows = _messages(
+            "windsurf",
+            {"hook_event_name": synth_event, synth_field: text, "execution_id": prompt},
+        )
+        if not rows:
+            return None
+        if len(rows) != 1 or rows[0][0] != role:
+            raise AgentAccessError("hook_visible_text_invalid")
+        return event, role, rows[0][2], session, prompt
     event = raw.get("hook_event_name")
     if event not in EVENTS or "cursor_version" in raw:
         return None
@@ -335,7 +427,7 @@ async def _run_message(
 ):
     service = AgentSettings.from_file(config_file).open()
     include_global = False
-    at_prompt = message[0] == recall_event
+    at_prompt = message[0] in {"UserPromptSubmit", "beforeSubmitPrompt", "pre_user_prompt"}
     if automatic:
         from cloud_memory_hub.client_routing import (
             automatic_service,
@@ -345,7 +437,7 @@ async def _run_message(
         )
 
         event, _, _, native_session, native_prompt = message
-        cwd = reported_directory(raw.get("cwd"))
+        cwd = reported_directory(_reported_cwd(raw, adapter=adapter))
         if at_prompt and managed_project_hook(cwd, adapter, event, service.connection.instance_id):
             return silent_output, None
         prepared = await automatic_service(
@@ -364,9 +456,39 @@ async def _run_message(
         if prepared is None:
             return silent_output, None
         service, include_global = prepared
-    output, status = await processor(
-        service, message, adapter=adapter, automatic=automatic, include_global=include_global
-    )
+    if adapter == "cursor":
+        output, status = await processor(
+            service,
+            message,
+            adapter=adapter,
+            automatic=automatic,
+            include_global=include_global,
+            recall_event=recall_event,
+            context_output=_cursor_context_output,
+            failure_output=_cursor_failure_output,
+            silent_output=CURSOR_SILENT,
+        )
+    elif adapter == "windsurf":
+        output, status = await processor(
+            service,
+            message,
+            adapter=adapter,
+            automatic=automatic,
+            include_global=include_global,
+            recall_event=None,
+            context_output=lambda _text: WINDSURF_SILENT,
+            failure_output=_windsurf_failure_output,
+            silent_output=WINDSURF_SILENT,
+        )
+    else:
+        output, status = await processor(
+            service,
+            message,
+            adapter=adapter,
+            automatic=automatic,
+            include_global=include_global,
+            recall_event=recall_event,
+        )
     if automatic:
         await report_activity(
             service,
@@ -380,20 +502,47 @@ async def _run_message(
 
 def run_hook_process(config_file, workspace, *, adapter="claude-code", automatic=False):
     event = None
+    recall_event = (
+        "beforeSubmitPrompt"
+        if adapter == "cursor"
+        else None
+        if adapter == "windsurf"
+        else "UserPromptSubmit"
+    )
+    silent_output = (
+        CURSOR_SILENT
+        if adapter == "cursor"
+        else WINDSURF_SILENT
+        if adapter == "windsurf"
+        else SILENT
+    )
     try:
         data = sys.stdin.buffer.read(MAX_HOOK_BYTES + 1)
         if len(data) > MAX_HOOK_BYTES:
             raise AgentAccessError("hook_input_too_large")
         raw = parse_json(data)
-        if type(raw) is dict and raw.get("hook_event_name") in EVENTS:
-            event = raw["hook_event_name"]
+        if type(raw) is dict:
+            if adapter == "cursor" and raw.get("hook_event_name") in CURSOR_EVENTS:
+                event = raw["hook_event_name"]
+            elif adapter == "windsurf" and raw.get("agent_action_name") in WINDSURF_EVENTS:
+                event = raw["agent_action_name"]
+            elif raw.get("hook_event_name") in EVENTS:
+                event = raw["hook_event_name"]
         message = visible_message(raw, workspace, adapter=adapter, automatic=automatic)
         if message is None:
             if adapter != "workbuddy":
-                print(json.dumps(SILENT))
+                print(json.dumps(silent_output))
             return 0
         output, status = asyncio.run(
-            _run_message(config_file, raw, message, adapter, automatic=automatic)
+            _run_message(
+                config_file,
+                raw,
+                message,
+                adapter,
+                automatic=automatic,
+                recall_event=recall_event,
+                silent_output=silent_output,
+            )
         )
     except Exception as error:
         code = (
@@ -402,7 +551,18 @@ def run_hook_process(config_file, workspace, *, adapter="claude-code", automatic
             else "hook_configuration_or_input_invalid"
         )
         denied = code in DENIED
-        output, failure_status = failure(code, denied=denied) if event != "Stop" else (SILENT, None)
+        if adapter == "cursor":
+            output, failure_status = (
+                _cursor_failure_output(code, denied=denied)
+                if event == "beforeSubmitPrompt"
+                else (CURSOR_SILENT, None)
+            )
+        elif adapter == "windsurf":
+            output, failure_status = (WINDSURF_SILENT, None)
+        else:
+            output, failure_status = (
+                failure(code, denied=denied) if event != "Stop" else (SILENT, None)
+            )
         status = {
             "capture": "unavailable",
             "recall": failure_status["state"] if failure_status else "not_requested",

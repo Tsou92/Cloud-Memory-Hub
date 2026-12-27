@@ -322,6 +322,32 @@ class DistributionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "source_file_invalid"):
             builder.stage_project(source, self.root / "sdk-rejected", "hy_memory")
 
+    def test_linux_variant_builds_and_installs_with_normalized_arch(self):
+        wheels = self.package / "wheels"
+        wheels.mkdir()
+        (wheels / "sample-1.0-py3-none-any.whl").write_bytes(b"wheel")
+        self.manifest["files"] = installer.inventory(self.package)
+        self.write_manifest()
+        for arch, machine in (("amd64", "x86_64"), ("arm64", "aarch64")):
+            with self.subTest(arch=arch):
+                out_dir = self.root / f"linux-{arch}"
+                archive = builder.linux_variant(self.package, out_dir, arch)
+                self.assertTrue(archive.is_file())
+                manifest = installer.verify(out_dir)
+                self.assertEqual(manifest["kind"], "cloud-memory-hub-linux-client")
+                self.assertEqual(manifest["platform"], "linux")
+                self.assertEqual(manifest["architecture"], arch)
+                target = self.root / f"installed-linux-{arch}"
+                with (
+                    patch.object(installer.sys, "version_info", (3, 12, 9)),
+                    patch.object(installer.sys, "platform", "linux"),
+                    patch.object(installer.platform, "machine", return_value=machine),
+                    patch.object(installer.subprocess, "run"),
+                ):
+                    self.assertEqual(
+                        installer.install(out_dir, target, manifest), target / "venv/bin"
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

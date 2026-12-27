@@ -37,12 +37,16 @@ _LEGACY_SETTINGS = {
     "codex": (".codex/hooks.json",),
     "antigravity": (".agents/hooks.json",),
     "opencode": (".opencode/plugins/cloud-memory-hub.js",),
+    "cursor": (".cursor/hooks.json",),
+    "windsurf": (".windsurf/hooks.json",),
 }
 _LEGACY_COMMANDS = {
     "claude-code": "claude-hook",
     "codex": "codex-hook",
     "antigravity": "antigravity-hook",
     "opencode": "opencode-hook",
+    "cursor": "cursor-hook",
+    "windsurf": "windsurf-hook",
 }
 
 

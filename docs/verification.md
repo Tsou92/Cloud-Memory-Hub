@@ -1,5 +1,16 @@
 # 验证计划与需求追踪
 
+2026-12-27，[Cursor、Windsurf、Linux 桌面与 Intel Mac 平台扩展验收](reviews/2026-12-27-platform-expansion.md)（[#88](https://github.com/Tsou92/Cloud-Memory-Hub/issues/88)，FR-02、FR-08、ENG-01）。按 [ADR-0094](adr/0094-cursor-windsurf-linux-and-intel-mac-expansion.md) 完成适配、分发与文档（零上游补丁、零新增第三方依赖）：
+
+- **Cursor 与 Windsurf 适配**：新增 `cursor`、`windsurf` 的钩子路由（`client_routing.py`、`agent_cli.py`、`agent_access.py`、`setup_cli.py`、`agent_hook.py`、`client_setup.py`）、媒体保护（`media_text.py`）、历史与增量导入（`host_sources.py`、`source_capture.py`）、零依赖 `connect.py` HTTP MCP 配置、服务端选项与双语文案（`onboarding_api.py`、`web_i18n.py`）及控制台能力文案（10 项 `adapter_id` 保持原样）。Cursor 复用固定上游 `cursor_unified.py` 与 `one_memory.live_capture._messages("cursor", ...)`，并支持 `additional_context` 召回；Windsurf 因无轮次内回注接口设为 `recall_event=None`（仅自动写入 + `serverUrl` HTTP MCP 按需读取，跳过专有 `.pb`），同时解耦 `agent_hook.py` 的 `at_prompt` 判定以保证 `pre_user_prompt` 正常建立轮次绑定。
+- **Linux `systemd --user` 与发行流水线**：`client_service.py` 新增 Linux `systemd --user` 后端（`0o600`、`os.link` 原子写入、`FragmentPath`/`ExecStart` 校验、缺失总线返回 `service_session_unavailable`）；`scripts/client_distribution/install.py`、`scripts/build_client_distribution.py`、`scripts/release_artifacts.py` 与 `.github/workflows/release.yml` 新增可选 `linux_amd64_client` 与 `linux_arm64_client` 打包和 `release.json` 回执绑定（`SHA256SUMS` 保持原有 6 条兼容）；Intel Mac（`darwin/x86_64`）因 `cryptography==50.0.1` 无对应 wheel 保持 fail-closed 返回 `None` 并保留 HTTP MCP 入口。
+- **实际执行结果**：
+  - 固定上游 Cursor 测试（`tests/test_c1_per_file_cursors.py`、`tests/test_cursor_default_root_windows.py`）：**6 项通过（0.61s）**。
+  - 本机 Cursor `3.29.9` 隔离探针（临时目录，未操作日常配置）：MCP `connected`、`session_briefs` / `memory_search` 命中、同会话 `additional_context` 回注、`install -> upgrade -> disable` 与历史／增量各入队 1 条全部通过。
+  - `cmh-peer` Ubuntu 24.04 `aarch64` 虚拟机实测：`python3.12-venv` 安装后 `linux-arm64` 包通过 `install.py --verify-only` 与完整安装且 `pip check` 无异常；真实本地回环 Hub 探针通过 `systemd --user` 全生命周期（`0o600`、启动正 PID、`is-active: active`、停止、卸载与缺失总线 `service_session_unavailable`）、`connect.configure`（Cursor/Windsurf）、真实子进程 `cursor-hook`（写入并命中下一轮 `additional_context`）与 `windsurf-hook`（静默 `{}`）、`mcp==2.3.0` HTTP MCP `memory_status`/`session_briefs`、Cursor/Windsurf 历史与增量各 `[1, 1]` 入队以及停用保留用户自定义钩子。探针后已清理测试目录并停止 `cmh-peer`（未触碰 `cmh-arm64` 长测）。
+  - 控制台 Vitest **16 文件 / 56 项通过**且 `tsc -b && vite build` 通过；定向 Hub 与 `make format && make check` 结果见本条目提交说明。
+- **未覆盖项（不计为通过）**：无已登录 Cursor 桌面 GUI 端到端会话；本机未安装 Windsurf 桌面客户端；未在物理 Linux `amd64` 桌面或物理 Intel Mac 硬件执行实机验收。
+
 2026-12-27，生产力记录物理删除、Core 旧日志受控审阅清理与长期离线设备灾难恢复 [#87](https://github.com/Tsou92/Cloud-Memory-Hub/issues/87)（FR-10、FR-11、FR-13）。先立 [ADR-0093](adr/0093-productivity-purge-core-log-review-and-offline-dr.md)（零上游补丁、零新增第三方依赖），并同步更新 [上游评估](research/upstream-assessment.md)。实现三组能力：
 
 - **生产力记录物理删除**（`productivity_purge.py`、`governance_purge.py`、`governance_execution.py`）：在不破坏旧版 `partition()` 兼容接口的前提下新增 `PurgeScope` 与 `partition_purge_scope()`，将 `cmhp:`/`cmhv:`/`cmht:`/`cmhc:` 纳入 `Purger.present()`、`Purger.run()`、VACUUM 与残留复扫，清理 working／coding SQLite、4 个 Chroma 集合与 `embeddings_queue`、`_trace` 及 `hy_code.db`，对非空未归属 `repo_symbol` 返回 `503 governance_chain_index_unscoped`；继续拒绝生产力记录的「忘记」（`503 governance_forget_kind_unsupported`）。

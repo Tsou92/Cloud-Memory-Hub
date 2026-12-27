@@ -6,6 +6,8 @@
 
 ## 未发布
 
+- 扩展 Cursor、Windsurf、Linux 桌面（`x64`/`arm64`）与 Intel Mac 平台支持（[#88](https://github.com/Tsou92/Cloud-Memory-Hub/issues/88)、FR-02、FR-08、ENG-01、[ADR-0094](docs/adr/0094-cursor-windsurf-linux-and-intel-mac-expansion.md)、[验收记录](docs/reviews/2026-12-27-platform-expansion.md)）：复用固定上游 `cursor_unified.py` 与 `one_memory.live_capture` 交付 Cursor 设备级 Hook（含 `additional_context` 召回）、HTTP MCP 及历史／增量导入；交付 Windsurf 设备级静默自动写入、`serverUrl` HTTP MCP 按需读取及 Cascade JSONL 历史导入（跳过专有 `.pb`）；新增 Linux `systemd --user` 后台服务后端与可选 `linux_amd64_client`／`linux_arm64_client` 发行打包与 `release.json` 回执绑定（`SHA256SUMS` 保持原有 6 条兼容）；Intel Mac（`darwin/x86_64`）保留纯标准库 HTTP MCP / Skill 接入边界。
+
 - 完善生产力记录物理删除、Core 旧日志受控审阅／物理清理与长期离线设备灾难恢复治理（[#87](https://github.com/Tsou92/Cloud-Memory-Hub/issues/87)、FR-10、FR-11、FR-13、[ADR-0093](docs/adr/0093-productivity-purge-core-log-review-and-offline-dr.md)）：支持经 `partition_purge_scope` 清理 `cmhp:`/`cmhv:`/`cmht:`/`cmhc:` 及未归属 `repo_symbol` fail-closed（继续拒绝生产力记录忘记）；新增 `--writers-stopped` `core-log-review` / `core-log-cleanup`、HMAC 签名审批台账及同字节恢复副本暂停保护；新增 `cmh_device_governance_sync` 独立表、按 `governance_ack` 能力协商的自动规则确认、7 天离线缓存陈旧提醒、冷备恢复重置及控制台设备页风险提示。
 
 - 受管更新按运行中的 Linux Hub 选择 amd64 或 arm64 归档，校验镜像回执与架构。缺少对应制品时保留原服务。新增[隔离容器回退和持续负载检查](docs/reviews/2026-12-27-arm64-updates.md)。

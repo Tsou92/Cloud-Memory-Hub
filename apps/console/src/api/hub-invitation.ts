@@ -11,6 +11,8 @@ export function getAgents(locale?: Locale): Record<Agent, string> {
     opencode: translate(locale, "agent.opencode"),
     hermes: translate(locale, "agent.hermes"),
     workbuddy: translate(locale, "agent.workbuddy"),
+    cursor: translate(locale, "agent.cursor"),
+    windsurf: translate(locale, "agent.windsurf"),
     generic: translate(locale, "agent.generic"),
   };
 }
@@ -23,6 +25,8 @@ export const agents = {
   opencode: "OpenCode",
   hermes: "Hermes",
   workbuddy: "WorkBuddy",
+  cursor: "Cursor",
+  windsurf: "Windsurf",
   generic: "其他支持 MCP 的 Agent",
 };
 
@@ -89,6 +93,19 @@ export function getAgentCapabilities(
       devicePlatforms: macOnly,
       history: translate(locale, "agentCap.workbuddy.history"),
       hint: translate(locale, "agentCap.workbuddy.hint"),
+    },
+    cursor: {
+      devicePlatforms: desktop,
+      projectHooks: true,
+      history: translate(locale, "agentCap.cursor.history"),
+      hint: translate(locale, "agentCap.cursor.hint"),
+    },
+    windsurf: {
+      ...mcpOnly,
+      devicePlatforms: desktop,
+      projectHooks: true,
+      history: translate(locale, "agentCap.windsurf.history"),
+      hint: translate(locale, "agentCap.windsurf.hint"),
     },
     generic: {
       ...mcpOnly,

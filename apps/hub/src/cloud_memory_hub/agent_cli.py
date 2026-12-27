@@ -68,6 +68,8 @@ def main():
         "opencode-hook": "opencode",
         "hermes-hook": "hermes",
         "workbuddy-hook": "workbuddy",
+        "cursor-hook": "cursor",
+        "windsurf-hook": "windsurf",
     }
     parser.add_argument("command", choices=["init", "upgrade-outbox", *hooks, *COMMANDS])
     binding = parser.add_mutually_exclusive_group()

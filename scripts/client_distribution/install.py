@@ -24,7 +24,15 @@ COMMANDS = (
 CLIENT_PLATFORMS = {
     "darwin": ("cloud-memory-hub-mac-client", {"arm64", "x86_64"}),
     "win32": ("cloud-memory-hub-windows-client", {"amd64"}),
+    "linux": ("cloud-memory-hub-linux-client", {"amd64", "arm64"}),
 }
+
+
+def _normalized_architecture():
+    architecture = platform.machine().lower()
+    if sys.platform == "linux":
+        return {"x86_64": "amd64", "aarch64": "arm64"}.get(architecture, architecture)
+    return architecture
 
 
 def digest(path: Path) -> str:
@@ -120,7 +128,7 @@ def install(directory: Path, target: Path, manifest: dict) -> Path:
         raise ValueError("python_3_12_required")
     if (
         sys.platform != manifest.get("platform", "darwin")
-        or platform.machine().lower() != manifest["architecture"]
+        or _normalized_architecture() != manifest["architecture"]
     ):
         raise ValueError("distribution_platform_mismatch")
     # A uv shim can make venv record the shim directory as its stdlib home.

@@ -116,6 +116,7 @@ CATALOG: dict[str, dict[str, str]] = {
         ),
         "connect.js.notice_invalid": "链接不完整。请在 NAS 管理页的连接入口生成新的链接。",
         "connect.js.cap_device_suffix": " 可配置用户级自动记忆。",
+        "connect.js.cap_windsurf_suffix": " 可配置用户级自动写入，并通过 MCP 按需读取。",
         "connect.js.cap_dsh_extra": "桌面版请先打开一次并完全退出，再在系统终端执行下方命令。",
         "connect.js.cap_project": (
             "Apple Silicon Mac 可配置项目钩子。安装后请在提示的目录打开会话。"
@@ -289,6 +290,9 @@ CATALOG: dict[str, dict[str, str]] = {
             "This link is incomplete. Generate a new link from the Hub console."
         ),
         "connect.js.cap_device_suffix": " supports user-level automatic memory.",
+        "connect.js.cap_windsurf_suffix": (
+            " supports user-level automatic writes and on-demand MCP reads."
+        ),
         "connect.js.cap_dsh_extra": (
             "Open the desktop app once and quit it fully before running the command in a terminal."
         ),
@@ -354,6 +358,7 @@ _CONNECT_JS_KEYS = (
     "notice_project",
     "notice_invalid",
     "cap_device_suffix",
+    "cap_windsurf_suffix",
     "cap_dsh_extra",
     "cap_project",
     "cap_mcp",

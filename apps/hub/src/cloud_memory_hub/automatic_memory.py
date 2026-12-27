@@ -35,6 +35,8 @@ _ADAPTER_NAMES = {
     "hermes": "Hermes",
     "workbuddy": "WorkBuddy",
     "antigravity": "Antigravity",
+    "cursor": "Cursor",
+    "windsurf": "Windsurf",
 }
 _AUTHORITY_TABLES = ("cmh_auto_space", "cmh_auto_projects", "cmh_auto_devices")
 _SCHEMA = (

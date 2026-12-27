@@ -202,6 +202,8 @@ describe("Streaming Ask workbench and History search / import modal", () => {
     expect(dialog.textContent).toContain("workbuddy");
     expect(dialog.textContent).toContain("hermes");
     expect(dialog.textContent).toContain("antigravity");
+    expect(dialog.textContent).toContain("cursor");
+    expect(dialog.textContent).toContain("windsurf");
   });
 
   it("maps SSE ask-stream error codes to specific Chinese diagnostics", async () => {

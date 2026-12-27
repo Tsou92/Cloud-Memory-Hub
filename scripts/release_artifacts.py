@@ -100,8 +100,30 @@ def windows_client_name(identity):
     return f"cloud-memory-hub-client-{identity['tag']}-windows-amd64.tar.gz"
 
 
+def linux_client_name(identity, architecture):
+    return f"cloud-memory-hub-client-{identity['tag']}-linux-{architecture}.tar.gz"
+
+
 def image_arm64_name(identity):
     return f"cloud-memory-hub-{identity['tag']}-linux-arm64.tar.gz"
+
+
+_CLIENT_SPECS = {
+    "client": ("darwin", "arm64", "macos/arm64"),
+    "windows_client": ("win32", "amd64", "windows/amd64"),
+    "linux_amd64_client": ("linux", "amd64", "linux/amd64"),
+    "linux_arm64_client": ("linux", "arm64", "linux/arm64"),
+}
+
+
+def _client_filename(identity, kind):
+    if kind == "windows_client":
+        return windows_client_name(identity)
+    if kind == "linux_amd64_client":
+        return linux_client_name(identity, "amd64")
+    if kind == "linux_arm64_client":
+        return linux_client_name(identity, "arm64")
+    return names(identity)["client"]
 
 
 def ghcr_image_ref(tag, repository=None):
@@ -296,11 +318,13 @@ def image_receipt(directory, identity, inspection, *, platform="linux/amd64"):
     return receipt
 
 
-def unpack_client(archive_path, target, identity, *, windows=False):
+def unpack_client(archive_path, target, identity, *, windows=False, kind=None):
+    resolved_kind = kind or ("windows_client" if windows else "client")
+    expected_platform, expected_arch, _ = _CLIENT_SPECS[resolved_kind]
     file_record(archive_path)
     require(not target.exists() and not target.is_symlink(), "release_unpack_target_exists")
     target.mkdir(mode=0o700, parents=True)
-    filename = windows_client_name(identity) if windows else names(identity)["client"]
+    filename = _client_filename(identity, resolved_kind)
     prefix = filename.removesuffix(".tar.gz")
     seen, total = set(), 0
     try:
@@ -335,8 +359,8 @@ def unpack_client(archive_path, target, identity, *, windows=False):
             manifest.get("hub_commit") == identity["commit"]
             and manifest.get("hub_worktree_dirty") is False
             and manifest.get("release") == identity["version"]
-            and manifest.get("architecture") == ("amd64" if windows else "arm64")
-            and manifest.get("platform") == ("win32" if windows else "darwin"),
+            and manifest.get("architecture") == expected_arch
+            and manifest.get("platform") == expected_platform,
             "release_client_identity_mismatch",
         )
         return package
@@ -345,17 +369,18 @@ def unpack_client(archive_path, target, identity, *, windows=False):
         raise
 
 
-def client_receipt(directory, target, identity, *, windows=False):
-    path = directory / (windows_client_name(identity) if windows else names(identity)["client"])
-    package = unpack_client(path, target, identity, windows=windows)
+def client_receipt(directory, target, identity, *, windows=False, kind=None):
+    resolved_kind = kind or ("windows_client" if windows else "client")
+    _, _, label = _CLIENT_SPECS[resolved_kind]
+    path = directory / _client_filename(identity, resolved_kind)
+    package = unpack_client(path, target, identity, kind=resolved_kind)
     receipt = {
         **identity,
         "artifact": file_record(path),
-        "platform": "windows/amd64" if windows else "macos/arm64",
+        "platform": label,
         "manifest_sha256": digest(package / "manifest.json"),
     }
-    name = "windows_client-receipt.json" if windows else "client-receipt.json"
-    write_json(directory / name, receipt)
+    write_json(directory / f"{resolved_kind}-receipt.json", receipt)
     return receipt
 
 
@@ -435,8 +460,8 @@ def verify_receipt(directory, kind, identity):
         all(receipt.get(key) == value for key, value in identity.items()),
         "release_receipt_identity_mismatch",
     )
-    if kind == "windows_client":
-        expected = windows_client_name(identity)
+    if kind in _CLIENT_SPECS:
+        expected = _client_filename(identity, kind)
     elif kind == "image_arm64":
         expected = image_arm64_name(identity)
     else:
@@ -468,6 +493,18 @@ def assemble(root, inputs, output, identity):
         if windows_directory.exists()
         else None
     )
+    linux_amd64_directory = inputs / "release-linux-amd64-client"
+    linux_amd64 = (
+        verify_receipt(linux_amd64_directory, "linux_amd64_client", identity)
+        if linux_amd64_directory.exists()
+        else None
+    )
+    linux_arm64_directory = inputs / "release-linux-arm64-client"
+    linux_arm64 = (
+        verify_receipt(linux_arm64_directory, "linux_arm64_client", identity)
+        if linux_arm64_directory.exists()
+        else None
+    )
     require(not output.exists() and not output.is_symlink(), "release_output_exists")
     output.mkdir(mode=0o700, parents=True)
     filenames = names(identity)
@@ -484,6 +521,12 @@ def assemble(root, inputs, output, identity):
     windows_file = windows_client_name(identity)
     if windows is not None:
         shutil.copyfile(windows_directory / windows_file, output / windows_file)
+    linux_amd64_file = linux_client_name(identity, "amd64")
+    if linux_amd64 is not None:
+        shutil.copyfile(linux_amd64_directory / linux_amd64_file, output / linux_amd64_file)
+    linux_arm64_file = linux_client_name(identity, "arm64")
+    if linux_arm64 is not None:
+        shutil.copyfile(linux_arm64_directory / linux_arm64_file, output / linux_arm64_file)
     write_json(
         output / "release.json",
         {
@@ -494,6 +537,8 @@ def assemble(root, inputs, output, identity):
             "client": client,
             "setup": setup,
             **({"windows_client": windows} if windows is not None else {}),
+            **({"linux_amd64_client": linux_amd64} if linux_amd64 is not None else {}),
+            **({"linux_arm64_client": linux_arm64} if linux_arm64 is not None else {}),
         },
     )
     with tempfile.TemporaryDirectory(prefix="cmh-release-provenance-") as temporary:
@@ -535,14 +580,27 @@ def assemble(root, inputs, output, identity):
         )
     if windows is not None:
         notes += f"\nWindows x64 自动记忆客户端见 `{windows_file}`，校验值记录在 release.json。\n"
+    if linux_amd64 is not None:
+        notes += f"\nLinux x64 自动记忆客户端见 `{linux_amd64_file}`，校验值记录在 release.json。\n"
+    if linux_arm64 is not None:
+        notes += (
+            f"\nLinux arm64 自动记忆客户端见 `{linux_arm64_file}`，校验值记录在 release.json。\n"
+        )
     (output / "RELEASE_NOTES.md").write_text(notes)
     # v0.1.18's updater requires exactly the six original checksum entries.
-    # Setup, arm64 image and Windows digests are bound by release.json in that same list.
+    # Setup, arm64 image, Windows and Linux client digests are bound by release.json.
     setup_file = filenames["setup"]
+    excluded_from_sums = {
+        setup_file,
+        image_arm64_file,
+        windows_file,
+        linux_amd64_file,
+        linux_arm64_file,
+    }
     records = [
         file_record(path)
         for path in sorted(output.iterdir())
-        if path.name not in {setup_file, image_arm64_file, windows_file}
+        if path.name not in excluded_from_sums
     ]
     (output / (setup_file + ".sha256")).write_text(
         f"{setup['artifact']['sha256']}  {setup_file}\n", encoding="ascii"
@@ -564,8 +622,15 @@ def verify_bundle(directory, identity):
     image_arm64 = image_arm64_file in actual
     windows_file = windows_client_name(identity)
     windows = windows_file in actual
-    optional_files = ({image_arm64_file} if image_arm64 else set()) | (
-        {windows_file} if windows else set()
+    linux_amd64_file = linux_client_name(identity, "amd64")
+    linux_amd64 = linux_amd64_file in actual
+    linux_arm64_file = linux_client_name(identity, "arm64")
+    linux_arm64 = linux_arm64_file in actual
+    optional_files = (
+        ({image_arm64_file} if image_arm64 else set())
+        | ({windows_file} if windows else set())
+        | ({linux_amd64_file} if linux_amd64 else set())
+        | ({linux_arm64_file} if linux_arm64 else set())
     )
     require(
         actual == expected | {"SHA256SUMS"} | optional_files,
@@ -593,7 +658,9 @@ def verify_bundle(directory, identity):
         metadata.get("schema_version") == 1
         and all(metadata.get(k) == v for k, v in identity.items())
         and ("image_arm64" in metadata) == image_arm64
-        and ("windows_client" in metadata) == windows,
+        and ("windows_client" in metadata) == windows
+        and ("linux_amd64_client" in metadata) == linux_amd64
+        and ("linux_arm64_client" in metadata) == linux_arm64,
         "release_bundle_identity_mismatch",
     )
     receipts = {kind: filenames[kind] for kind in ("image", "client", "setup")}
@@ -601,6 +668,10 @@ def verify_bundle(directory, identity):
         receipts["image_arm64"] = image_arm64_file
     if windows:
         receipts["windows_client"] = windows_file
+    if linux_amd64:
+        receipts["linux_amd64_client"] = linux_amd64_file
+    if linux_arm64:
+        receipts["linux_arm64_client"] = linux_arm64_file
     for kind, filename in receipts.items():
         receipt = metadata.get(kind)
         require(
@@ -806,6 +877,8 @@ def main():
             "image",
             "client",
             "windows-client",
+            "linux-amd64-client",
+            "linux-arm64-client",
             "setup",
             "assemble",
             "verify",
@@ -835,9 +908,20 @@ def main():
             result = image_receipt(
                 args.directory, identity, read_json(args.inspect), platform=args.platform
             )
-        elif args.command in {"client", "windows-client"}:
+        elif args.command in {
+            "client",
+            "windows-client",
+            "linux-amd64-client",
+            "linux-arm64-client",
+        }:
+            kind_map = {
+                "client": "client",
+                "windows-client": "windows_client",
+                "linux-amd64-client": "linux_amd64_client",
+                "linux-arm64-client": "linux_arm64_client",
+            }
             result = client_receipt(
-                args.directory, args.unpack_to, identity, windows=args.command == "windows-client"
+                args.directory, args.unpack_to, identity, kind=kind_map[args.command]
             )
         elif args.command == "setup":
             result = setup_receipt(REPOSITORY, args.directory, identity)

@@ -8,7 +8,7 @@ Cloud Memory Hub 主体运行在 NAS Docker。电脑通过连接组件为已有 
 
 在「设备与接入」点击「连接电脑」，选择「自动检测本机 Agent」，然后在目标电脑运行生成的命令。安装器检测支持的宿主、准备连接组件，并用同一设备身份配置检测到的 Agent。也可以只选择其中一个。安装后按宿主提示审查钩子或重新加载，再打开普通目录、仓库、工作树或空白会话。自动记忆会收集启用后的可见提问与最终回复。后台可查看最近钩子、待传数量、Hub 回执和召回状态。宿主实际能力见[验证记录](verification.md)。
 
-Apple Silicon Mac 和 Windows x64 提供 Claude Code、Codex、OpenCode、Hermes、DeepSeek Harness 和独立 Antigravity 的设备级接入。WorkBuddy 提供 Apple Silicon Mac 的用户级接入。其他平台或未提供用户级钩子的 Agent 可通过 MCP 按需读写。 [宿主验收范围](verification.md)
+Apple Silicon Mac、Windows x64 以及 Linux x64/arm64 提供 Claude Code、Codex、OpenCode、Hermes、DeepSeek Harness、独立 Antigravity 与 Cursor 的设备级接入；Windsurf 提供设备级自动写入与 MCP 按需读取（无轮次内回注接口，专有 `.pb` 历史不包含在导入范围内）。WorkBuddy 提供 Apple Silicon Mac 的用户级接入。Intel Mac（`darwin/x86_64`）因锁定依赖 `cryptography` 无对应架构 wheel，仅提供零依赖 HTTP MCP / Skill 接入。Debian/Ubuntu 桌面安装 Linux 客户端前需先安装 `python3.12-venv`；Linux 后台补传通过 `systemd --user` 管理（无用户总线时返回 `service_session_unavailable`）。其他平台或未提供用户级钩子的 Agent 可通过 MCP 按需读写。 [宿主验收范围](verification.md) · [平台扩展验收](reviews/2026-12-27-platform-expansion.md)
 
 默认写入个人记忆。要把已有共享项目关联到 Git 仓库，使用对应项目下的「让仓库自动归属当前项目」，登记 `cloud-memory-setup repository-key` 输出的指纹。同仓库的工作树遵循同一映射。已知仓库需要对应项目授权。
 
@@ -36,7 +36,7 @@ Apple Silicon Mac 上已安装 WorkBuddy 时，可以随自动检测接入，也
 4. 按安装结果重新加载 MCP。结果显示共享目录时，在 Agent 中打开该目录并开始新对话。Codex 首次使用时按界面提示审查并信任已安装的项目钩子。
 5. 自动化已配置后，在 A 端正常讨论一个合成项目任务，再在同项目的 B 端继续工作。B 的下一轮应先收到接续摘要，细节可按需读取会话 Markdown。长期记忆由 NAS 上已启用的模型自动整理；即使这次没有新增长期记忆，会话仍能接续。
 
-脚本会检查 Python，按需准备固定版本且经过校验的运行环境。Mac／Linux 与 Windows 使用页面分别生成的命令。Linux、Windows 和其他支持 HTTP MCP 的 Agent 可通过 MCP 访问 Hub。首次执行需联网下载连接组件，设备也需要能访问 NAS，例如处于同一局域网或已加入 Tailscale。
+脚本会检查 Python，按需准备固定版本且经过校验的运行环境。Mac／Linux 与 Windows 使用页面分别生成的命令。Linux x64/arm64 支持安装客户端并配置 `systemd --user` 后台补传（Debian/Ubuntu 需先安装 `python3.12-venv`）；Intel Mac（`darwin/x86_64`）及其他支持 HTTP MCP 的 Agent 可通过 MCP 访问 Hub。首次执行需联网下载连接组件，设备也需要能访问 NAS，例如处于同一局域网或已加入 Tailscale。
 
 短时链接不要公开转发。长期设备凭证只写本机私有配置，不会显示在安装结果或写入 Skill。网络中断后重试同一链接，会恢复同一领取身份；不要为重试删除本地进度。链接过期或被其他设备领取时，在 NAS 生成新的链接。配置发生并发变化时，安装器保留原文件和备份并报告冲突，不覆盖新修改。
 
