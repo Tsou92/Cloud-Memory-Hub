@@ -97,7 +97,7 @@ class BilingualDocsTests(unittest.TestCase):
         self.assertEqual(agent_zh_sh, agent_en_sh)
 
         for rel in ("docs/nas-installation.md", "docs/en/nas-installation.md"):
-            self.assertIn("CMH_VERSION=v0.1.30", (ROOT / rel).read_text(encoding="utf-8"), rel)
+            self.assertIn("CMH_VERSION=v0.1.31", (ROOT / rel).read_text(encoding="utf-8"), rel)
         for rel in ("AGENT_INSTALL.md", "AGENT_INSTALL.en.md"):
             self.assertIn(
                 "cloud-memory-setup repository-key", (ROOT / rel).read_text(encoding="utf-8"), rel

@@ -10,8 +10,8 @@
 2. **Never read, ask for, or record secrets:** SSH passwords, Hub administrator passwords, and model API keys are entered directly by the user at terminal prompts or in the browser—never written into logs, repositories, or conversation summaries.
 3. **Use only official locked scripts and verified artifacts:** Do not hand-write replacement Docker Compose files, disable TLS verification, or skip SHA-256 checksum checks.
 4. **Respect platform boundaries:**
-   - Device-level automatic memory supports **Apple Silicon Mac (arm64)** and **Windows (amd64)**. Do not claim support for Linux clients or Intel Macs.
-   - Server NAS release images currently support **Linux amd64** Docker (and `linux/arm64` archives are published starting with `v0.1.29` / `v0.1.30`, with physical ARM64 NAS verification tracked separately); local Docker must run Linux containers.
+   - Device-level automatic memory supports **Apple Silicon Mac (arm64)**, **Windows (amd64)**, and **Linux (x64/arm64 via `systemd --user`; Debian/Ubuntu requires `python3.12-venv`)**. Cursor supports device-level hooks with `additional_context` recall; Windsurf supports silent automatic capture and HTTP MCP on-demand reads (no in-turn injection hook; proprietary `.pb` history is skipped). Intel Macs (`darwin/x86_64`) offer the stdlib-only HTTP MCP / Skill path only.
+   - Server NAS release images support **Linux amd64** and **Linux arm64** Docker (physical ARM64 NAS acceptance is tracked separately in `#80`); local Docker must run Linux containers.
 
 ---
 
@@ -45,22 +45,22 @@ Use the same locked release entry points as [README](README.md#one-command-nas-d
 
 - **Apple Silicon Mac Terminal**:
   ```sh
-  (cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --nas USER@NAS --nas-only)
+  (cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --nas USER@NAS --nas-only)
   ```
 - **Windows PowerShell**:
   ```powershell
-  & ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Nas 'USER@NAS'
+  & ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Nas 'USER@NAS'
   ```
 
 ### Option B: Deploy to Local Docker
 
 - **Apple Silicon Mac Terminal**:
   ```sh
-  (cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --local)
+  (cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --local)
   ```
 - **Windows PowerShell**:
   ```powershell
-  & ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Local
+  & ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Local
   ```
 
 If deployment fails, report the exact installer error and missing prerequisite without bypassing verification. See the [NAS & Local Installation Guide](docs/en/nas-installation.md).

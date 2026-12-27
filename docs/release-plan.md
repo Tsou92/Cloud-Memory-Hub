@@ -2,9 +2,7 @@
 
 状态：2026-11-10 用户已要求按上线发布标准逐一完善，最终让其他人通过 GitHub 自行部署 NAS 并在网页配置；既有产品主页 `Memory-Hub-Website` 一并完善并重新发布 Vercel。初始基线为 `1279f1b`；下表按实际证据更新状态，未执行项不计通过。初始问题见[发布准备度审计](reviews/2026-11-10-release-readiness.md)。
 
-当前公开版为 [v0.1.30](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.30)，源码 `5754fbd8191a04a0983bc3dfc2c865dd27d286b1`，2026-12-09 发布，共 11 个正式发行附件（含 `linux/amd64` 与 `linux/arm64` 镜像归档、Apple Silicon Mac 首装向导及校验文件、Mac arm64／Windows amd64 客户端、源码包、provenance、`release.json`、`RELEASE_NOTES.md` 与 `SHA256SUMS`）及 GHCR 公开多架构镜像 `ghcr.io/tsou92/cloud-memory-hub:v0.1.30`。已包含 v0.1.29 的总览指标、部分召回与多架构发行流程，以及 v0.1.30 的 SQLite 游标锁修复。
-
-主线未发布开发进展（尚未打标发布）：`main` 已通过 [PR #89](https://github.com/Tsou92/Cloud-Memory-Hub/pull/89) 合入首批五项（[#69](https://github.com/Tsou92/Cloud-Memory-Hub/issues/69)～[#73](https://github.com/Tsou92/Cloud-Memory-Hub/issues/73)，涵盖接续质量与项目补授权、Antigravity `transcript_full.jsonl` 兼容、控制台备份加密／演练命令、前端测试时序修复与四种来源媒体隔离），第二批任务正在按计划推进，详见[路线图](roadmap.md)与 [CHANGELOG](../CHANGELOG.md)。独立官网仓库 `Memory-Hub-Website` 已在本地分支 `website-v0130` 对齐至 `v0.1.30`（中英文首页与指南全部 4 页通过本地脚本、锚点、单测与 GitHub 链接校验）；当前线上站点 <https://memoryhub.tsounas.cn> 仍运行 `v0.1.29`（`f15764f`），待确认后按既有 Vercel 白名单流程提升上线。
+当前准备发布版本为 `v0.1.31`（纳入第 1～4 批 PR #89、#90、#91、#92 全部已合入变更，详见 [CHANGELOG](../CHANGELOG.md) 与 [路线图](roadmap.md)，预计输出 13 个发行附件，含新增 `linux-amd64` 与 `linux-arm64` 客户端包）；上一公开正式版为 [v0.1.30](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.30)（源码 `5754fbd8191a04a0983bc3dfc2c865dd27d286b1`，2026-12-09 发布，11 个正式发行附件及 GHCR 多架构镜像 `ghcr.io/tsou92/cloud-memory-hub:v0.1.30`）。
 
 此前公开版为 [v0.1.28](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.28)，固定源码 `5b5dac5ee8efc765daa76ca06193d76d0d2c4136`，发布日期 2026-12-09（已发布并部署至 NAS）。自 `v0.1.24` 之后，`v0.1.25`～`v0.1.28` 连续交付了：`v0.1.25`（`9b34262`，`session_briefs` 内置 `bge-small-zh-v1.5` 混合打分与阈值过滤、OpenAI 兼容「问记忆」JSON 提示与 SSE 错误透传、`privacy.py` Markdown URL 边界修复、[AGENT_INSTALL.md](../AGENT_INSTALL.md) 与一键 `repository-key` 登记链接及 PR #59 客户端诊断与总览接纳趋势）、`v0.1.26`（`28b1ee0`，历史空正文记录读写韧性与思考模式 `max_tokens` 提升至 `2048`）、`v0.1.27`（`02acb14`，`OutputLineage` 33 条有界追溯与详情失败状态修复）及 `v0.1.28`（`5b5dac5`，管理后台 6 处下拉框统一为自定义深色 `<Select>`）。
 
@@ -126,7 +124,7 @@
 | 离线读取缓存与跨端规则广播 | 基础离线读取已实现：显式读取在本机缓存上次成功回复，30 天过期，权限与删除类错误不被掩盖（ADR-0073）。开发分支已加入重连时按项目核对和废弃旧回复（[ADR-0084](adr/0084-offline-cache-invalidation.md)）。离线期间、旧客户端和双机实测的限制仍保留。 |
 | 完整历史导入与附件；费用统计 | 历史导入已支持按 `source_root` 显式导入 Claude Code／Codex（v0.1.11）、DSH（v0.1.13）与 T3 Code（`t3-code`）；本地 PDF 文本层与纯文本附件抽取已随 v0.1.13 发布（默认关闭，原件不进入 Hub）。仍缺 OpenCode／WorkBuddy／Hermes／独立 Antigravity 历史导入、图片／扫描件 OCR 与外部视觉解析，以及初次导入与日常运行的用量分列。基础用量与费用估算已在 0.1.8／0.1.10 发布。 |
 | 复杂治理及全域灾难恢复 | 保留既有来源证明、未知写入、历史日志与备份副本治理要求，另开明确验收范围；首版只声明已验证的记录类型和受控恢复路径。 |
-| 平台聚焦与分发流水线 | 客户端明确聚焦 **Apple Silicon Mac（arm64）与 Windows（amd64）**；Intel Mac、Linux 客户端与商业化云 SaaS 延期。v0.1.30 发行页已有 Linux amd64 和 arm64 镜像归档。GHCR 匿名拉取及 arm64 NAS 真机烟测独立验收。 |
+| 平台聚焦与分发流水线 | 客户端优先聚焦 **Apple Silicon Mac（arm64）与 Windows（amd64）**，`v0.1.31` 起同时构建 Linux `x64`/`arm64` 客户端包（`systemd --user` 后台服务，Debian/Ubuntu 需先装 `python3.12-venv`），Intel Mac（`darwin/x86_64`）保留纯标准库 HTTP MCP 边界。GHCR 匿名拉取与实体 `linux/arm64` NAS 真机烟测独立验收（`#80`）。 |
 
 ## 执行纪律
 

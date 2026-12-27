@@ -67,7 +67,7 @@ Cloud Memory Hub ist ein selbst gehosteter Open-Source-Dienst für **NAS oder lo
 **Windows-NAS-Installationsassistent.** Führen Sie den folgenden Befehl in PowerShell aus und folgen Sie den Eingabeaufforderungen für NAS-SSH-Daten und Vorabprüfungen. Docker und Python müssen unter Windows nicht vorinstalliert sein. [Assistenten-Anleitung](docs/nas-installation.md#windows-nas-安装向导)
 
 ```powershell
-& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Wizard
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Wizard
 ```
 
 Bestehende Hub-Instanzen lassen sich direkt aktualisieren. Releases mit verwalteten Hintergrund-Updates zeigen verfügbare Versionen unter **Systemeinstellungen → Versionsupdates**. [GitHub Releases](https://github.com/Tsou92/Cloud-Memory-Hub/releases) · [Upgrade-Leitfaden](docs/development-runtime.md#已有实例升级保持配置和身份)
@@ -78,18 +78,18 @@ Bestehende Hub-Instanzen lassen sich direkt aktualisieren. Releases mit verwalte
 
 Aktivieren Sie Docker Compose und SSH auf Ihrem NAS und halten Sie ein angemeldetes Tailscale-Netzwerk oder einen erreichbaren HTTPS-Endpunkt bereit. Auf dem NAS werden außerdem `curl`, `sha256sum`, `tar`, `flock` und `python3` benötigt (der Installer prüft diese, installiert sie aber nicht automatisch). Führen Sie den passenden Befehl aus einem beliebigen Verzeichnis aus und ersetzen Sie `USER@NAS` durch SSH-Benutzer und Host Ihres NAS oder einen vorhandenen SSH-Alias.
 
-Die Befehle verwenden die [offiziellen v0.1.30-Release-Artefakte](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.30).
+Die Befehle verwenden die [offiziellen v0.1.31-Release-Artefakte](https://github.com/Tsou92/Cloud-Memory-Hub/releases/tag/v0.1.31).
 
 **Mac / Linux Terminal**
 
 ```sh
-(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --nas USER@NAS --nas-only)
+(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --nas USER@NAS --nas-only)
 ```
 
 **Windows PowerShell**
 
 ```powershell
-& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Nas 'USER@NAS'
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Nas 'USER@NAS'
 ```
 
 Alternativ können Sie den Befehl mit eingetragener NAS-Adresse an einen terminal-fähigen Agenten senden und ihn bitten, den Befehl exakt einmal auszuführen und die Admin-URL oder eventuelle Fehler zurückzumelden. Der Installer übernimmt Umgebungsprüfung, Download, Prüfsummenverifikation und Start.
@@ -108,13 +108,13 @@ Starten Sie Docker Engine oder Docker Desktop mit Linux-Containern. Die Standard
 **Mac / Linux Terminal**
 
 ```sh
-(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --local)
+(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --local)
 ```
 
 **Windows PowerShell**
 
 ```powershell
-& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Local
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Local
 ```
 
 </details>

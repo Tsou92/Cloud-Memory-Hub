@@ -4,7 +4,7 @@
 
 2026-11-10 历史维护说明：隐私清理重新生成了 0.1.0～0.1.2 的提交与标签，旧 0.1.2 发行附件已撤回。以下旧版条目保留当时的开发与验收过程；旧提交编号和构建证明不能用于认证重写后的历史对象。
 
-## 未发布
+## 0.1.31
 
 - 扩展 Cursor、Windsurf、Linux 桌面（`x64`/`arm64`）与 Intel Mac 平台支持（[#88](https://github.com/Tsou92/Cloud-Memory-Hub/issues/88)、FR-02、FR-08、ENG-01、[ADR-0094](docs/adr/0094-cursor-windsurf-linux-and-intel-mac-expansion.md)、[验收记录](docs/reviews/2026-12-27-platform-expansion.md)）：复用固定上游 `cursor_unified.py` 与 `one_memory.live_capture` 交付 Cursor 设备级 Hook（含 `additional_context` 召回）、HTTP MCP 及历史／增量导入；交付 Windsurf 设备级静默自动写入、`serverUrl` HTTP MCP 按需读取及 Cascade JSONL 历史导入（跳过专有 `.pb`）；新增 Linux `systemd --user` 后台服务后端与可选 `linux_amd64_client`／`linux_arm64_client` 发行打包与 `release.json` 回执绑定（`SHA256SUMS` 保持原有 6 条兼容）；Intel Mac（`darwin/x86_64`）保留纯标准库 HTTP MCP / Skill 接入边界。
 

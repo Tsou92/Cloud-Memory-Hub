@@ -21,7 +21,7 @@ By default, sessions write to personal memory. To route a Git repository (and it
 cloud-memory-setup repository-key
 ```
 
-> **Development branch (not in `v0.1.30`):** If a computer was paired before a repository was registered, administrators can grant access per device from **Devices & Connections → Project Device Grants** without re-pairing. Un-authorized devices never fall back to storing project content in personal memory, and prior queued events are not migrated automatically.
+If a computer was paired before a repository was registered, administrators can grant access per device from **Devices & Connections → Project Device Grants** without re-pairing. Un-authorized devices never fall back to storing project content in personal memory, and prior queued events are not migrated automatically.
 
 To enable or disable device-level hooks on an existing pairing after upgrading the client:
 

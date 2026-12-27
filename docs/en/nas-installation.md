@@ -20,7 +20,7 @@ Upgrade existing instances in place with official release artifacts, and pair ad
 Open Windows PowerShell and run the command below. The wizard checks OpenSSH, prepares a verified temporary Python runtime when needed, and deploys to the NAS over SSH. Windows does not need Docker, Python, or an agent pre-installed.
 
 ```powershell
-& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Wizard
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Wizard
 ```
 
 Enter your NAS SSH target or alias. Leave the SSH port blank to follow your SSH config, and leave the HTTPS origin blank to use signed-in Tailscale on the NAS. If the OpenSSH client is missing, the wizard guides you to install it via Windows Optional Features. After fixing any preflight issue, press Enter to re-check or `e` to edit parameters. Once preflight passes, press Enter to deploy or `q` to quit. Set your administrator password in the opened console, then pair your agents.
@@ -32,13 +32,13 @@ Choose the terminal for your computer. Replace `USER@NAS` with your NAS SSH user
 **Mac / Linux Terminal**
 
 ```sh
-(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --nas USER@NAS --nas-only)
+(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --nas USER@NAS --nas-only)
 ```
 
 **Windows PowerShell**
 
 ```powershell
-& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Nas 'USER@NAS'
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Nas 'USER@NAS'
 ```
 
 You can also hand the command (with your NAS address filled in) to an agent with terminal access using:
@@ -67,13 +67,13 @@ Start Docker Engine or Docker Desktop using Linux containers. Release images tar
 **Mac / Linux Terminal**
 
 ```sh
-(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --local)
+(cmh_installer=$(mktemp) && trap 'rm -f "$cmh_installer"' 0 && cmh_fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 45 "$@" https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.sh -o "$cmh_installer"; } && (cmh_fetch || cmh_fetch --noproxy '*') && sh "$cmh_installer" --local)
 ```
 
 **Windows PowerShell**
 
 ```powershell
-& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.30/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Local
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString((Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -TimeoutSec 60 -MaximumRedirection 0 'https://raw.githubusercontent.com/Tsou92/Cloud-Memory-Hub/v0.1.31/scripts/bootstrap-install.ps1').RawContentStream.ToArray()).TrimStart([char]0xFEFF))) -Local
 ```
 
 The default console URL is `http://127.0.0.1:8800/hub`, reachable only from this computer without SSH or Tailscale. If port `8800` is busy, add `--port 8890` before the closing parenthesis on Mac/Linux, or `-Port 8890` on PowerShell. To reopen the admin entry, add `--open-admin` or `-OpenAdmin`.
@@ -91,7 +91,7 @@ Run these commands in an **SSH session on the NAS** for a brand-new instance onl
 Download the NAS image archive, source tarball, and `SHA256SUMS` for the same release from [GitHub Releases](https://github.com/Tsou92/Cloud-Memory-Hub/releases/latest) into a new directory on the NAS. Update `CMH_VERSION` to the exact release you downloaded:
 
 ```sh
-CMH_VERSION=v0.1.30
+CMH_VERSION=v0.1.31
 test -f "cloud-memory-hub-${CMH_VERSION}-linux-amd64.tar.gz" &&
 test -f "cloud-memory-hub-${CMH_VERSION}-source.tar.gz" &&
 sha256sum --ignore-missing -c SHA256SUMS &&
