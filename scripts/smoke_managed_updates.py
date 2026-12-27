@@ -39,7 +39,7 @@ def smoke(image: str) -> None:
     refs = [f"cloud-memory-hub:{version}" for version in versions]
     installed = []
     fixture_container = None
-    environment = {**os.environ, "DOCKER_DEFAULT_PLATFORM": "linux/amd64"}
+    environment = os.environ.copy()
 
     def docker(*args, check=True):
         return subprocess.run(
@@ -51,6 +51,14 @@ def smoke(image: str) -> None:
             timeout=90,
         ).stdout.strip()
 
+    platform = docker("image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image)
+    if (
+        platform not in {"linux/amd64", "linux/arm64"}
+        or environment.get("DOCKER_DEFAULT_PLATFORM", platform) != platform
+    ):
+        raise RuntimeError("Expected a matching, locally available Linux release image")
+    environment["DOCKER_DEFAULT_PLATFORM"] = platform
+    print(f"Checking managed update on {platform}", flush=True)
     with tempfile.TemporaryDirectory(prefix=project) as path:
         directory = Path(path).resolve()
         with socket.socket() as listener:
@@ -63,9 +71,9 @@ def smoke(image: str) -> None:
         shutil.copyfile(ROOT / "compose.yaml", directory / "compose.yaml")
         (directory / "compose.override.yaml").write_text(
             "services:\n"
-            "  setup:\n    platform: linux/amd64\n"
-            "  hub:\n    platform: linux/amd64\n"
-            "  updater:\n    platform: linux/amd64\n"
+            f"  setup:\n    platform: {platform}\n"
+            f"  hub:\n    platform: {platform}\n"
+            f"  updater:\n    platform: {platform}\n"
             f'    entrypoint: ["{PYTHON}", "/deployment/smoke_updater.py"]\n'
         )
         (directory / "smoke_updater.py").write_text(FIXTURE_UPDATER)
@@ -172,6 +180,10 @@ print(hashlib.sha256(credential).hexdigest())
                 f"enqueue(Path('/updates'), {version!r})",
             )
 
+        def continuity(phase):
+            script = (ROOT / "scripts/probe_update_continuity.py").read_text()
+            return compose("exec", "-T", "hub", PYTHON, "-c", script, phase)
+
         try:
             if any(docker("image", "ls", "--quiet", ref) for ref in refs):
                 raise RuntimeError("Disposable image name already in use")
@@ -207,6 +219,7 @@ print(hashlib.sha256(credential).hexdigest())
             before = container()
             credentials = identity()
             execute("hub", f"from pathlib import Path; Path({MARKER!r}).write_text('original')")
+            baseline = continuity("seed")
 
             queue(versions[1])
             result = wait_for_status("rolled_back", versions[1])
@@ -220,6 +233,7 @@ print(hashlib.sha256(credential).hexdigest())
                 before["Mounts"], key=destination
             ), "Rollback changed the mount configuration"
             assert env.read_text() == original_env and identity() == credentials
+            assert continuity("verify") == baseline, "Rollback changed durable state"
             assert (
                 execute("hub", f"from pathlib import Path; print(Path({MARKER!r}).read_text())")
                 == "original"
@@ -241,7 +255,7 @@ print(hashlib.sha256(credential).hexdigest())
             )
             assert failed_value == "candidate only"
             print(
-                "Managed update restored the original image, volumes and identity",
+                "Rollback restored the original image, volumes, identity, grants, rules and queue",
                 flush=True,
             )
 
@@ -250,6 +264,7 @@ print(hashlib.sha256(credential).hexdigest())
             readiness()
             upgraded = container()
             assert accepted == upgraded["Image"] and identity() == credentials
+            assert continuity("verify") == baseline, "Upgrade changed durable state"
             assert (
                 execute("hub", f"from pathlib import Path; print(Path({MARKER!r}).read_text())")
                 == "original"
